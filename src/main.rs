@@ -3,7 +3,8 @@ mod argus;
 mod draw;
 mod menu;
 mod prefs;
-use lumaplayer::color::Profile;
+mod skin;
+use mplayer::color::Profile;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -12,7 +13,7 @@ mod preview;
 mod session;
 mod view;
 use draw::{Canvas, R};
-use lumaplayer::{
+use mplayer::{
     app::media_ext::media_dialog_filter_spec,
     engine::{self, Backdrop},
     mpv::Value,
@@ -71,7 +72,7 @@ unsafe extern "system" fn bubble(win: HWND, msg: u32, w: usize, l: isize) -> isi
 }
 fn preview_window(owner: HWND) -> HWND {
     unsafe {
-        let cls = wide("LumaPlayer.Preview");
+        let cls = wide("Mplayer.Preview");
         let instance = GetModuleHandleW(null());
         let wc = WNDCLASSW {
             lpfnWndProc: Some(bubble),
@@ -354,10 +355,8 @@ impl App {
         }
     }
     fn draw_preview(&self, c: &Canvas) {
-        use draw::{DIM, INK, MINT};
-        c.rect(R(0, 0, 236, 164), 0x454b54);
-        c.rect(R(1, 1, 234, 162), 0x1b1e23);
-        c.rect(R(6, 6, 224, 126), 0x0e1014);
+        c.rect(R(0, 0, 236, 164), c.p.layer);
+        c.round(R(6, 6, 224, 126), 12, c.p.floor);
         let label = if let Some(img) = self.preview.image() {
             c.image(img);
             if self.preview.precise() {
@@ -371,14 +370,14 @@ impl App {
             "读取中…"
         };
         if self.preview.image().is_none() {
-            c.text(R(6, 6, 224, 126), label, 13, DIM, true)
+            c.text(R(6, 6, 224, 126), label, 13, c.p.dim, true)
         }
-        c.text(R(11, 132, 94, 30), label, 12, MINT, false);
-        c.text(
+        c.text(R(11, 132, 94, 30), label, 12, c.p.mint, false);
+        c.mono(
             R(101, 132, 128, 30),
             &self.session.st.tc_label(self.preview.at),
             -14,
-            INK,
+            c.p.ink,
             true,
         );
     }
@@ -455,6 +454,11 @@ impl App {
             }
         }
         self.preview.reset(self.session.generation);
+        self.v.opening(
+            self.session.generation,
+            self.session.loading,
+            self.session.ready,
+        );
         let playing = self.session.ready && !self.session.st.pause && !self.session.st.eof;
         if self.v.playing != playing {
             self.v.switched = Some(Instant::now());
@@ -478,7 +482,12 @@ impl App {
             unsafe {
                 SetWindowTextW(
                     self.win,
-                    wide(format!("{}  ·  Luma Player", self.last_title)).as_ptr(),
+                    wide(if self.last_title.is_empty() {
+                        "Mplayer".to_string()
+                    } else {
+                        format!("{}  ·  Mplayer", self.last_title)
+                    })
+                    .as_ptr(),
                 );
             }
         }
@@ -692,7 +701,7 @@ impl App {
                 }
             }
             About => unsafe {
-                MessageBoxW(self.win,wide("Luma Player   0.2.0   ·   Rust + libmpv\n\n包含 Argus contributors 的主题和动效代码，按 GNU AGPL v3 或更高版本提供，无担保。可按该许可再分发。\n\n许可全文见 notices/Argus-AGPL-3.0.txt。源码和第三方信息见 source 目录和 THIRD_PARTY.md。").as_ptr(),wide("关于 Luma Player").as_ptr(),MB_OK);
+                MessageBoxW(self.win,wide("Mplayer   0.3.0   ·   Rust + libmpv\n\n包含 Argus contributors 的主题和动效代码，按 GNU AGPL v3 或更高版本提供，无担保。可按该许可再分发。\n\n许可全文见 notices/Argus-AGPL-3.0.txt。源码和第三方信息见 source 目录和 THIRD_PARTY.md。").as_ptr(),wide("关于 Mplayer").as_ptr(),MB_OK);
             },
             Time => {
                 self.v.tc_mode = !self.v.tc_mode;
@@ -934,7 +943,12 @@ impl App {
                     self.refresh();
                 }
                 WAKE | WM_TIMER => self.tick(),
-                WM_SETTINGCHANGE => {
+                WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
+                    skin::select(self.prefs[prefs::appearance]);
+                    skin::frame(self.win, false);
+                    skin::frame(self.popup_win, true);
+                    self.hide_preview();
+                    self.refresh();
                     self.v.motion = self.prefs.flag(prefs::motion) && motion_allowed()
                 }
                 MOUSE_LEAVE => {
@@ -1145,50 +1159,35 @@ unsafe extern "system" fn window(win: HWND, msg: u32, w: usize, l: isize) -> isi
         handled.unwrap_or_else(|| DefWindowProcW(win, msg, w, l))
     }
 }
-/// Small application mark for the taskbar and Alt+Tab.
-fn app_icon(instance: HINSTANCE) -> HICON {
-    let mut pixels = [0u32; 32 * 32];
-    for y in 0..32i32 {
-        for x in 0..32i32 {
-            let d = (y - 16).abs();
-            if x >= 6 && x + d * 7 / 4 <= 28 {
-                let color = if y * 7 + x * 4 > 112 + 16 * 4 {
-                    0x90ddff
-                } else if x < 13 {
-                    0x398ad8
-                } else {
-                    0x4cc2ff
-                };
-                pixels[((31 - y) * 32 + x) as usize] = 0xff000000 | color;
-            }
-        }
-    }
+fn app_icon(instance: HINSTANCE, metric: i32) -> HICON {
     unsafe {
-        CreateIcon(
+        let size = GetSystemMetrics(metric);
+        LoadImageW(
             instance,
-            32,
-            32,
-            1,
-            32,
-            [0u8; 128].as_ptr(),
-            pixels.as_ptr().cast(),
+            101usize as *const u16,
+            IMAGE_ICON,
+            size,
+            size,
+            LR_DEFAULTCOLOR,
         )
     }
 }
 fn run() -> Result<(), String> {
     unsafe {
-        let class = wide("LumaPlayer.Main.1");
+        let class = wide("Mplayer.Main.1");
         let instance = GetModuleHandleW(null());
-        let wc = WNDCLASSW {
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
             style: CS_DBLCLKS | CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(window),
-            hIcon: app_icon(instance),
+            hIcon: app_icon(instance, SM_CXICON),
+            hIconSm: app_icon(instance, SM_CXSMICON),
             hInstance: instance,
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             lpszClassName: class.as_ptr(),
             ..Default::default()
         };
-        if RegisterClassW(&wc) == 0 {
+        if RegisterClassExW(&wc) == 0 {
             return Err(std::io::Error::last_os_error().to_string());
         }
         let s = GetDpiForSystem() as f32 / 96.;
@@ -1198,7 +1197,7 @@ fn run() -> Result<(), String> {
         let win = CreateWindowExW(
             WS_EX_ACCEPTFILES,
             class.as_ptr(),
-            wide("Luma Player").as_ptr(),
+            wide("Mplayer").as_ptr(),
             STYLE,
             (screen_w - w) / 2,
             (screen_h - h) / 2,
@@ -1235,6 +1234,7 @@ fn run() -> Result<(), String> {
         DestroyWindow(win);
         UnregisterClassW(class.as_ptr(), instance);
         DestroyIcon(wc.hIcon);
+        DestroyIcon(wc.hIconSm);
         Ok(())
     }
 }
@@ -1257,7 +1257,7 @@ fn main() {
                     "播放器启动失败，请检查同目录的 libmpv-2.dll。\n{e}"
                 ))
                 .as_ptr(),
-                wide("Luma Player").as_ptr(),
+                wide("Mplayer").as_ptr(),
                 MB_ICONERROR,
             );
         }

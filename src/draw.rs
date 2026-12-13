@@ -1,17 +1,67 @@
 //! Double-buffered Win32 drawing. Coordinates are 96 dpi logical pixels.
-use lumaplayer::win::wide;
+use mplayer::win::wide;
 use std::{cell::RefCell, collections::HashMap, ptr::null_mut};
 use windows_sys::Win32::{
     Foundation::RECT,
     Graphics::{Gdi::*, GdiPlus::*},
 };
 
+#[path = "../assets/ant-icons.rs"]
+pub mod ant;
 pub use crate::argus::palette::*;
-pub const MINT: u32 = ACCENT;
-pub const HOT: u32 = 0x363636;
-pub const LAYER: u32 = 0x282828;
-pub const ACTIVE: u32 = 0x263945;
-pub const EDGE: u32 = 0x3b3b3b;
+use crate::skin::{self, Palette};
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Role {
+    Text,
+    Display,
+    Cjk,
+    Mono,
+}
+fn face(dc: HDC, role: Role) -> &'static str {
+    use std::sync::OnceLock;
+    static FACES: OnceLock<[&str; 4]> = OnceLock::new();
+    unsafe extern "system" fn found(
+        _: *const LOGFONTW,
+        _: *const TEXTMETRICW,
+        _: u32,
+        data: isize,
+    ) -> i32 {
+        unsafe {
+            *(data as *mut bool) = true;
+        }
+        0
+    }
+    let all = FACES.get_or_init(|| {
+        let installed = |name: &str| {
+            let mut spec = LOGFONTW {
+                lfCharSet: DEFAULT_CHARSET,
+                ..Default::default()
+            };
+            for (dst, u) in spec.lfFaceName.iter_mut().zip(name.encode_utf16()) {
+                *dst = u;
+            }
+            let mut seen = false;
+            unsafe {
+                EnumFontFamiliesExW(dc, &spec, Some(found), (&raw mut seen) as isize, 0);
+            }
+            seen
+        };
+        let pick = |stack: &'static [&'static str]| {
+            stack
+                .iter()
+                .copied()
+                .find(|s| installed(s))
+                .unwrap_or("Segoe UI")
+        };
+        [
+            pick(SANS),
+            pick(DISPLAY),
+            pick(&["Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI"]),
+            pick(MONO),
+        ]
+    });
+    all[role as usize]
+}
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct R(pub i32, pub i32, pub i32, pub i32);
@@ -24,13 +74,14 @@ impl R {
     }
 }
 pub struct Canvas {
+    pub p: Palette,
     dc: HDC,
     bmp: HBITMAP,
     old: HGDIOBJ,
     g: *mut GpGraphics,
     scale: f32,
     size: (i32, i32),
-    fonts: RefCell<HashMap<(i32, bool), HFONT>>,
+    fonts: RefCell<HashMap<(i32, Role), HFONT>>,
 }
 impl Canvas {
     pub fn new(target: HDC, size: (i32, i32), scale: f32) -> Self {
@@ -44,6 +95,7 @@ impl Canvas {
             GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
             GdipScaleWorldTransform(g, scale, scale, MatrixOrderPrepend);
             Self {
+                p: skin::current(),
                 dc,
                 bmp,
                 old,
@@ -84,32 +136,79 @@ impl Canvas {
     pub fn rect(&self, R(x, y, w, h): R, c: u32) {
         if w > 0 && h > 0 {
             self.fill(c, |b| unsafe {
+                // Adjacent filled panels share pixel boundaries, including on fractional DPI.
+                GdipSetSmoothingMode(self.g, SmoothingModeNone);
                 GdipFillRectangle(self.g, b, x as f32, y as f32, w as f32, h as f32);
+                GdipSetSmoothingMode(self.g, SmoothingModeAntiAlias);
             })
         }
     }
+    /// Two cubic segments per corner. First and last handles are collinear
+    /// with the straight side, making curvature zero where the corner begins.
     pub fn round(&self, R(x, y, w, h): R, r: i32, c: u32) {
         if w <= 0 || h <= 0 {
             return;
         }
-        self.fill(c, |b| unsafe {
-            let d = (r * 2).min(w).min(h);
+        let a = (r as f32 * 1.36).min(w.min(h) as f32 / 2.);
+        if a < 0.5 {
+            return self.rect(R(x, y, w, h), c);
+        }
+        let (l, t, b, right) = (x as f32, y as f32, (y + h) as f32, (x + w) as f32);
+        self.fill(c, |brush| unsafe {
             let mut path = null_mut();
             GdipCreatePath(FillModeWinding, &mut path);
-            for (xx, yy, a) in [
-                (x, y, 180),
-                (x + w - d, y, 270),
-                (x + w - d, y + h - d, 0),
-                (x, y + h - d, 90),
+            for (cx, cy, ux, uy) in [
+                (right, t, 1., 0.),
+                (right, b, 0., 1.),
+                (l, b, -1., 0.),
+                (l, t, 0., -1.),
             ] {
-                GdipAddPathArc(
-                    path, xx as f32, yy as f32, d as f32, d as f32, a as f32, 90.,
-                );
+                let point = |u: f32, v: f32| PointF {
+                    X: cx - a * (ux * u + uy * v),
+                    Y: cy + a * (ux * v - uy * u),
+                };
+                let pts = [
+                    point(1., 0.),
+                    point(0.58, 0.),
+                    point(0.34, 0.),
+                    point(0.17, 0.17),
+                    point(0., 0.34),
+                    point(0., 0.58),
+                    point(0., 1.),
+                ];
+                GdipAddPathBeziers(path, pts.as_ptr(), 7);
             }
+            GdipClosePathFigure(path);
+            GdipFillPath(self.g, brush, path);
+            GdipDeletePath(path);
+        })
+    }
+    /// A circular cap for sliders and switches is distinct from a continuous corner.
+    pub fn pill(&self, r: R, c: u32) {
+        let R(x, y, w, h) = r;
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        if w < h {
+            return self.round(r, h / 2, c);
+        }
+        self.fill(c, |b| unsafe {
+            let mut path = null_mut();
+            GdipCreatePath(FillModeWinding, &mut path);
+            GdipAddPathArc(path, x as f32, y as f32, h as f32, h as f32, 90., 180.);
+            GdipAddPathArc(
+                path,
+                (x + w - h) as f32,
+                y as f32,
+                h as f32,
+                h as f32,
+                270.,
+                180.,
+            );
             GdipClosePathFigure(path);
             GdipFillPath(self.g, b, path);
             GdipDeletePath(path);
-        })
+        });
     }
     pub fn circle(&self, x: i32, y: i32, r: i32, c: u32) {
         self.fill(c, |b| unsafe {
@@ -121,18 +220,6 @@ impl Canvas {
                 (2 * r) as f32,
                 (2 * r) as f32,
             );
-        })
-    }
-    pub fn poly(&self, p: &[(i32, i32)], c: u32) {
-        let pts = p
-            .iter()
-            .map(|&(x, y)| PointF {
-                X: x as f32,
-                Y: y as f32,
-            })
-            .collect::<Vec<_>>();
-        self.fill(c, |b| unsafe {
-            GdipFillPolygon(self.g, b, pts.as_ptr(), pts.len() as i32, FillModeWinding);
         })
     }
     pub fn stroke(&self, p: &[(i32, i32)], width: f32, c: u32) {
@@ -155,7 +242,20 @@ impl Canvas {
             GdipDeletePen(pen);
         }
     }
-    pub fn text(&self, R(x, y, w, h): R, text: &str, size: i32, c: u32, center: bool) {
+    pub fn text(&self, r: R, text: &str, size: i32, c: u32, center: bool) {
+        let role = if text.chars().any(|x| x as u32 >= 0x3000) {
+            Role::Cjk
+        } else if size.abs() >= 20 {
+            Role::Display
+        } else {
+            Role::Text
+        };
+        self.label(r, text, (size, role), c, center);
+    }
+    pub fn mono(&self, r: R, text: &str, size: i32, c: u32, center: bool) {
+        self.label(r, text, (size, Role::Mono), c, center);
+    }
+    fn label(&self, R(x, y, w, h): R, text: &str, (size, role): (i32, Role), c: u32, center: bool) {
         if w <= 0 {
             return;
         }
@@ -171,14 +271,22 @@ impl Canvas {
             let font = *self
                 .fonts
                 .borrow_mut()
-                .entry((size, text.is_ascii()))
+                .entry((size, role))
                 .or_insert_with(|| {
                     CreateFontW(
                         -f(size.abs()),
                         0,
                         0,
                         0,
-                        if size < 0 { 600 } else { 400 },
+                        if size < 0 {
+                            if role == Role::Cjk && size.abs() < 18 {
+                                500
+                            } else {
+                                600
+                            }
+                        } else {
+                            400
+                        },
                         0,
                         0,
                         0,
@@ -187,12 +295,7 @@ impl Canvas {
                         0,
                         5,
                         0,
-                        wide(if text.is_ascii() {
-                            "Segoe UI"
-                        } else {
-                            "Microsoft YaHei UI"
-                        })
-                        .as_ptr(),
+                        wide(face(self.dc, role)).as_ptr(),
                     )
                 });
             let old = SelectObject(self.dc, font);
@@ -238,35 +341,71 @@ impl Canvas {
             GdipRestoreGraphics(self.g, state);
         }
     }
-    pub fn gear(&self, x: i32, y: i32, col: u32, base: u32) {
-        let points = (0..24)
-            .map(|i| {
-                let angle = (i as f32 - 0.5) * std::f32::consts::TAU / 24.;
-                let radius = if i % 4 < 2 { 10. } else { 7. };
-                (
-                    x + (angle.cos() * radius).round() as i32,
-                    y + (angle.sin() * radius).round() as i32,
-                )
-            })
-            .collect::<Vec<_>>();
-        self.poly(&points, col);
-        self.circle(x, y, 4, base);
+    pub fn glyph(&self, icon: ant::Glyph, x: i32, y: i32, size: i32, color: u32) {
+        let half = size as f32 / 2.;
+        self.draw_path(
+            (x as f32 - half, y as f32 - half),
+            size as f32 / 4096.,
+            icon.0,
+            color,
+            if icon.1 {
+                FillModeAlternate
+            } else {
+                FillModeWinding
+            },
+        );
     }
-    pub fn logo(&self, x: i32, y: i32, k: i32) {
-        let pts = |p: &[(i32, i32)], c| {
-            self.poly(
-                &p.iter()
-                    .map(|(a, b)| (x + a * k / 24, y + b * k / 24))
-                    .collect::<Vec<_>>(),
-                c,
-            )
-        };
-        pts(&[(-10, -12), (11, 0), (3, 4), (-10, -3)], 0x4cc2ff);
-        pts(&[(-10, -12), (-3, -8), (-3, 8), (-10, 12)], 0x398ad8);
-        pts(&[(-10, 12), (-10, 4), (4, -4), (11, 0)], 0x90ddff);
+    fn curves(&self, origin: (f32, f32), scale: f32, loops: &[&[i16]], color: u32) {
+        self.draw_path(origin, scale, loops, color, FillModeAlternate);
+    }
+    fn draw_path(
+        &self,
+        origin: (f32, f32),
+        scale: f32,
+        loops: &[&[i16]],
+        color: u32,
+        mode: FillMode,
+    ) {
+        self.fill(color, |brush| unsafe {
+            let mut path = null_mut();
+            GdipCreatePath(mode, &mut path);
+            let mut pts = [PointF { X: 0., Y: 0. }; ant::MAX_POINTS];
+            for shape in loops {
+                assert!(shape.len() <= pts.len() * 2);
+                for (p, xy) in pts.iter_mut().zip(shape.as_chunks::<2>().0) {
+                    p.X = origin.0 + xy[0] as f32 * scale;
+                    p.Y = origin.1 + xy[1] as f32 * scale;
+                }
+                GdipStartPathFigure(path);
+                GdipAddPathBeziers(path, pts.as_ptr(), (shape.len() / 2) as i32);
+                GdipClosePathFigure(path);
+            }
+            GdipFillPath(self.g, brush, path);
+            GdipDeletePath(path);
+        });
+    }
+    pub fn logo(&self, x: i32, y: i32, width: i32) {
+        let scale = width as f32 / 1000.;
+        let origin = (
+            x as f32 - width as f32 * 0.5,
+            y as f32 - width as f32 * 0.25,
+        );
+        self.curves(origin, scale, &[MARK_0_0], self.p.bright);
+        self.curves(origin, scale, &[MARK_1_0, MARK_1_1], self.p.logo);
+    }
+    pub fn sparkle(&self, x: i32, y: i32, size: i32, col: u32) {
+        self.curves(
+            ((x - size) as f32, (y - size) as f32),
+            size as f32 / 50.,
+            &[&[
+                50, 0, 56, 36, 64, 44, 100, 50, 64, 56, 56, 64, 50, 100, 44, 64, 36, 56, 0, 50, 36,
+                44, 44, 36, 50, 0,
+            ]],
+            col,
+        )
     }
     pub fn matches(&self, size: (i32, i32), scale: f32) -> bool {
-        self.size == size && self.scale == scale
+        self.size == size && self.scale == scale && self.p == skin::current()
     }
     pub fn image(&self, img: &crate::preview::Image) {
         let (w, h) = (img.width, img.height);
@@ -299,23 +438,6 @@ impl Canvas {
                 DIB_RGB_COLORS,
                 SRCCOPY,
             );
-        }
-    }
-    pub fn welcome(&self, r: R) {
-        let (cx, cy) = r.mid();
-        self.rect(r, FLOOR);
-        // A restrained field of dots around the mark, independent of window area.
-        for i in -17i32..=17 {
-            for j in -6i32..=6 {
-                let d = i * i + j * j * 3;
-                if d > 25 && d < 290 && j < 3 && r.hit((cx + i * 13, cy + j * 13)) {
-                    let strength = (32 - d / 10).max(1) as u32;
-                    self.rect(
-                        R(cx + i * 13, cy + j * 13, 1, 1),
-                        0x1f2023 + strength * 0x010102,
-                    );
-                }
-            }
         }
     }
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Argus contributors, Ray-lea/Argus @ acddf326d76863180b2b4ccaf1eb55c910cc7e91.
-// Modified 2026-12-14 for Luma Player. Extracted toolkit-independent portions.
+// Modified 2026-12-14 for Mplayer. Extracted toolkit-independent portions.
 // theme.rs, unchanged curve implementations, lines 698–716 and 736–754.
 /// A CSS cubic-bezier timing function sampled at `t`.
 pub fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {

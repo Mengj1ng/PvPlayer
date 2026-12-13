@@ -1,6 +1,6 @@
 //! Owned preferences window. Changes are staged until Apply or OK.
 use super::*;
-use crate::{argus::theme, draw::*};
+use crate::{argus::theme, draw::*, view::blend};
 use std::io::{self, Write};
 
 const WIDTH: i32 = 744;
@@ -37,10 +37,11 @@ macro_rules! settings{
     };
 }
 settings! {
+    appearance,0,"外观","默认跟随 Windows 应用颜色",&["系统","浅色","深色"],0;
     motion,0,"界面动画","遵循 Windows 减少动态效果设置",&[],1;
     pin,0,"窗口置顶","在其他窗口上方播放",&[],0;
     tips,0,"显示按钮提示","悬停时显示操作和快捷键",&[],1;
-    hide,0,"全屏自动隐藏控制栏","鼠标停止移动约 2 秒后隐藏",&[],1;
+    hide,3,"全屏自动隐藏控制栏","鼠标停止移动约 2 秒后隐藏",&[],1;
     click,1,"单击画面播放或暂停","关闭后仍可使用空格键",&[],1;
     double,1,"双击画面切换全屏","也可使用 Enter 键",&[],1;
     wheel,1,"鼠标滚轮","时间线上始终逐帧定位",&["音量","跳转","关闭"],0;
@@ -101,14 +102,19 @@ impl Prefs {
         [1., 2., 5., 10.][self[increment]]
     }
     fn path() -> io::Result<PathBuf> {
-        Ok(std::env::current_exe()?.with_file_name("luma-settings.ini"))
+        Ok(std::env::current_exe()?.with_file_name("mplayer-settings.ini"))
     }
     pub fn read() -> Self {
         if cfg!(test) {
             return Self::default();
         }
         Self::path()
-            .and_then(std::fs::read_to_string)
+            .and_then(|path| match std::fs::read_to_string(&path) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    std::fs::read_to_string(path.with_file_name("luma-settings.ini"))
+                }
+                v => v,
+            })
             .map(|data| Self::parse(&data))
             .unwrap_or_default()
     }
@@ -155,6 +161,11 @@ impl App {
                 cfg[k] != old[k]
             }
         };
+        if first || changed(appearance) {
+            skin::select(cfg[appearance]);
+            skin::frame(self.win, false);
+            skin::frame(self.popup_win, true);
+        }
         self.v.motion = cfg.flag(motion) && motion_allowed();
         self.v.tips = cfg.flag(tips);
         if changed(tc) || first {
@@ -377,23 +388,38 @@ impl Editor {
     }
     fn paint(&mut self, c: &Canvas) {
         self.hits.clear();
-        c.rect(R(0, 0, WIDTH, HEIGHT), BAR);
-        c.rect(R(1, 1, WIDTH - 2, HEIGHT - 2), BAR);
-        c.gear(25, 24, ACCENT, BAR);
-        c.text(R(47, 0, 300, 48), "选项   ·   Luma Player", -14, INK, false);
+        c.rect(R(0, 0, WIDTH, HEIGHT), c.p.floor);
+        c.rect(R(0, 0, 194, HEIGHT), c.p.bar);
+        c.logo(30, 25, 33);
+        c.text(R(55, 0, 138, 48), "Mplayer   选项", -14, c.p.ink, false);
         let close = R(WIDTH - 46, 1, 45, 43);
         self.hits.push((close, Hit::Cancel));
         if close.hit(self.mouse) {
             c.round(close, 5, 0xb83238);
         }
-        for sign in [-1, 1] {
-            c.stroke(
-                &[(WIDTH - 23 - 5 * sign, 17), (WIDTH - 23 + 5 * sign, 27)],
-                1.35,
-                INK,
-            );
-        }
-        c.rect(R(0, 47, WIDTH, 1), EDGE);
+        c.glyph(
+            ant::CLOSE,
+            WIDTH - 23,
+            22,
+            13,
+            if close.hit(self.mouse) {
+                0xffffff
+            } else {
+                c.p.ink
+            },
+        );
+        let icons = [
+            ant::DESKTOP,
+            ant::AIM,
+            ant::PLAY_CIRCLE,
+            ant::FIELD_TIME,
+            ant::FONT_SIZE,
+            ant::FILTER,
+            ant::VIDEO_CAMERA,
+            ant::SOUND,
+            ant::THUNDERBOLT,
+            ant::SLIDERS,
+        ];
         let mut y = 66;
         for (i, (name, _)) in PAGES.iter().enumerate() {
             let child = i == 1 || i == 3;
@@ -403,32 +429,32 @@ impl Editor {
             let r = R(10, y, 174, 38);
             self.hits.push((r, Hit::Page(i)));
             if i == self.page || r.hit(self.mouse) {
-                c.round(r, 6, if i == self.page { HOT } else { 0x2c2c2c });
+                c.round(r, 11, if i == self.page { c.p.active } else { c.p.hot });
             }
-            if i == self.page {
-                c.round(R(10, y + 10, 3, 18), 2, ACCENT);
-            }
+            let tint = if i == self.page { c.p.accent } else { c.p.icon };
+            let inset = if child { 20 } else { 0 };
+            c.glyph(icons[i], 33 + inset, y + 19, 16, tint);
             if i == 0 || i == 2 {
-                self.hits.push((R(14, y, 28, 38), Hit::Fold(i / 2)));
-                if self.folded[i / 2] {
-                    c.stroke(&[(24, y + 15), (28, y + 19), (24, y + 23)], 1.5, DIM);
-                } else {
-                    c.stroke(&[(22, y + 17), (26, y + 21), (30, y + 17)], 1.5, DIM);
-                }
+                self.hits.push((R(148, y, 36, 38), Hit::Fold(i / 2)));
+                c.glyph(
+                    if self.folded[i / 2] {
+                        ant::RIGHT
+                    } else {
+                        ant::DOWN
+                    },
+                    165,
+                    y + 19,
+                    11,
+                    tint,
+                );
             }
             if child {
-                c.stroke(&[(46, y + 8), (46, y + 19), (54, y + 19)], 1., FAINT);
+                c.stroke(&[(32, y + 9), (32, y + 19), (38, y + 19)], 1., c.p.faint);
             }
-            c.text(
-                R(if child { 64 } else { 43 }, y, 118, 38),
-                name,
-                14,
-                if i == self.page { INK } else { DIM },
-                false,
-            );
+            c.text(R(53 + inset, y, 94, 38), name, 14, tint, false);
             y += 39;
         }
-        c.rect(R(194, 48, 1, 412), EDGE);
+
         let t = if self.anim {
             (self.start.elapsed().as_secs_f32() * 1000. / SLOW).min(1.)
         } else {
@@ -439,7 +465,7 @@ impl Editor {
             R(218, 62 + dy, 400, 42),
             PAGES[self.page].1,
             -24,
-            INK,
+            c.p.ink,
             false,
         );
         if self.page == 8 {
@@ -457,9 +483,9 @@ impl Editor {
             .enumerate()
             {
                 let y = 113 + dy + 40 * i as i32;
-                c.text(R(222, y, 244, 39), label, 14, DIM, false);
-                c.text(R(475, y, 244, 39), key, 14, INK, false);
-                c.rect(R(222, y + 39, 485, 1), EDGE);
+                c.text(R(222, y, 244, 39), label, 14, c.p.dim, false);
+                c.text(R(475, y, 244, 39), key, 14, c.p.ink, false);
+                c.rect(R(222, y + 39, 485, 1), c.p.track);
             }
         }
         for (row, (i, f)) in FIELDS
@@ -471,19 +497,20 @@ impl Editor {
             let y = 114 + row as i32 * 80 + dy;
             let v = self.draft.0[i];
             let area = R(216, y, 506, 74);
-            c.round(area, 8, if self.focus == Some(i) { ACCENT } else { EDGE });
             c.round(
-                R(217, y + 1, 504, 72),
-                7,
-                if area.hit(self.mouse) {
-                    0x2e2e2e
+                area,
+                16,
+                if self.focus == Some(i) {
+                    blend(c.p.layer, c.p.active, 0.6)
+                } else if area.hit(self.mouse) {
+                    blend(c.p.layer, c.p.hot, 0.5)
                 } else {
-                    LAYER
+                    c.p.layer
                 },
             );
             let span = if f.options.is_empty() { 390 } else { 249 };
-            c.text(R(232, y + 9, span, 28), f.title, 14, INK, false);
-            c.text(R(232, y + 36, span, 27), f.desc, 12, DIM, false);
+            c.text(R(232, y + 9, span, 28), f.title, -14, c.p.ink, false);
+            c.text(R(232, y + 36, span, 27), f.desc, 12, c.p.dim, false);
             let mut pos = v as f32;
             if self.anim
                 && let Some((k, last, at)) = self.change
@@ -498,28 +525,16 @@ impl Editor {
                     R(586, y + 18, 62, 38),
                     if v == 1 { "开" } else { "关" },
                     13,
-                    DIM,
+                    c.p.dim,
                     true,
                 );
-                c.round(
-                    R(658, y + 26, 44, 22),
-                    11,
-                    if v == 1 { ACCENT } else { FAINT },
-                );
-                if v == 0 {
-                    c.round(R(659, y + 27, 42, 20), 10, BAR);
-                }
-                c.circle(
-                    669 + (pos * 22.).round() as i32,
-                    y + 37,
-                    7,
-                    if v == 1 { ON } else { INK },
-                );
+                c.pill(R(658, y + 25, 44, 24), blend(c.p.track, c.p.accent, pos));
+                c.circle(670 + (pos * 20.).round() as i32, y + 37, 10, 0xffffff);
             } else {
                 if f.options.len() > 5 {
                     let r = R(539, y + 19, 168, 36);
-                    c.round(r, 6, HOT);
-                    c.text(r, f.options[v], 14, ACCENT, true);
+                    c.round(r, 6, c.p.hot);
+                    c.text(r, f.options[v], 14, c.p.accent, true);
                     for (x, text, step) in [
                         (539, "−", v.saturating_sub(1)),
                         (669, "+", (v + 1).min(f.options.len() - 1)),
@@ -527,40 +542,52 @@ impl Editor {
                         let b = R(x, y + 19, 38, 36);
                         self.hits.push((b, Hit::Select(i, step)));
                         if b.hit(self.mouse) {
-                            c.round(b, 6, EDGE);
+                            c.round(b, 6, c.p.track);
                         }
-                        c.text(b, text, 16, if v == step { FAINT } else { INK }, true);
+                        c.text(
+                            b,
+                            text,
+                            16,
+                            if v == step { c.p.faint } else { c.p.ink },
+                            true,
+                        );
                     }
                     continue;
                 }
                 let n = f.options.len() as i32;
                 let w = if n == 2 { 80 } else { 216 / n };
                 let x = 706 - w * n;
-                c.round(R(x - 2, y + 19, w * n + 4, 36), 7, 0x1e1e1e);
+                c.round(R(x - 2, y + 19, w * n + 4, 36), 11, c.p.chip);
                 c.round(
                     R(x + (pos * w as f32).round() as i32, y + 21, w, 32),
-                    6,
-                    0x424242,
+                    10,
+                    c.p.selected,
                 );
                 for (j, label) in f.options.iter().enumerate() {
                     let r = R(x + w * j as i32, y + 21, w, 32);
                     self.hits.push((r, Hit::Select(i, j)));
                     if r.hit(self.mouse) && j != v {
-                        c.round(r, 6, HOT);
+                        c.round(r, 6, c.p.hot);
                     }
-                    c.text(r, label, 13, if v == j { ACCENT } else { INK }, true);
+                    c.text(
+                        r,
+                        label,
+                        13,
+                        if v == j { c.p.accent } else { c.p.ink },
+                        true,
+                    );
                 }
             }
         }
-        c.rect(R(0, 460, WIDTH, 1), EDGE);
+
         c.text(
             R(144, 473, 264, 36),
             &self.message,
             12,
             if self.message.starts_with("保存失败") {
-                DANGER
+                c.p.danger
             } else {
-                DIM
+                c.p.dim
             },
             false,
         );
@@ -575,13 +602,13 @@ impl Editor {
             let primary = op == Hit::Ok;
             c.round(
                 r,
-                6,
+                11,
                 if primary {
-                    ACCENT
+                    c.p.accent
                 } else if r.hit(self.mouse) {
-                    0x464646
+                    c.p.active
                 } else {
-                    HOT
+                    c.p.hot
                 },
             );
             c.text(
@@ -589,11 +616,11 @@ impl Editor {
                 text,
                 14,
                 if primary {
-                    ON
+                    c.p.on
                 } else if op == Hit::Apply && self.applied == self.draft {
-                    DIM
+                    c.p.dim
                 } else {
-                    INK
+                    c.p.ink
                 },
                 true,
             );
@@ -603,7 +630,7 @@ impl Editor {
 thread_local! {static EDITOR:RefCell<Option<Editor>>=const{RefCell::new(None)};}
 pub fn open(owner: HWND, draft: Prefs, page: usize) {
     unsafe {
-        let name = wide("LumaPlayer.Options");
+        let name = wide("Mplayer.Options");
         let module = GetModuleHandleW(null());
         let class = WNDCLASSW {
             lpfnWndProc: Some(dialog),
@@ -625,9 +652,9 @@ pub fn open(owner: HWND, draft: Prefs, page: usize) {
         let y = ((r.top + r.bottom - h) / 2).clamp(work.top, work.bottom - h);
         EDITOR.with(|e| e.replace(Some(Editor::new(draft, page, scale))));
         let win = CreateWindowExW(
-            WS_EX_DLGMODALFRAME,
+            0,
             name.as_ptr(),
-            wide("选项 · Luma Player").as_ptr(),
+            wide("选项 · Mplayer").as_ptr(),
             WS_POPUP,
             x,
             y,
@@ -641,13 +668,7 @@ pub fn open(owner: HWND, draft: Prefs, page: usize) {
         if win.is_null() {
             return;
         }
-        let dark = 1i32;
-        windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
-            win,
-            20,
-            (&raw const dark).cast(),
-            4,
-        );
+        skin::frame(win, false);
         EnableWindow(owner, 0);
         if !cfg!(test) {
             ShowWindow(win, SW_SHOW);
@@ -698,6 +719,10 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                     EndPaint(win, &ps);
                     return Some(0);
                 }
+                WM_THEMECHANGED | WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
+                    skin::select(e.applied[appearance]);
+                    skin::frame(win, false);
+                }
                 WM_TIMER => {
                     if !e.anim
                         || (e.start.elapsed().as_millis() > 270
@@ -722,6 +747,9 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                         && e.hit() == Some(hit)
                     {
                         close = e.select(hit);
+                        if hit == Hit::Apply {
+                            skin::frame(win, false);
+                        }
                         SetTimer(win, 1, 16, None);
                     }
                 }
@@ -760,9 +788,13 @@ pub(super) fn validate_layout(dc: HDC, folder: Option<&std::ffi::OsStr>) {
             );
         }
         if let Some(path) = folder
-            && page == 6
+            && matches!(page, 0 | 6)
         {
-            c.save_frame(PathBuf::from(path).join("preferences.bgr"));
+            c.save_frame(PathBuf::from(path).join(if page == 0 {
+                "appearance.bgr"
+            } else {
+                "preferences.bgr"
+            }));
         }
     }
 }
@@ -772,7 +804,7 @@ mod tests {
     #[test]
     fn settings_file_replaces_previous_values() {
         let path = std::env::temp_dir().join(format!(
-            "luma-{}-{}.ini",
+            "mplayer-{}-{}.ini",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

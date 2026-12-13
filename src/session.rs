@@ -1,4 +1,4 @@
-use lumaplayer::{
+use mplayer::{
     app::{
         media_ext::is_subtitle,
         play_queue::{PlayQueue, media_files_in_folder},
@@ -6,7 +6,7 @@ use lumaplayer::{
     engine::{self, Backdrop},
     mpv::{EndReason, Event, Mpv, Value, sys::*},
 };
-use lumaplayer::{color::Profile, timecode::Timeline};
+use mplayer::{color::Profile, timecode::Timeline};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},

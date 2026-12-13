@@ -1,27 +1,18 @@
-// Generate the player palette from the pinned Argus design tokens. No runtime JSON parser.
+#[path = "assets/win_resource.rs"]
+mod win_resource;
 use std::{env, fmt::Write, fs, path::PathBuf};
 fn main() {
+    let dest = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        win_resource::embed(&dest);
+    }
+    // Read pinned upstream typography stacks and timing directly.
     let path = "src/argus/theme.json";
     println!("cargo:rerun-if-changed={path}");
     let json = fs::read_to_string(path).unwrap();
-    let (common, dark) = json.split_once("\"dark\": {").unwrap();
     let mut out = String::new();
-    for (name, key) in [
-        ("BAR", "window-bg"),
-        ("ACCENT", "accent"),
-        ("ON", "on-accent"),
-        ("INK", "ink"),
-        ("DIM", "ink-2"),
-        ("FAINT", "ink-3"),
-        ("FLOOR", "monitor-floor"),
-        ("DANGER", "danger"),
-    ] {
-        let text = dark.split_once(&format!("\"{key}\": \"#")).unwrap().1;
-        let rgb = u32::from_str_radix(&text[..6], 16).unwrap();
-        writeln!(out, "pub const {name}:u32 = 0x{rgb:06x};").unwrap();
-    }
     for (name, key) in [("MED", "t-med"), ("SLOW", "t-slow")] {
-        let value = common
+        let value = json
             .split_once(&format!("\"{key}\": \""))
             .unwrap()
             .1
@@ -32,9 +23,30 @@ fn main() {
             .unwrap();
         writeln!(out, "pub const {name}:f32 = {value}.0;").unwrap();
     }
-    fs::write(
-        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("palette.rs"),
-        out,
-    )
-    .unwrap();
+    for role in ["sans", "mono", "display"] {
+        let fonts = json
+            .split_once(&format!("\"{role}\": ["))
+            .unwrap()
+            .1
+            .split_once(']')
+            .unwrap()
+            .0;
+        writeln!(out, "pub const {}:&[&str]=&[{fonts}];", role.to_uppercase()).unwrap();
+    }
+    // The logo is a deliberately restricted SVG: closed absolute cubic paths.
+    println!("cargo:rerun-if-changed=assets/Mplayer.svg");
+    let svg = fs::read_to_string("assets/Mplayer.svg").unwrap();
+    for (i, shape) in svg.split(" d=\"").skip(1).enumerate() {
+        let path = shape.split('"').next().unwrap();
+        for (j, part) in path.split('Z').filter(|p| !p.trim().is_empty()).enumerate() {
+            let n = part
+                .split_whitespace()
+                .filter(|p| *p != "M" && *p != "C")
+                .map(|x| x.parse::<i16>().expect("SVG path coordinate"))
+                .collect::<Vec<_>>();
+            assert_eq!(n.len() % 6, 2);
+            writeln!(out, "pub const MARK_{i}_{j}: &[i16]=&{n:?};").unwrap();
+        }
+    }
+    fs::write(dest.join("palette.rs"), out).unwrap();
 }

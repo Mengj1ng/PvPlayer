@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Argus contributors, Ray-lea/Argus @ acddf326d76863180b2b4ccaf1eb55c910cc7e91.
-// Modified 2026-12-14 for Luma Player. Extracted toolkit-independent portions.
+// Modified 2026-12-14 for Mplayer. Extracted toolkit-independent portions.
 // icon_motion.rs, LTR mapping. GPUI state replaced by View.
 //! Icons that move: a control's icon plays one short motion when the pointer
 //! comes onto the control, and comes in anew when the control swaps it for

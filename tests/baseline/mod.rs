@@ -1,5 +1,5 @@
 //! Frozen player and load functions from v0.1.0 (10f7fc1) for paired timing only.
-use lumaplayer::mpv::{Mpv, sys};
+use mplayer::mpv::{Mpv, sys};
 use std::path::Path;
 pub fn player(host: isize, test: bool) -> Result<Mpv, String> {
     let api = sys::api().map_err(ToString::to_string)?;

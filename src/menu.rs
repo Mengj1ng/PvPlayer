@@ -1,4 +1,4 @@
-//! System cascading menu navigation, with an Argus-palette owner-drawn surface.
+//! System cascading menu navigation, with a theme-aware owner-drawn surface.
 use super::*;
 use crate::draw::*;
 use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_SELECTED, ODT_MENU};
@@ -7,6 +7,7 @@ pub struct Item {
     name: String,
     action: Action,
     on: bool,
+    icon: Option<ant::Glyph>,
     child: Vec<Item>,
 }
 fn cmd(name: impl Into<String>, action: Action) -> Item {
@@ -14,6 +15,7 @@ fn cmd(name: impl Into<String>, action: Action) -> Item {
         name: name.into(),
         action,
         on: false,
+        icon: None,
         child: vec![],
     }
 }
@@ -27,6 +29,10 @@ fn group(label: &str, items: Vec<Item>) -> Item {
     }
 }
 impl Item {
+    fn icon(mut self, glyph: ant::Glyph) -> Self {
+        self.icon = Some(glyph);
+        self
+    }
     fn mark(mut self, on: bool) -> Self {
         self.on = on;
         self
@@ -43,19 +49,23 @@ impl Item {
         (n + 92).clamp(214, 440)
     }
     fn paint(&self, c: &Canvas, x: i32, y: i32, w: i32, h: i32, hover: bool) {
-        c.rect(R(x, y, w, h), 0x282930);
+        c.rect(R(x, y, w, h), c.p.flyout);
         if self.name.is_empty() {
-            c.rect(R(x + 10, y + h / 2, w - 20, 1), 0x42434a);
+            c.rect(R(x + 10, y + h / 2, w - 20, 1), c.p.track);
             return;
         }
         if hover {
-            c.round(R(x + 4, y + 1, w - 8, h - 2), 5, 0x3b3d45);
+            c.round(R(x + 4, y + 1, w - 8, h - 2), 8, c.p.active);
         }
         if self.on {
-            c.stroke(
-                &[(x + 12, y + 14), (x + 16, y + 18), (x + 23, y + 10)],
-                1.7,
-                ACCENT,
+            c.glyph(ant::CHECK, x + 17, y + 14, 13, c.p.accent);
+        } else if let Some(icon) = self.icon {
+            c.glyph(
+                icon,
+                x + 17,
+                y + 14,
+                15,
+                if hover { c.p.accent } else { c.p.icon },
             );
         }
         let (name, key) = self.name.split_once('\t').unwrap_or((&self.name, ""));
@@ -65,25 +75,17 @@ impl Item {
             name,
             13,
             if self.action == Blank && self.child.is_empty() {
-                DIM
+                c.p.dim
             } else {
-                INK
+                c.p.ink
             },
             false,
         );
         if !key.is_empty() {
-            c.text(R(x + w - 81, y, 76, h), key, 12, DIM, true);
+            c.text(R(x + w - 81, y, 76, h), key, 12, c.p.dim, true);
         }
         if !self.child.is_empty() {
-            c.stroke(
-                &[
-                    (x + w - 24, y + 10),
-                    (x + w - 20, y + 14),
-                    (x + w - 24, y + 18),
-                ],
-                1.4,
-                DIM,
-            );
+            c.glyph(ant::RIGHT, x + w - 22, y + 14, 11, c.p.dim);
         }
     }
 }
@@ -140,7 +142,7 @@ pub fn root(app: &App) -> Vec<Item> {
     let cfg = app.prefs;
     let step = cfg.step();
     vec![
-        cmd("打开文件…\tF3", Open),
+        cmd("打开文件…\tF3", Open).icon(ant::PLAY_SQUARE),
         group(
             "打开",
             vec![
@@ -150,8 +152,9 @@ pub fn root(app: &App) -> Vec<Item> {
                 sep(),
                 cmd("重新打开\tCtrl+Y", Reload),
             ],
-        ),
-        cmd("关闭播放\tF4", Stop),
+        )
+        .icon(ant::FOLDER_OPEN),
+        cmd("关闭播放\tF4", Stop).icon(ant::CLOSE_CIRCLE),
         sep(),
         group(
             "播放",
@@ -184,7 +187,8 @@ pub fn root(app: &App) -> Vec<Item> {
                 sep(),
                 cmd("播放设置…", Options(2)),
             ],
-        ),
+        )
+        .icon(ant::PLAY_CIRCLE),
         group(
             "字幕",
             vec![
@@ -198,7 +202,8 @@ pub fn root(app: &App) -> Vec<Item> {
                 sep(),
                 cmd("字幕设置…", Options(4)),
             ],
-        ),
+        )
+        .icon(ant::FONT_SIZE),
         group(
             "视频",
             vec![
@@ -209,7 +214,8 @@ pub fn root(app: &App) -> Vec<Item> {
                 sep(),
                 cmd("视频设置…", Options(6)),
             ],
-        ),
+        )
+        .icon(ant::VIDEO_CAMERA),
         group(
             "声音",
             vec![
@@ -220,7 +226,8 @@ pub fn root(app: &App) -> Vec<Item> {
                 sep(),
                 cmd("声音设置…", Options(7)),
             ],
-        ),
+        )
+        .icon(ant::SOUND),
         group(
             "滤镜",
             vec![
@@ -229,7 +236,8 @@ pub fn root(app: &App) -> Vec<Item> {
                 sep(),
                 cmd("滤镜设置…", Options(5)),
             ],
-        ),
+        )
+        .icon(ant::FILTER),
         sep(),
         group(
             "画面比例",
@@ -238,7 +246,8 @@ pub fn root(app: &App) -> Vec<Item> {
                 .enumerate()
                 .map(|(i, v)| cmd(*v, Aspect(i)).mark(cfg[prefs::ratio] == i))
                 .collect(),
-        ),
+        )
+        .icon(ant::COLUMN_WIDTH),
         group(
             "窗口尺寸",
             vec![
@@ -249,17 +258,26 @@ pub fn root(app: &App) -> Vec<Item> {
                 sep(),
                 cmd("最大化 / 还原", Max),
             ],
-        ),
-        cmd("全屏\tEnter", Full).mark(app.v.full),
-        cmd("总在最前\tCtrl+T", Pin).mark(app.v.pinned),
+        )
+        .icon(ant::EXPAND),
+        cmd("全屏\tEnter", Full)
+            .mark(app.v.full)
+            .icon(ant::FULLSCREEN),
+        cmd("总在最前\tCtrl+T", Pin)
+            .mark(app.v.pinned)
+            .icon(ant::PUSHPIN),
         sep(),
-        cmd("选项…\tF5", Options(0)),
-        cmd("播放列表\tF6", List).mark(app.v.panel == Panel::Queue),
-        cmd("播放信息\tTab", Info).mark(app.v.panel == Panel::Media),
-        cmd("快捷键…", Options(8)),
-        cmd("关于与许可…\tF1", About),
+        cmd("选项…\tF5", Options(0)).icon(ant::SETTING),
+        cmd("播放列表\tF6", List)
+            .mark(app.v.panel == Panel::Queue)
+            .icon(ant::UNORDERED_LIST),
+        cmd("播放信息\tTab", Info)
+            .mark(app.v.panel == Panel::Media)
+            .icon(ant::INFO_CIRCLE),
+        cmd("快捷键…", Options(8)).icon(ant::THUNDERBOLT),
+        cmd("关于与许可…\tF1", About).icon(ant::QUESTION_CIRCLE),
         sep(),
-        cmd("退出\tAlt+F4", Close),
+        cmd("退出\tAlt+F4", Close).icon(ant::POWEROFF),
     ]
 }
 thread_local! {static ROWS:RefCell<Vec<Item>>=const{RefCell::new(Vec::new())};}
@@ -362,7 +380,7 @@ pub fn test_tree(app: &App, dc: HDC, folder: Option<&std::ffi::OsStr>) {
     ROWS.with(|v| v.take());
     if let Some(path) = folder {
         let c = Canvas::new(dc, (724, 568), 1.);
-        c.rect(R(0, 0, 724, 568), FLOOR);
+        c.rect(R(0, 0, 724, 568), c.p.floor);
         for (x, top, rows, hot) in [
             (0, 0, &tree, "播放"),
             (242, 96, play, "跳转"),

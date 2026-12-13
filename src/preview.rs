@@ -1,6 +1,6 @@
 //! Lazy thumbnail decoder. A single overwriteable slot avoids mouse-move backlogs.
 //! Only local paths are accepted. UI never waits for a frame or opens a second audio stream.
-use lumaplayer::{
+use mplayer::{
     engine,
     mpv::{Event, Mpv, Value, sys},
 };
@@ -293,7 +293,7 @@ mod tests {
             (2, "h264-aac.mp4"),
             (3, "stress/8k24.mp4"),
         ] {
-            if id == 3 && std::env::var_os("LUMA_BENCH").is_none() {
+            if id == 3 && std::env::var_os("MPLAYER_BENCH").is_none() {
                 continue;
             }
             let path = dir.join(name);

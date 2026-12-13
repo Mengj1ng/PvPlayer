@@ -2,6 +2,7 @@
 /dist/
 /vendor/libmpv/
 /samples/
+/.agents/skills/antd/
 *.log
 *.pdb
 .vscode/

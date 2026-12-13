@@ -1,5 +1,25 @@
 use super::*;
 
+#[test]
+fn opening_animates_once_per_file_and_honors_reduced_motion() {
+    let mut view = View {
+        motion: true,
+        ..Default::default()
+    };
+    view.opening(1, true, false);
+    assert!(view.loading_since.is_some());
+    view.opening(1, false, true);
+    let entered = view.entered.unwrap();
+    assert!(view.loading_since.is_none());
+    view.opening(1, false, true);
+    assert_eq!(Some(entered), view.entered);
+    view.opening(2, true, false);
+    assert!(view.entered.is_none());
+    view.motion = false;
+    view.opening(2, false, true);
+    assert!(view.loading_since.is_none() && view.entered.is_none());
+}
+
 #[track_caller]
 fn wait_for(app: &mut App, done: impl Fn(&App) -> bool) {
     let start = Instant::now();
@@ -36,7 +56,7 @@ fn render(app: &mut App, name: &str) {
         let size = (app.v.w, app.v.h);
         let c = Canvas::new(dc, size, 1.);
         app.v.paint(&c, &app.session);
-        if let Some(out) = std::env::var_os("LUMA_TEST_FRAMES") {
+        if let Some(out) = std::env::var_os("MPLAYER_TEST_FRAMES") {
             c.save_frame(PathBuf::from(out).join(format!("{name}-{}x{}.bgr", size.0, size.1)));
         }
         drop(c);
@@ -44,9 +64,72 @@ fn render(app: &mut App, name: &str) {
     }
 }
 
+// Normal start (unpaused), with the same session, events and control drawing as the app.
+// Keep the window hidden and never write reference frames or paths to the test output.
+fn realtime(app: &mut App, path: PathBuf) {
+    app.apply_prefs(Default::default(), false);
+    let start = Instant::now();
+    app.session.open(vec![path]);
+    let mut first = None;
+    let mut early = None;
+    let mut paints = 0;
+    let mut next_paint = Instant::now();
+    loop {
+        unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        app.tick();
+        if Instant::now() >= next_paint {
+            next_paint += Duration::from_micros(16683);
+            app.refresh();
+            app.paint();
+            paints += 1;
+        }
+        let t = &app.session.st;
+        assert!(app.session.error.is_empty(), "opening reference failed");
+        if app.session.ready && t.w > 0 && t.pos > 0. {
+            first.get_or_insert(start.elapsed());
+            if t.pos >= 1. {
+                early.get_or_insert(t.drops);
+            }
+            if t.eof || t.pos >= 30. {
+                let start_ms = first.unwrap().as_millis();
+                let elapsed = (start.elapsed() - first.unwrap()).as_secs_f64();
+                eprintln!(
+                    "APP first_update_ms={start_ms} wall={elapsed:.3} media={:.3} duration={:.3} first_second_vo={early:?} vo_drop={} decoder_drop={} ui_paints={paints}",
+                    t.pos, t.dur, t.drops, t.decoder_drops
+                );
+                assert!(t.pos >= 10. && (t.pos - elapsed).abs() < 0.3);
+                assert!(t.drops <= 6 && t.drops - early.unwrap() <= 2 && t.decoder_drops == 0);
+                break;
+            }
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(36),
+            "reference stalled"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+#[ignore = "requires a local high-throughput 4K60 ProRes reference"]
+fn app_reference() {
+    if let Some(file) = std::env::var_os("MP_MOTION_FILE") {
+        run_hidden(Some(PathBuf::from(file)));
+    }
+}
+
 #[test]
 #[ignore = "requires libmpv and synthetic fixtures"]
 fn hidden_window() {
+    run_hidden(None);
+}
+fn run_hidden(reference: Option<PathBuf>) {
     unsafe {
         let mut token = 0;
         GdiplusStartup(
@@ -57,7 +140,11 @@ fn hidden_window() {
             },
             null_mut(),
         );
-        let class = wide("LumaPlayer.Test");
+        let class = wide(if reference.is_some() {
+            "Mplayer.Reference"
+        } else {
+            "Mplayer.Test"
+        });
         let instance = GetModuleHandleW(null());
         let wc = WNDCLASSW {
             style: CS_DBLCLKS,
@@ -83,17 +170,37 @@ fn hidden_window() {
         );
         assert!(!hwnd.is_null());
         let mut app = App::create(hwnd).unwrap();
+        if let Some(path) = reference {
+            realtime(&mut app, path);
+            drop(app);
+            DestroyWindow(hwnd);
+            GdiplusShutdown(token);
+            return;
+        }
         let orig = (app.v.w, app.v.h);
         let dc = GetDC(hwnd);
-        let folder = std::env::var_os("LUMA_TEST_FRAMES");
-        prefs::validate_layout(dc, folder.as_deref());
-        menu::test_tree(&app, dc, folder.as_deref());
+        for (n, name) in [(1, "light"), (2, "dark")] {
+            let mut config = app.prefs;
+            config[prefs::appearance] = n;
+            app.apply_prefs(config, false);
+            app.event(WM_THEMECHANGED, 0, 0);
+            assert_eq!(skin::current().dark, n == 2);
+            let folder = std::env::var_os("MPLAYER_TEST_FRAMES").map(|dir| {
+                let path = PathBuf::from(dir).join(name);
+                std::fs::create_dir_all(&path).unwrap();
+                path.into_os_string()
+            });
+            prefs::validate_layout(dc, folder.as_deref());
+            menu::test_tree(&app, dc, folder.as_deref());
+            render(&mut app, name);
+        }
         ReleaseDC(hwnd, dc);
+        app.apply_prefs(Default::default(), false);
         render(&mut app, "empty");
         for fkey in [116, 118] {
             app.key(fkey, false);
             assert_eq!(IsWindowEnabled(hwnd), 0);
-            let cls = wide("LumaPlayer.Options");
+            let cls = wide("Mplayer.Options");
             let dialog = FindWindowExW(null_mut(), null_mut(), cls.as_ptr(), null());
             assert!(!dialog.is_null());
             assert_eq!(GetWindow(dialog, GW_OWNER), hwnd);
@@ -227,13 +334,13 @@ fn hidden_window() {
         let dc = GetDC(hwnd);
         let canvas = Canvas::new(dc, (236, 164), 1.);
         app.draw_preview(&canvas);
-        if let Some(out) = std::env::var_os("LUMA_TEST_FRAMES") {
+        if let Some(out) = std::env::var_os("MPLAYER_TEST_FRAMES") {
             canvas.save_frame(PathBuf::from(out).join("thumbnail.bgr"))
         }
         drop(canvas);
         ReleaseDC(hwnd, dc);
         app.hide_preview();
-        if std::env::var_os("LUMA_EXTRA").is_some() {
+        if std::env::var_os("MPLAYER_EXTRA").is_some() {
             app.session.open(vec![dir.join("extra/prores422.mov")]);
             wait_for(&mut app, |a| {
                 a.session.ready
@@ -254,7 +361,7 @@ fn hidden_window() {
             });
             assert!(app.session.st.pause);
         }
-        if std::env::var_os("LUMA_BENCH").is_some() {
+        if std::env::var_os("MPLAYER_BENCH").is_some() {
             let path = dir.join("stress/8k24.mp4");
             app.session.open(vec![path.clone()]);
             wait_for(&mut app, |a| {

@@ -1,5 +1,5 @@
 //! Hidden Win32 host. Samples libmpv's actual output, not the source file.
-use lumaplayer::{
+use mplayer::{
     engine::{self, Backdrop},
     mpv::{Event, Mpv, Value, sys::*},
     win::wide,
@@ -206,7 +206,7 @@ fn sustained(m: &mut Mpv, file: &str) {
     let before = drops(m);
     let now = Instant::now();
     m.set("pause", &Value::Flag(false));
-    let seconds = std::env::var("LUMA_SECONDS")
+    let seconds = std::env::var("MPLAYER_SECONDS")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(6)
@@ -228,13 +228,17 @@ fn sustained(m: &mut Mpv, file: &str) {
         after[0] - before[0],
         after[1] - before[1]
     );
+    assert!(
+        after[0] - before[0] <= 6 && after[1] == before[1],
+        "{file} exceeded frame loss budget"
+    );
 }
 
 /// Match the entire source raster. The hidden surface doesn't test the panel or OS compositor.
 #[test]
 #[ignore = "requires a desktop GPU and the stress fixtures"]
 fn full_size() {
-    if std::env::var_os("LUMA_BENCH").is_none() {
+    if std::env::var_os("MPLAYER_BENCH").is_none() {
         return;
     }
     for (file, w, h) in [
@@ -271,9 +275,9 @@ fn full_size() {
 }
 
 #[test]
-#[ignore = "set LUMA_BENCH=1 with stress fixtures available"]
+#[ignore = "set MPLAYER_BENCH=1 with stress fixtures available"]
 fn stress() {
-    if std::env::var_os("LUMA_BENCH").is_none() {
+    if std::env::var_os("MPLAYER_BENCH").is_none() {
         return;
     }
     let host = test_host(1920, 1080);
@@ -336,9 +340,9 @@ fn stress() {
     }
 }
 #[test]
-#[ignore = "set LUMA_EXTRA=1 with scripts/extra-fixtures.ps1"]
+#[ignore = "set MPLAYER_EXTRA=1 with scripts/extra-fixtures.ps1"]
 fn formats() {
-    if std::env::var_os("LUMA_EXTRA").is_none() {
+    if std::env::var_os("MPLAYER_EXTRA").is_none() {
         return;
     }
     let host = test_host(640, 360);
@@ -391,7 +395,7 @@ fn formats() {
             assert_eq!(props[3], "pq");
             assert_eq!(props[2], "bt.2020");
             assert_eq!(props[8].parse::<f64>().unwrap(), 1000.);
-            use lumaplayer::color::Profile;
+            use mplayer::color::Profile;
             for profile in [Profile::Studio, Profile::Icc, Profile::Hdr, Profile::Auto] {
                 profile.apply(&m);
                 std::thread::sleep(Duration::from_millis(90));
@@ -443,7 +447,7 @@ mod baseline;
 #[test]
 #[ignore = "requires scripts/stress-fixtures.ps1"]
 fn paired_timing() {
-    if std::env::var_os("LUMA_BENCH").is_none() {
+    if std::env::var_os("MPLAYER_BENCH").is_none() {
         return;
     }
     let host = test_host(1920, 1080);
@@ -500,13 +504,153 @@ fn paired_timing() {
             quick[i].sort();
             jumps[i].sort();
             eprintln!(
-                "PAIR {name} v0.{} opens={:?} key={:?} exact={:?}",
-                i + 1,
+                "PAIR {name} v{} opens={:?} key={:?} exact={:?}",
+                if i == 0 {
+                    "0.1.0"
+                } else {
+                    env!("CARGO_PKG_VERSION")
+                },
                 opens[i],
                 quick[i],
                 jumps[i]
             );
         }
+    }
+    unsafe {
+        DestroyWindow(host);
+    }
+}
+
+// Compare the pre-regression and regressed decoder options against the shipping policy.
+#[path = "baseline/v02.rs"]
+mod v02;
+#[test]
+#[ignore = "MP_MOTION_FILE should point at a local high-throughput reference clip"]
+fn prores_regression() {
+    let Some(path) = std::env::var_os("MP_MOTION_FILE") else {
+        return;
+    };
+    let path = Path::new(&path);
+    assert!(path.is_file());
+    let host = test_host(3840, 2160);
+    let mut baseline_drops = None;
+    for mode in ["0.1.0", "0.2.0", "candidate"] {
+        let start = Instant::now();
+        let mut m = match mode {
+            "0.1.0" => baseline::player(host as isize, true),
+            "0.2.0" => v02::player(host as isize, true),
+            _ => engine::player(host as isize, true),
+        }
+        .unwrap();
+        match mode {
+            "0.1.0" => baseline::load(&m, path, 41),
+            "0.2.0" => m.command(41, &["loadfile", &path.to_string_lossy(), "replace"]),
+            _ => engine::load(&m, path, 41),
+        }
+        wait_frame(&mut m);
+        let first = start.elapsed().as_millis();
+        let meta = [
+            "video-format",
+            "width",
+            "height",
+            "container-fps",
+            "hwdec-current",
+            "video-params/pixelformat",
+            "vd-lavc-threads",
+            "osd-width",
+            "osd-height",
+            "current-vo",
+        ]
+        .map(|k| prop(&mut m, k));
+        let counter = |m: &mut Mpv| {
+            ["frame-drop-count", "decoder-frame-drop-count"]
+                .map(|k| prop(m, k).parse::<i64>().unwrap())
+        };
+        let before = counter(&mut m);
+        let duration = prop(&mut m, "duration").parse::<f64>().unwrap();
+        // Reject small, low-entropy or slow examples that missed the original regression.
+        let bps = path.metadata().unwrap().len() as f64 * 8. / duration;
+        assert!(bps >= 1e9 && duration >= 12.0, "expected >=1Gb/s, >=12s");
+        assert_eq!(&meta[..3], ["prores", "3840", "2160"]);
+        assert!((59.9..=60.1).contains(&meta[3].parse::<f64>().unwrap()));
+        assert_eq!(&meta[4..6], ["no", "yuv422p10"]);
+        assert_eq!(&meta[7..9], ["3840", "2160"]);
+        assert_eq!(meta[6], if mode == "0.2.0" { "2" } else { "0" });
+        let limit = (duration - 0.1).min(30.);
+        eprintln!("PROFILE mode={mode} first={first}ms {meta:?}");
+        m.observe(999, "time-pos", MPV_FORMAT_DOUBLE);
+        let mut last = 0.;
+        let mut gaps = vec![];
+        let timer = Instant::now();
+        let mut prev = timer;
+        let mut startup_drops = None;
+        m.set("pause", &Value::Flag(false));
+        while timer.elapsed().as_secs_f64() < limit {
+            unsafe {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            while let Some(event) = m.next_event() {
+                match event {
+                    Event::Property { id: 999, value } => {
+                        if let Some(t) = value.double()
+                            && t > last
+                        {
+                            if t >= 1. && startup_drops.is_none() {
+                                startup_drops = Some(counter(&mut m)[0] - before[0]);
+                            }
+                            gaps.push(prev.elapsed().as_micros());
+                            last = t;
+                            prev = Instant::now();
+                        }
+                    }
+                    Event::EndFile { error: Some(e), .. } => panic!("{e}"),
+                    _ => (),
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        m.set("pause", &Value::Flag(true));
+        let wall = timer.elapsed().as_secs_f64();
+        let after = counter(&mut m);
+        gaps.sort_unstable();
+        let vo = after[0] - before[0];
+        let dec = after[1] - before[1];
+        let count = gaps.len();
+        eprintln!(
+            "STARTUP mode={mode} first_second_vo={} time={}",
+            startup_drops.unwrap(),
+            prop(&mut m, "time-pos")
+        );
+        assert!(count > 1);
+        eprintln!(
+            "CLIP mode={mode} elapsed={wall:.3} media={last:.4} samples={count} p95_us={} max_us={} gaps_50ms={} vo_drop={vo} decoder_drop={dec}",
+            gaps[count * 95 / 100],
+            gaps[count - 1],
+            gaps.iter().filter(|&&n| n > 50000).count()
+        );
+        if mode == "0.1.0" {
+            baseline_drops = Some(vo);
+        }
+        if mode == "candidate" {
+            assert!(
+                (last - wall).abs() < 0.20,
+                "playback drifted from real time"
+            );
+            assert_eq!(dec, 0, "decoder dropped frames");
+            assert!(
+                vo <= 6 && vo <= baseline_drops.unwrap() + 3 && vo - startup_drops.unwrap() <= 2,
+                "video output regressed: {vo} drops, baseline {baseline_drops:?}"
+            );
+            assert!(
+                gaps[count * 95 / 100] < 25_000 && gaps[count - 1] < 100_000,
+                "irregular position updates"
+            );
+        }
+        drop(m);
     }
     unsafe {
         DestroyWindow(host);
