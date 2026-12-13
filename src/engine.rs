@@ -57,6 +57,20 @@ pub fn player(host: isize, test: bool) -> Result<Mpv, String> {
         ("idle", "yes"),
         ("keep-open", "yes"),
         ("hwdec", "auto-safe"),
+        ("hwdec-codecs", "h264,hevc,vp9,av1,vc1,vp8"),
+        ("hwdec-extra-frames", "2"),
+        ("vd-lavc-threads", "2"),
+        ("demuxer-max-bytes", "160MiB"),
+        ("demuxer-max-back-bytes", "80MiB"),
+        ("demuxer-readahead-secs", "1.5"),
+        ("demuxer-seekable-cache", "yes"),
+        ("cache-pause-initial", "no"),
+        ("hr-seek-framedrop", "yes"),
+        ("target-colorspace-hint", "auto"),
+        ("hdr-compute-peak", "auto"),
+        ("tone-mapping", "auto"),
+        ("gamut-mapping-mode", "perceptual"),
+        ("dither-depth", "auto"),
         ("volume", "75"),
         ("volume-max", "100"),
         ("osd-level", "1"),
@@ -74,18 +88,9 @@ pub fn player(host: isize, test: bool) -> Result<Mpv, String> {
     core.request_log_messages(if test { "warn" } else { "error" });
     Ok(core)
 }
-/// A file-local override avoids carrying a MOV decoder setting into the next item.
+/// Gate hardware decoding by codec, not container. Preserve software alpha paths.
 pub fn load(m: &Mpv, path: &Path, id: u64) {
-    let ext = path.extension().unwrap_or_default().to_string_lossy();
-    let opt = if ext.eq_ignore_ascii_case("mov") || ext.eq_ignore_ascii_case("qt") {
-        "hwdec=no"
-    } else {
-        "hwdec=auto-safe"
-    };
-    m.command(
-        id,
-        &["loadfile", &path.to_string_lossy(), "replace", "-1", opt],
-    );
+    m.command(id, &["loadfile", &path.to_string_lossy(), "replace"]);
 }
 pub fn alpha_format(pix: &str) -> bool {
     let p = pix.to_ascii_lowercase();
