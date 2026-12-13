@@ -6,12 +6,12 @@ use windows_sys::Win32::{
     Graphics::{Gdi::*, GdiPlus::*},
 };
 
-pub const INK: u32 = 0xf2f5ff;
-pub const DIM: u32 = 0x9199ad;
-pub const ACCENT: u32 = 0x71e5bf;
-pub const MINT: u32 = 0x72dfc0;
-pub const BAR: u32 = 0x17191f;
-pub const HOT: u32 = 0x2a2e35;
+pub use crate::argus::palette::*;
+pub const MINT: u32 = ACCENT;
+pub const HOT: u32 = 0x363636;
+pub const LAYER: u32 = 0x282828;
+pub const ACTIVE: u32 = 0x263945;
+pub const EDGE: u32 = 0x3b3b3b;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct R(pub i32, pub i32, pub i32, pub i32);
@@ -55,12 +55,15 @@ impl Canvas {
         }
     }
     pub fn present(&self, target: HDC) {
+        self.blit(target, 0, 0)
+    }
+    pub fn blit(&self, target: HDC, x: i32, y: i32) {
         unsafe {
             GdipFlush(self.g, FlushIntentionSync);
             BitBlt(
                 target,
-                0,
-                0,
+                x,
+                y,
                 self.size.0,
                 self.size.1,
                 self.dc,
@@ -208,6 +211,47 @@ impl Canvas {
             SelectObject(self.dc, old);
         }
     }
+    pub fn icon(
+        &self,
+        x: i32,
+        y: i32,
+        pose: Option<crate::argus::icon_motion::Pose>,
+        draw: impl FnOnce(f32),
+    ) {
+        let Some(p) = pose else {
+            draw(1.);
+            return;
+        };
+        unsafe {
+            let mut state = 0;
+            GdipSaveGraphics(self.g, &mut state);
+            GdipTranslateWorldTransform(
+                self.g,
+                x as f32 + p.shift.0,
+                y as f32 + p.shift.1,
+                MatrixOrderPrepend,
+            );
+            GdipRotateWorldTransform(self.g, p.turn.to_degrees(), MatrixOrderPrepend);
+            GdipScaleWorldTransform(self.g, p.scale.0, p.scale.1, MatrixOrderPrepend);
+            GdipTranslateWorldTransform(self.g, -x as f32, -y as f32, MatrixOrderPrepend);
+            draw(p.alpha);
+            GdipRestoreGraphics(self.g, state);
+        }
+    }
+    pub fn gear(&self, x: i32, y: i32, col: u32, base: u32) {
+        let points = (0..24)
+            .map(|i| {
+                let angle = (i as f32 - 0.5) * std::f32::consts::TAU / 24.;
+                let radius = if i % 4 < 2 { 10. } else { 7. };
+                (
+                    x + (angle.cos() * radius).round() as i32,
+                    y + (angle.sin() * radius).round() as i32,
+                )
+            })
+            .collect::<Vec<_>>();
+        self.poly(&points, col);
+        self.circle(x, y, 4, base);
+    }
     pub fn logo(&self, x: i32, y: i32, k: i32) {
         let pts = |p: &[(i32, i32)], c| {
             self.poly(
@@ -217,9 +261,9 @@ impl Canvas {
                 c,
             )
         };
-        pts(&[(-10, -12), (11, 0), (3, 4), (-10, -3)], 0x70e5d3);
-        pts(&[(-10, -12), (-3, -8), (-3, 8), (-10, 12)], 0x51b6b0);
-        pts(&[(-10, 12), (-10, 4), (4, -4), (11, 0)], 0x93f4c6);
+        pts(&[(-10, -12), (11, 0), (3, 4), (-10, -3)], 0x4cc2ff);
+        pts(&[(-10, -12), (-3, -8), (-3, 8), (-10, 12)], 0x398ad8);
+        pts(&[(-10, 12), (-10, 4), (4, -4), (11, 0)], 0x90ddff);
     }
     pub fn matches(&self, size: (i32, i32), scale: f32) -> bool {
         self.size == size && self.scale == scale
@@ -259,7 +303,7 @@ impl Canvas {
     }
     pub fn welcome(&self, r: R) {
         let (cx, cy) = r.mid();
-        self.rect(r, 0x101215);
+        self.rect(r, FLOOR);
         // A restrained field of dots around the mark, independent of window area.
         for i in -17i32..=17 {
             for j in -6i32..=6 {
@@ -268,7 +312,7 @@ impl Canvas {
                     let strength = (32 - d / 10).max(1) as u32;
                     self.rect(
                         R(cx + i * 13, cy + j * 13, 1, 1),
-                        0x14191d + strength * 0x010201,
+                        0x1f2023 + strength * 0x010102,
                     );
                 }
             }

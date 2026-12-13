@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod argus;
 mod draw;
+mod menu;
+mod prefs;
 use lumaplayer::color::Profile;
 use std::sync::{
     Arc,
@@ -103,6 +106,7 @@ fn motion_allowed() -> bool {
 const WAKE: u32 = WM_APP + 101;
 const MOUSE_LEAVE: u32 = 0x02a3;
 struct App {
+    prefs: prefs::Prefs,
     preview: preview::Preview,
     popup_win: HWND,
     preview_pos: Option<(i32, i32, u64, i32)>,
@@ -187,32 +191,35 @@ fn dropped(h: HDROP) -> Vec<PathBuf> {
         paths
     }
 }
-fn popup(hwnd: HWND, items: &[(String, bool)]) -> Option<usize> {
+fn select_folder(owner: HWND) -> Vec<PathBuf> {
+    use windows_sys::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+    };
     unsafe {
-        let menu = CreatePopupMenu();
-        for (i, (label, on)) in items.iter().enumerate() {
-            let flag = if label.is_empty() {
-                MF_SEPARATOR
-            } else if *on {
-                MF_CHECKED
-            } else {
-                MF_STRING
-            };
-            AppendMenuW(menu, flag, i + 1, wide(label.replace('&', "&&")).as_ptr());
+        let init = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
+        let title = wide("选择媒体文件夹");
+        let mut name = [0u16; 260];
+        let info = BROWSEINFOW {
+            hwndOwner: owner,
+            lpszTitle: title.as_ptr(),
+            pszDisplayName: name.as_mut_ptr(),
+            ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_NONEWFOLDERBUTTON,
+            ..Default::default()
+        };
+        let id = SHBrowseForFolderW(&info);
+        let mut items = vec![];
+        if !id.is_null() {
+            let mut buf = vec![0u16; 32768];
+            if SHGetPathFromIDListEx(id, buf.as_mut_ptr(), buf.len() as u32, 0) != 0 {
+                let n = buf.iter().position(|&x| x == 0).unwrap_or(buf.len());
+                items.push(PathBuf::from(OsString::from_wide(&buf[..n])));
+            }
+            CoTaskMemFree(id.cast());
         }
-        let mut p = POINT::default();
-        GetCursorPos(&mut p);
-        let id = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON,
-            p.x,
-            p.y,
-            0,
-            hwnd,
-            null(),
-        );
-        DestroyMenu(menu);
-        (id as usize).checked_sub(1)
+        if init >= 0 {
+            CoUninitialize();
+        }
+        items
     }
 }
 
@@ -249,6 +256,7 @@ impl App {
             }
         });
         let mut app = Self {
+            prefs: Default::default(),
             preview: Default::default(),
             popup_win: preview_window(win),
             preview_pos: None,
@@ -272,6 +280,7 @@ impl App {
             saved_max: false,
             before_click: None,
         };
+        app.apply_prefs(prefs::Prefs::read(), true);
         app.layout();
         Ok(app)
     }
@@ -383,7 +392,8 @@ impl App {
     }
     fn update_preview(&mut self) {
         let s = &self.session;
-        if !s.ready
+        if !self.prefs.flag(prefs::preview)
+            || !s.ready
             || s.st.w == 0
             || s.st.dur <= 0.
             || self.v.hidden
@@ -445,11 +455,18 @@ impl App {
             }
         }
         self.preview.reset(self.session.generation);
+        let playing = self.session.ready && !self.session.st.pause && !self.session.st.eof;
+        if self.v.playing != playing {
+            self.v.switched = Some(Instant::now());
+            self.v.playing = playing;
+        }
         let anim = !self.v.hidden && self.v.animate();
         dirty |= anim;
         if self.v.drag == Seek {
             dirty = true;
-            self.session.scrub(self.v.seek);
+            if self.prefs.flag(prefs::live) {
+                self.session.scrub(self.v.seek);
+            }
         }
         if self.v.hover.is_some_and(|i| i.elapsed().as_millis() >= 380) && !self.tooltip_shown {
             self.tooltip_shown = true;
@@ -465,7 +482,8 @@ impl App {
                 );
             }
         }
-        let hide = self.v.full
+        let hide = self.prefs.flag(prefs::hide)
+            && self.v.full
             && self.session.ready
             && self.session.st.w > 0
             && self.v.panel == Panel::None
@@ -557,128 +575,50 @@ impl App {
             }
         }
     }
-    fn menu(&mut self) {
-        let labels = [
-            "打开文件或字幕…\tCtrl+O",
-            "",
-            "播放 / 暂停\tSpace",
-            "上一帧\t,",
-            "下一帧\t.",
-            "单曲循环\tR",
-            "设置 A / B 点或清除\tB",
-            "",
-            "播放速度",
-            "透明背景\tG",
-            "选择音轨",
-            "选择字幕",
-            "",
-            "播放列表\tL",
-            "媒体信息\tI",
-            "窗口置顶\tT",
-            "全屏\tF",
-            "快捷键说明\tF1",
-            "",
-            "退出\tAlt+F4",
-            "",
-            "色彩管理与 HDR\tH",
-            "时间码 / 时长\tC",
-            "转到时间码…\tCtrl+G",
-        ];
-        let entries = labels
-            .iter()
-            .enumerate()
-            .map(|(i, s)| {
-                (
-                    s.to_string(),
-                    match i {
-                        5 => self.session.repeat,
-                        15 => self.v.pinned,
-                        _ => false,
-                    },
-                )
-            })
-            .collect::<Vec<_>>();
-        if let Some(n) = popup(self.win, &entries) {
-            match n {
-                6 => self.session.m.command(1, &["ab-loop"]),
-                10 | 11 => self.tracks(n == 11),
-                17 => self.help(),
-                21 => self.action(Color),
-                22 => self.action(Time),
-                23 => self.begin_address(),
-                _ => self.action(
-                    [
-                        Open,
-                        Blank,
-                        Play,
-                        BackFrame,
-                        ForwardFrame,
-                        Repeat,
-                        Blank,
-                        Blank,
-                        Speed,
-                        Alpha,
-                        Blank,
-                        Blank,
-                        Blank,
-                        List,
-                        Info,
-                        Pin,
-                        Full,
-                        Blank,
-                        Blank,
-                        Close,
-                    ][n],
-                ),
-            }
+    fn resize_video(&mut self, percent: i32) {
+        if !self.session.ready || self.session.st.w == 0 {
+            return;
         }
-    }
-    fn tracks(&mut self, sub: bool) {
-        let mut entries = vec![];
-        let mut ids = vec![];
-        for t in &self.session.st.tracks {
-            let text = |key| t.get(key).and_then(Value::string).unwrap_or_default();
-            if text("type") != if sub { "sub" } else { "audio" } {
-                continue;
-            }
-            let id = t.get("id").and_then(Value::int).unwrap_or(0);
-            entries.push((
-                format!(
-                    "#{id}    {}    {}    {}",
-                    text("lang"),
-                    text("title"),
-                    text("codec")
-                ),
-                t.get("selected").is_some_and(Value::flag),
-            ));
-            ids.push(id.to_string())
+        if self.v.full {
+            self.fullscreen();
         }
-        if sub {
-            entries.push(("关闭字幕".into(), !entries.iter().any(|x| x.1)));
-            ids.push("no".into());
-            entries.push(("加载字幕文件…".into(), false));
-        }
-        if entries.is_empty() {
-            self.session.notice = Some("未检测到音轨".into())
-        } else if let Some(i) = popup(self.win, &entries) {
-            if let Some(id) = ids.get(i) {
-                self.session
-                    .m
-                    .set(if sub { "sid" } else { "aid" }, &Value::Str(id.clone()));
-            } else {
-                self.action(Open)
-            }
-        }
-    }
-    fn help(&self) {
         unsafe {
-            MessageBoxW(self.win,wide("Ctrl+O   打开媒体或字幕，支持多选和拖入文件夹\nSpace   播放 / 暂停     ← →   跳转 5 秒\n↑ ↓ 或滚轮   调节音量     M   静音\n, / .   逐帧后退 / 前进     [ / ]   上一项 / 下一项\nG   循环切换透明背景     I   媒体信息\nB   设 A 点、设 B 点、清除循环     R   单曲循环\nL   播放列表     S   字幕     A   音轨\nF 或双击画面   全屏     Esc   收起面板或退出全屏\nC   时间码 / 时长     Ctrl+G   输入八位时间码跳转\nH   色彩与 HDR     Shift+方向键或时间线上滚轮   逐帧\n拖动时按住 Shift   每像素一帧     0–9   百分比定位\n− / +   调速     \\   恢复原速\nT   置顶     右键   更多功能").as_ptr(),wide("Luma Player  ·  快捷键").as_ptr(),MB_OK);
+            if IsZoomed(self.win) != 0 {
+                ShowWindow(self.win, SW_RESTORE);
+            }
+            let work = monitor(self.win).rcWork;
+            let (dw, dh) = (work.right - work.left, work.bottom - work.top);
+            let px = |n: i32| (n as f32 * self.v.scale).round() as i32;
+            let w = (self.session.st.w as i32 * percent / 100 + px(self.v.side()))
+                .max(px(640))
+                .min(dw);
+            let h = (self.session.st.h as i32 * percent / 100 + px(142))
+                .max(px(408))
+                .min(dh);
+            SetWindowPos(
+                self.win,
+                null_mut(),
+                work.left + (dw - w) / 2,
+                work.top + (dh - h) / 2,
+                w,
+                h,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            );
         }
+    }
+    fn show_menu(&mut self, items: Vec<menu::Item>) {
+        self.hide_preview();
+        if let Some(a) = menu::show(self.win, items) {
+            self.action(a)
+        }
+        self.v.hover = None;
+        self.tick();
     }
     fn begin_address(&mut self) {
         if self.session.ready && self.session.st.timeline().is_some() {
             self.v.entry = Some(String::new());
             self.v.tc_mode = true;
+            self.prefs[prefs::tc] = 1;
             self.v.hidden = false;
             self.v.toast = None;
         } else {
@@ -693,23 +633,78 @@ impl App {
         let s = &mut self.session;
         match a {
             Open => s.open(select_files(self.win)),
-            Color => {
-                let items = Profile::ALL.map(|p| (p.description().into(), p == s.profile));
-                if let Some(i) = popup(self.win, &items) {
-                    s.profile = Profile::ALL[i];
-                    s.profile.apply(&s.m);
-                    s.notice = Some(format!("渲染目标 · {}", s.profile.label()));
+            Folder => s.open(select_folder(self.win)),
+            Reload => s.start(s.queue.cursor()),
+            Stop => s.stop(),
+            Options(page) => prefs::open(self.win, self.prefs, page),
+            Menu => self.show_menu(menu::root(self)),
+            Color | Speed | Alpha => self.show_menu(menu::choices(self, a)),
+            SetRate(i) => {
+                let v = RATES[i];
+                s.m.set("speed", &Value::Double(v));
+                self.prefs[prefs::speed] = i;
+            }
+            SetColor(i) | SetBackground(i) | Aspect(i) => {
+                let mut cfg = self.prefs;
+                let k = match a {
+                    SetColor(_) => prefs::color,
+                    SetBackground(_) => prefs::alpha,
+                    _ => prefs::ratio,
+                };
+                cfg[k] = i;
+                self.apply_prefs(cfg, false);
+            }
+            Rotate | Hardware | SubToggle | Deband => {
+                let mut cfg = self.prefs;
+                let k = match a {
+                    Rotate => prefs::rotate,
+                    Hardware => prefs::hw,
+                    SubToggle => prefs::sub,
+                    _ => prefs::deband,
+                };
+                cfg[k] = (cfg[k] + 1) % if a == Rotate { 4 } else { 2 };
+                self.apply_prefs(cfg, false);
+            }
+            Step(n) if s.ready => s.m.command(
+                1,
+                &[
+                    "seek",
+                    &(self.prefs.step() * n as f64).to_string(),
+                    "relative+exact",
+                ],
+            ),
+            Gain(n) => s.volume(s.st.vol + self.prefs.gain() * n as f64),
+            Size(n) => self.resize_video(n),
+            Jump => self.begin_address(),
+            LoopAB => s.m.command(1, &["ab-loop"]),
+            SubShift(0) => s.m.set("sub-delay", &Value::Double(0.)),
+            SubShift(n) => {
+                s.m.command(1, &["add", "sub-delay", &(n as f64 * 0.5).to_string()])
+            }
+            SelectTrack(sub, id) => {
+                s.m.set(
+                    if sub { "sid" } else { "aid" },
+                    &Value::Str(if id == 0 { "no".into() } else { id.to_string() }),
+                );
+                if sub && id > 0 {
+                    s.m.set("sub-visibility", &Value::Flag(true));
+                    self.prefs[prefs::sub] = 1;
                 }
             }
+            About => unsafe {
+                MessageBoxW(self.win,wide("Luma Player   0.2.0   ·   Rust + libmpv\n\n包含 Argus contributors 的主题和动效代码，按 GNU AGPL v3 或更高版本提供，无担保。可按该许可再分发。\n\n许可全文见 notices/Argus-AGPL-3.0.txt。源码和第三方信息见 source 目录和 THIRD_PARTY.md。").as_ptr(),wide("关于 Luma Player").as_ptr(),MB_OK);
+            },
             Time => {
                 self.v.tc_mode = !self.v.tc_mode;
+                self.prefs[prefs::tc] = self.v.tc_mode as usize;
             }
-            Menu => self.menu(),
+            Screen if !self.prefs.flag(prefs::click) && s.ready => {}
             Screen if s.queue.is_empty() => self.action(Open),
             Play if s.queue.is_empty() => self.action(Open),
             Screen | Play => s.toggle(),
             Pin => unsafe {
                 self.v.pinned = !self.v.pinned;
+                self.prefs[prefs::pin] = self.v.pinned as usize;
                 SetWindowPos(
                     self.win,
                     if self.v.pinned {
@@ -742,14 +737,7 @@ impl App {
                 PostQuitMessage(0);
             },
             Mute => s.m.command(1, &["cycle", "mute"]),
-            BackFrame | ForwardFrame if s.ready => s.m.command(
-                1,
-                &[if a == BackFrame {
-                    "frame-back-step"
-                } else {
-                    "frame-step"
-                }],
-            ),
+            BackFrame | ForwardFrame => s.step(a == BackFrame),
             Prev if s.queue.previous_path().is_some() => s.start(s.queue.cursor() - 1),
             Next if s.queue.next_path().is_some() => s.start(s.queue.cursor() + 1),
             Prev | Next => s.notice = Some("已到列表边界".into()),
@@ -761,7 +749,8 @@ impl App {
                     _ => Panel::None,
                 };
                 self.v.info_scroll = 0;
-                self.v.motion_at = None;
+                self.v.tab_start = self.v.tab;
+                self.v.motion_at = Some(Instant::now());
                 self.v.panel = if self.v.panel == panel {
                     Panel::None
                 } else {
@@ -771,6 +760,7 @@ impl App {
             }
             Repeat => {
                 s.repeat = !s.repeat;
+                self.prefs[prefs::repeat] = s.repeat as usize;
                 s.m.set(
                     "loop-file",
                     &Value::Str(if s.repeat { "inf" } else { "no" }.into()),
@@ -783,19 +773,6 @@ impl App {
                     }
                     .into(),
                 )
-            }
-            Speed => {
-                let items = RATES.map(|v| (format!("{v}×"), (s.st.rate - v).abs() < 0.001));
-                if let Some(i) = popup(self.win, &items) {
-                    s.m.set("speed", &Value::Double(RATES[i]))
-                }
-            }
-            Alpha => {
-                let options =
-                    Backdrop::ALL.map(|b| (format!("透明背景 · {}", b.label()), b == s.back));
-                if let Some(i) = popup(self.win, &options) {
-                    s.backdrop(Backdrop::ALL[i])
-                }
             }
             _ => {}
         }
@@ -834,11 +811,22 @@ impl App {
             self.refresh();
             return;
         }
-        if repeat && !matches!(key, 37..=40 | 188 | 190) {
+        if repeat && !matches!(key, 37..=40 | 68 | 70 | 188 | 190) {
             return;
         }
         let s = &mut self.session;
         let a = match key {
+            112 if unsafe { GetKeyState(17) } < 0 => Info,
+            112 => About,
+            113 => Folder,
+            114 => Open,
+            115 => Stop,
+            116 => Options(0),
+            117 => List,
+            118 => Options(9),
+            89 if unsafe { GetKeyState(17) } < 0 => Reload,
+            93 => Menu,
+            121 if unsafe { GetKeyState(16) } < 0 => Menu,
             79 if unsafe { GetKeyState(17) } < 0 => Open,
             71 if unsafe { GetKeyState(17) } < 0 => {
                 self.begin_address();
@@ -878,51 +866,33 @@ impl App {
                         .unwrap_or(0.25),
                     _ => 1.,
                 };
+                self.prefs[prefs::speed] = RATES.iter().position(|&v| v == rate).unwrap_or(3);
                 s.m.set("speed", &Value::Double(rate));
                 s.notice = Some(format!("播放速度    {rate}×"));
                 Blank
             }
             32 => Play,
-            70 | 122 => Full,
+            13 | 122 => Full,
             77 => Mute,
-            73 => Info,
+            9 | 73 => Info,
             76 => List,
             84 => Pin,
             82 => Repeat,
-            188 => BackFrame,
-            190 => ForwardFrame,
-            219 => Prev,
-            221 => Next,
+            68 | 188 => BackFrame,
+            70 | 190 => ForwardFrame,
+            33 | 219 => Prev,
+            34 | 221 => Next,
             27 if self.v.panel != Panel::None => Hide,
             27 if self.v.full => Full,
-            37 | 39 => {
-                if s.ready {
-                    s.m.command(
-                        1,
-                        &["seek", if key == 37 { "-5" } else { "5" }, "relative+exact"],
-                    )
-                }
-                Blank
-            }
-            38 | 40 => {
-                s.volume(s.st.vol + if key == 38 { 5. } else { -5. });
-                Blank
-            }
-            71 => {
-                s.backdrop(Backdrop::ALL[(s.back as usize + 1) % 4]);
-                Blank
-            }
-            66 => {
-                s.m.command(1, &["ab-loop"]);
-                Blank
-            }
+            37 => Step(-1),
+            39 => Step(1),
+            38 => Gain(1),
+            40 => Gain(-1),
+            71 => SetBackground((s.back as usize + 1) % 4),
+            66 => LoopAB,
             83 | 65 => {
-                self.tracks(key == 83);
-                Blank
-            }
-            112 => {
-                self.help();
-                Blank
+                self.show_menu(menu::tracks(self, key == 83));
+                return;
             }
             _ => return,
         };
@@ -964,7 +934,9 @@ impl App {
                     self.refresh();
                 }
                 WAKE | WM_TIMER => self.tick(),
-                WM_SETTINGCHANGE => self.v.motion = motion_allowed(),
+                WM_SETTINGCHANGE => {
+                    self.v.motion = self.prefs.flag(prefs::motion) && motion_allowed()
+                }
                 MOUSE_LEAVE => {
                     if self.v.drag != Blank {
                         return Some(0);
@@ -1010,6 +982,7 @@ impl App {
                     });
                     return Some(1);
                 }
+                WM_SYSKEYDOWN if w == 13 => self.action(Full),
                 WM_KEYDOWN => self.key(w, l & (1 << 30) != 0),
                 WM_DROPFILES => {
                     self.v.entry = None;
@@ -1017,7 +990,7 @@ impl App {
                     self.session.open(dropped(w as HDROP));
                     self.refresh();
                 }
-                WM_RBUTTONUP => self.action(Menu),
+                WM_RBUTTONUP | WM_NCRBUTTONUP => self.action(Menu),
                 WM_MOUSEMOVE => {
                     let a = self.v.hit();
                     TrackMouseEvent(&mut TRACKMOUSEEVENT {
@@ -1045,7 +1018,7 @@ impl App {
                 }
                 WM_LBUTTONDBLCLK => {
                     self.mouse(l);
-                    if self.v.hit() == Screen {
+                    if self.v.hit() == Screen && self.prefs.flag(prefs::double) {
                         if let Some(pause) = self.before_click.take() {
                             self.session.m.set("pause", &Value::Flag(pause));
                         }
@@ -1105,8 +1078,11 @@ impl App {
                         self.v.offset = (self.v.offset as i32 - d.signum() * 3).max(0) as usize;
                         self.refresh()
                     } else {
-                        self.session
-                            .volume(self.session.st.vol + 5. * d.signum() as f64)
+                        match self.prefs[prefs::wheel] {
+                            0 => self.action(Gain(d.signum())),
+                            1 => self.action(Step(d.signum())),
+                            _ => {}
+                        }
                     }
                 }
                 _ => return None,
@@ -1120,6 +1096,11 @@ unsafe extern "system" fn window(win: HWND, msg: u32, w: usize, l: isize) -> isi
     unsafe {
         match msg {
             WM_ERASEBKGND => return 1,
+            WM_MEASUREITEM | WM_DRAWITEM if w == 0 => {
+                if let Some(v) = menu::owner_draw(win, msg, l) {
+                    return v;
+                }
+            }
             WM_NCCALCSIZE => return 0,
             WM_GETMINMAXINFO => {
                 let m = &mut *(l as *mut MINMAXINFO);
@@ -1172,11 +1153,11 @@ fn app_icon(instance: HINSTANCE) -> HICON {
             let d = (y - 16).abs();
             if x >= 6 && x + d * 7 / 4 <= 28 {
                 let color = if y * 7 + x * 4 > 112 + 16 * 4 {
-                    0x93f4c6
+                    0x90ddff
                 } else if x < 13 {
-                    0x51b6b0
+                    0x398ad8
                 } else {
-                    0x70e5d3
+                    0x4cc2ff
                 };
                 pixels[((31 - y) * 32 + x) as usize] = 0xff000000 | color;
             }

@@ -1,5 +1,6 @@
 use super::*;
 
+#[track_caller]
 fn wait_for(app: &mut App, done: impl Fn(&App) -> bool) {
     let start = Instant::now();
     loop {
@@ -83,7 +84,30 @@ fn hidden_window() {
         assert!(!hwnd.is_null());
         let mut app = App::create(hwnd).unwrap();
         let orig = (app.v.w, app.v.h);
+        let dc = GetDC(hwnd);
+        let folder = std::env::var_os("LUMA_TEST_FRAMES");
+        prefs::validate_layout(dc, folder.as_deref());
+        menu::test_tree(&app, dc, folder.as_deref());
+        ReleaseDC(hwnd, dc);
         render(&mut app, "empty");
+        for fkey in [116, 118] {
+            app.key(fkey, false);
+            assert_eq!(IsWindowEnabled(hwnd), 0);
+            let cls = wide("LumaPlayer.Options");
+            let dialog = FindWindowExW(null_mut(), null_mut(), cls.as_ptr(), null());
+            assert!(!dialog.is_null());
+            assert_eq!(GetWindow(dialog, GW_OWNER), hwnd);
+            SendMessageW(dialog, WM_KEYDOWN, 40, 0);
+            SendMessageW(dialog, WM_KEYDOWN, 9, 0);
+            SendMessageW(dialog, WM_KEYDOWN, 32, 0);
+            SendMessageW(dialog, WM_KEYDOWN, 27, 0);
+            wait_for(&mut app, |_| IsWindowEnabled(hwnd) != 0);
+            assert_eq!(app.prefs, prefs::Prefs::default());
+        }
+        app.key(117, false);
+        assert!(app.v.panel == Panel::Queue);
+        app.key(117, false);
+        assert!(app.v.panel == Panel::None);
         let do_click = |app: &mut App, a: Action| {
             let r = app.v.hits.iter().find(|item| item.1 == a).unwrap().0;
             let (x, y) = r.mid();
@@ -159,6 +183,7 @@ fn hidden_window() {
             a.session.ready && a.session.st.audio == "aac" && a.session.st.pos > 0.12
         });
         assert!(!app.session.st.has_alpha());
+        let original_hw = app.session.st.hw.clone();
         // Simulate a captured slider moving rapidly across the track. Only the last target matters.
         render(&mut app, "playing");
         let track = app.v.hits.iter().find(|e| e.1 == Seek).unwrap().0;
@@ -259,11 +284,11 @@ fn hidden_window() {
                     std::thread::sleep(Duration::from_millis(16));
                 }
                 let target = app.session.st.dur * ((track.2 * end / 100) as f64 / track.2 as f64);
-                app.session.seek_phase = 0;
+
                 let begin = Instant::now();
                 app.event(WM_LBUTTONUP, 0, point(end));
                 wait_for(&mut app, |a| {
-                    a.session.seek_phase == 2
+                    a.session.settled()
                         && a.session.st.pause
                         && (a.session.st.time() - target).abs() < 0.045
                 });
@@ -278,6 +303,46 @@ fn hidden_window() {
                 moves[moves.len() * 95 / 100]
             );
         }
+        let mut cfg = app.prefs;
+        cfg[prefs::pause] = 1;
+        cfg[prefs::speed] = 5;
+        cfg[prefs::volume] = 0;
+        cfg[prefs::rotate] = 1;
+        cfg[prefs::ratio] = 1;
+        cfg[prefs::sub_size] = 2;
+        cfg[prefs::brightness] = 3;
+        cfg[prefs::sharp] = 1;
+        cfg[prefs::deband] = 1;
+        cfg[prefs::delay] = 3;
+        cfg[prefs::pitch] = 0;
+        cfg[prefs::hw] = 1;
+        app.apply_prefs(cfg, false);
+        wait_for(&mut app, |a| {
+            (a.session.st.vol - 25.).abs() < 0.001 && (a.session.st.rate - 1.5).abs() < 0.01
+        });
+        app.key(115, false);
+        assert!(!app.session.ready);
+        app.session.open(vec![dir.join("h264-aac.mp4")]);
+        wait_for(&mut app, |a| {
+            a.session.ready
+                && a.session.settled()
+                && a.session.st.pause
+                && !a.session.st.pix.is_empty()
+                && a.session.st.hw == "no"
+        });
+        app.apply_prefs(prefs::Prefs::default(), false);
+        wait_for(&mut app, |a| {
+            (a.session.st.vol - 75.).abs() < 0.001 && (a.session.st.rate - 1.).abs() < 0.01
+        });
+        app.key(70, false);
+        wait_for(&mut app, |a| a.session.st.pos > 0.01 && a.session.st.pause);
+        app.key(68, false);
+        wait_for(&mut app, |a| a.session.st.pos < 0.01 && a.session.st.pause);
+        app.action(Reload);
+        wait_for(&mut app, |a| {
+            a.session.ready && !a.session.st.pause && a.session.st.pos > 0.1
+        });
+        assert_eq!(app.session.st.hw, original_hw);
         drop(app);
         DestroyWindow(hwnd);
         GdiplusShutdown(token);

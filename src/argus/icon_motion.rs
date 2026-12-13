@@ -11,8 +11,8 @@
 //! the icon exactly as it rests, drawn untransformed on whole pixels, and
 //! none repeats. Under reduced motion nothing starts.
 use super::theme;
-use std::time::{Duration,Instant};
 use std::f32::consts::PI;
+use std::time::{Duration, Instant};
 
 /// What an icon does when its control is pointed at.
 #[derive(Clone, Copy, Debug, PartialEq)]

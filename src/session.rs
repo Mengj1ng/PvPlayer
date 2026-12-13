@@ -177,6 +177,9 @@ pub struct Session {
     pub queue: PlayQueue,
     pub back: Backdrop,
     pub repeat: bool,
+    pub continue_playing: bool,
+    pub pause_on_start: bool,
+    pub software: bool,
     pub ready: bool,
     pub loading: bool,
     pub error: String,
@@ -184,8 +187,11 @@ pub struct Session {
     pending: Option<usize>,
     pending_sub: Vec<PathBuf>,
     pub notice: Option<String>,
-    #[cfg(test)]
-    pub seek_phase: u8,
+    // Delay frame commands until mpv actually presents the sought frame.
+    seek_id: u64,
+    acknowledged: bool,
+    await_frame: Option<Instant>,
+    deferred_step: Option<bool>,
 }
 impl Session {
     pub fn new(m: Mpv) -> Self {
@@ -208,6 +214,9 @@ impl Session {
             queue: PlayQueue::from_paths([]),
             back: Backdrop::Tiles,
             repeat: false,
+            continue_playing: true,
+            pause_on_start: false,
+            software: false,
             ready: false,
             loading: false,
             error: String::new(),
@@ -215,8 +224,10 @@ impl Session {
             pending: None,
             pending_sub: vec![],
             notice: None,
-            #[cfg(test)]
-            seek_phase: 0,
+            seek_id: 1000,
+            acknowledged: false,
+            await_frame: None,
+            deferred_step: None,
         }
     }
     pub fn volume(&self, n: f64) {
@@ -262,10 +273,35 @@ impl Session {
             self.m.set("pause", &Value::Flag(false));
         }
     }
-    pub fn seek(&self, t: f64) {
-        if self.ready {
+    pub fn step(&mut self, back: bool) {
+        if !self.ready {
+            return;
+        }
+        if self.await_frame.is_some() {
+            self.deferred_step = Some(back);
+        } else {
             self.m.command(
-                62,
+                1,
+                &[if back {
+                    "frame-back-step"
+                } else {
+                    "frame-step"
+                }],
+            );
+        }
+    }
+    #[cfg(test)]
+    pub fn settled(&self) -> bool {
+        self.await_frame.is_none()
+    }
+    pub fn seek(&mut self, t: f64) {
+        if self.ready {
+            self.seek_id += 1;
+            self.await_frame = Some(Instant::now());
+            self.acknowledged = false;
+            self.deferred_step = None;
+            self.m.command(
+                self.seek_id,
                 &[
                     "seek",
                     &t.clamp(0., self.st.dur.max(0.)).to_string(),
@@ -330,6 +366,10 @@ impl Session {
         }
         self.queue.select(index);
         self.generation += 1;
+        self.seek_id += 1;
+        self.await_frame = None;
+        self.deferred_step = None;
+        self.acknowledged = false;
         self.scrubbing = false;
         self.st.pts = None;
         self.loading = true;
@@ -346,8 +386,41 @@ impl Session {
             .into_owned();
         self.m.set("ab-loop-a", &Value::Str("no".into()));
         self.m.set("ab-loop-b", &Value::Str("no".into()));
-        self.m.set("pause", &Value::Flag(false));
-        engine::load(&self.m, path, 101);
+        self.m.set("pause", &Value::Flag(self.pause_on_start));
+        // A live hwdec switch discards the reference frames of a paused long GOP.
+        // mpv restores the previous file-local option before the next load.
+        if self.software {
+            self.m.command(
+                101,
+                &[
+                    "loadfile",
+                    &path.to_string_lossy(),
+                    "replace",
+                    "-1",
+                    "hwdec=no",
+                ],
+            );
+        } else {
+            engine::load(&self.m, path, 101);
+        }
+    }
+    pub fn stop(&mut self) {
+        self.m.command(1, &["stop"]);
+        self.pending = None;
+        self.pending_sub.clear();
+        self.generation += 1;
+        self.seek_id += 1;
+        self.await_frame = None;
+        self.deferred_step = None;
+        self.acknowledged = false;
+        self.title.clear();
+        self.error.clear();
+        self.scrubbing = false;
+        self.loading = false;
+        self.ready = false;
+        self.st.pos = 0.;
+        self.st.dur = 0.;
+        self.st.pts = None;
     }
     pub fn toggle(&mut self) {
         if self.ready {
@@ -367,20 +440,25 @@ impl Session {
             changed = true;
             match e {
                 Event::Property { id, value } => self.st.update(id, value),
-                #[cfg(test)]
-                Event::CommandReply {
-                    id: 62,
-                    error: None,
-                    ..
-                } => self.seek_phase = 1,
-                Event::PlaybackRestart => {
-                    self.in_flight = false;
-                    #[cfg(test)]
-                    if self.seek_phase == 1 {
-                        self.seek_phase = 2;
+                Event::CommandReply { id, error, .. } if id == self.seek_id => {
+                    if let Some(reason) = error {
+                        self.await_frame = None;
+                        self.deferred_step = None;
+                        self.notice = Some(format!("定位失败 · {reason}"));
+                    } else {
+                        self.acknowledged = true;
                     }
                 }
-                Event::FileLoaded => {
+                Event::PlaybackRestart => {
+                    self.in_flight = false;
+                    if self.acknowledged {
+                        self.await_frame = None;
+                        self.acknowledged = false;
+                    }
+                }
+                Event::FileLoaded if self.loading => {
+                    self.await_frame = Some(Instant::now());
+                    self.acknowledged = true;
                     self.ready = true;
                     self.loading = false;
                     self.error.clear();
@@ -423,12 +501,24 @@ impl Session {
                 _ => {}
             }
         }
+        if self
+            .await_frame
+            .is_some_and(|t| t.elapsed() > Duration::from_secs(5))
+        {
+            self.await_frame = None;
+        }
+        if self.await_frame.is_none()
+            && let Some(back) = self.deferred_step.take()
+        {
+            self.step(back);
+        }
         if !self.loading {
             if let Some(n) = self.pending.take() {
                 self.start(n)
             } else if self.ready
                 && !self.scrubbing
                 && self.st.eof
+                && self.continue_playing
                 && !self.repeat
                 && self.queue.next_path().is_some()
             {

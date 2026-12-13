@@ -1,3 +1,7 @@
+use crate::argus::{
+    icon_motion::{Motion, Pose},
+    theme,
+};
 use crate::{draw::*, session::Session};
 use lumaplayer::engine::clock;
 use std::time::Instant;
@@ -30,6 +34,26 @@ pub enum Action {
     BackFrame,
     ForwardFrame,
     Repeat,
+    Stop,
+    Options(usize),
+    Folder,
+    Reload,
+    Hardware,
+    Deband,
+    About,
+    Step(i32),
+    Jump,
+    LoopAB,
+    SelectTrack(bool, i64),
+    SetRate(usize),
+    SetColor(usize),
+    SetBackground(usize),
+    Aspect(usize),
+    Rotate,
+    SubToggle,
+    SubShift(i32),
+    Gain(i32),
+    Size(i32),
 }
 use Action::*;
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -48,9 +72,13 @@ pub struct View {
     pub tab: f32,
     pub seek_hover: f32,
     pub motion: bool,
+    pub tips: bool,
     pub hover: Option<Instant>,
     pub reveal: f32,
     pub motion_at: Option<Instant>,
+    pub tab_start: f32,
+    pub switched: Option<Instant>,
+    pub playing: bool,
     pub h: i32,
     pub scale: f32,
     pub full: bool,
@@ -65,7 +93,7 @@ pub struct View {
     pub hits: Vec<(R, Action)>,
     pub toast: Option<(String, Instant)>,
 }
-fn blend(a: u32, b: u32, t: f32) -> u32 {
+pub fn blend(a: u32, b: u32, t: f32) -> u32 {
     let channel = |shift: u32| {
         let start = ((a >> shift) & 255) as f32;
         let end = ((b >> shift) & 255) as f32;
@@ -124,7 +152,7 @@ impl View {
                 if a == Close {
                     blend(BAR, 0xc84459, self.reveal)
                 } else if active {
-                    0x223d35
+                    ACTIVE
                 } else {
                     blend(BAR, HOT, self.reveal)
                 },
@@ -138,38 +166,62 @@ impl View {
             0xc1c8d9
         }
     }
-    pub fn animate(&mut self) -> bool {
-        let target = if self.panel == Panel::Media {
-            1.0f32
-        } else {
-            0.
-        };
-        let h = self.hit();
-        let target_seek = if h == Seek || self.drag == Seek {
-            1.
-        } else {
-            0.
-        };
-        let now = Instant::now();
-        let dt = self
-            .motion_at
-            .replace(now)
-            .map_or(0.016, |t| now.duration_since(t).as_secs_f32().min(0.032));
-        let mut dirty = false;
-        for (value, end) in [
-            (&mut self.tab, target),
-            (&mut self.seek_hover, target_seek),
-            (&mut self.reveal, 1.),
-        ] {
-            if (*value - end).abs() > 0.001 {
-                dirty = true;
-                if self.motion && (*value - end).abs() > 0.02 {
-                    *value += (end - *value) * (1. - (-dt / 0.039).exp())
-                } else {
-                    *value = end
-                }
-            }
+    fn pose(&self, a: Action) -> Option<Pose> {
+        if !self.motion {
+            return None;
         }
+        let now = Instant::now();
+        if a == Play
+            && let Some(t) = Motion::Enter.played(self.switched, now)
+        {
+            return Some(Motion::Enter.pose(t));
+        }
+        if self.hit() != a {
+            return None;
+        }
+        let motion = match a {
+            Options(_) => Motion::of("SettingsIcon"),
+            Pin => Motion::of("PinIcon"),
+            Prev | BackFrame => Motion::Nudge(-2., 0.),
+            Next | ForwardFrame => Motion::of("ArrowRightIcon"),
+            Repeat => Motion::of("RefreshIcon"),
+            Menu => Motion::of("ChevronDown"),
+            _ => Motion::Pop,
+        };
+        motion.played(self.hover, now).map(|t| motion.pose(t))
+    }
+    pub fn animate(&mut self) -> bool {
+        let target = if self.panel == Panel::Media { 1. } else { 0. };
+        let k = self
+            .motion_at
+            .map_or(1., |at| (at.elapsed().as_secs_f32() * 1000. / SLOW).min(1.));
+        let hot = self.hit() == Seek || self.drag == Seek;
+        let progress = self
+            .hover
+            .map_or(1., |at| (at.elapsed().as_secs_f32() * 1000. / MED).min(1.));
+        let (tab, seek, reveal) = if self.motion {
+            (
+                self.tab_start + (target - self.tab_start) * theme::ease_move(k),
+                if hot { theme::ease_out(progress) } else { 0. },
+                theme::ease_out(progress),
+            )
+        } else {
+            (target, if hot { 1. } else { 0. }, 1.)
+        };
+        let dirty = (self.motion
+            && self
+                .toast
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed().as_millis() > 1400))
+            || self.tab != tab
+            || self.seek_hover != seek
+            || self.reveal != reveal
+            || (self.motion
+                && (self.hover.is_some_and(|t| t.elapsed().as_millis() < 660)
+                    || self.switched.is_some_and(|t| t.elapsed().as_millis() < 300)));
+        self.tab = tab;
+        self.seek_hover = seek;
+        self.reveal = reveal;
         dirty
     }
     pub fn paint(&mut self, c: &Canvas, s: &Session) {
@@ -184,17 +236,17 @@ impl View {
             let compact = vh < 330;
             let y = cy - if compact { 70 } else { 91 };
             if s.loading {
-                c.circle(cx, cy - 22, 23, 0x1f3432);
+                c.circle(cx, cy - 22, 23, ACTIVE);
                 c.logo(cx + 2, cy - 22, 23);
                 c.text(R(20, cy + 14, vw - 40, 26), &s.title, 14, INK, true);
             } else {
                 let r = if compact { 28 } else { 40 };
-                c.round(R(cx - r - 6, y - r + 7, r * 2, r * 2), r / 3, 0x18302f);
-                c.round(R(cx - r + 2, y - r, r * 2, r * 2), r / 3, 0x254341);
+                c.round(R(cx - r - 6, y - r + 7, r * 2, r * 2), r / 3, 0x203647);
+                c.round(R(cx - r + 2, y - r, r * 2, r * 2), r / 3, 0x315267);
                 c.round(
                     R(cx - r + 3, y - r + 1, r * 2 - 2, r * 2 - 2),
                     r / 3,
-                    0x192c2b,
+                    0x243540,
                 );
                 c.logo(cx + 5, y, r * 5 / 4);
                 let label = if s.ready { &s.title } else { "Luma Player" };
@@ -206,15 +258,15 @@ impl View {
                         btn,
                         10,
                         if btn.hit(self.mouse) {
-                            blend(ACCENT, 0xa1f8d7, self.reveal)
+                            blend(ACCENT, 0x86d6ff, self.reveal)
                         } else {
                             ACCENT
                         },
                     );
-                    folder(c, cx - 62, cy + 43, 0x112720);
-                    c.text(R(cx - 49, cy + 22, 78, 42), "打开文件", -15, 0x102623, true);
-                    c.round(R(cx + 31, cy + 32, 46, 22), 5, 0x57c49f);
-                    c.text(R(cx + 31, cy + 32, 46, 22), "Ctrl+O", -12, 0x17332c, true);
+                    folder(c, cx - 62, cy + 43, ON);
+                    c.text(R(cx - 49, cy + 22, 78, 42), "打开文件", -15, ON, true);
+                    c.round(R(cx + 31, cy + 32, 46, 22), 5, 0x39a6e0);
+                    c.text(R(cx + 31, cy + 32, 46, 22), "F3", -12, ON, true);
                     c.text(
                         R(12, cy + 75, vw - 24, 24),
                         if s.error.is_empty() {
@@ -223,7 +275,7 @@ impl View {
                             &s.error
                         },
                         13,
-                        if s.error.is_empty() { DIM } else { 0xff989d },
+                        if s.error.is_empty() { DIM } else { DANGER },
                         true,
                     );
                 } else {
@@ -242,16 +294,14 @@ impl View {
         }
         if !self.full {
             c.rect(R(0, 0, w, 46), BAR);
-            c.logo(27, 23, 23);
-            c.text(R(48, 0, 76, 46), "Luma", -18, INK, false);
-            let color = self.button(c, R(111, 7, 34, 32), Menu, false);
-            for i in [-5, 0, 5] {
-                c.stroke(&[(121, 23 + i), (135, 23 + i)], 1.6, color)
-            }
-            let color = self.button(c, R(150, 7, 34, 32), Open, false);
-            folder(c, 167, 23, color);
-            c.rect(R(0, 45, w, 1), 0x262a31);
-            let mut end = w - 183;
+            let color = self.button(c, R(7, 6, 146, 34), Menu, false);
+            c.logo(26, 23, 20);
+            c.text(R(44, 0, 86, 46), "Luma Player", -14, INK, false);
+            c.icon(138, 23, self.pose(Menu), |_| {
+                c.stroke(&[(134, 21), (138, 25), (142, 21)], 1.6, color)
+            });
+            c.rect(R(0, 45, w, 1), EDGE);
+            let mut end = w - 225;
             if w >= 810 {
                 let tag = if s.ready {
                     format!("{}  ·  {}", s.st.hdr(), s.profile.label())
@@ -261,25 +311,18 @@ impl View {
                 let cw = if s.ready { 178 } else { 98 };
                 let r = R(end - cw, 8, cw, 30);
                 self.hits.push((r, Color));
-                c.round(
-                    r,
-                    7,
-                    if r.hit(self.mouse) {
-                        0x30544a
-                    } else {
-                        0x212f2c
-                    },
-                );
+                c.round(r, 7, if r.hit(self.mouse) { 0x334d5b } else { ACTIVE });
                 c.circle(r.0 + 14, 23, 3, ACCENT);
-                c.text(R(r.0 + 23, 8, cw - 27, 30), &tag, 12, 0x98e9cd, false);
+                c.text(R(r.0 + 23, 8, cw - 27, 30), &tag, 12, ACCENT, false);
                 end -= cw + 10;
             }
-            c.text(R(205, 0, end - 212, 46), &s.title, 13, 0xd9dce4, true);
-            for (i, a) in [Close, Max, Min, Pin].into_iter().enumerate() {
+            c.text(R(166, 0, end - 172, 46), &s.title, 13, DIM, false);
+            for (i, a) in [Close, Full, Max, Min, Pin].into_iter().enumerate() {
                 let x = w - 25 - 43 * i as i32;
                 let color = self.button(c, R(x - 20, 6, 40, 34), a, a == Pin && self.pinned);
                 let line = |p: &[(i32, i32)]| c.stroke(p, 1.35, color);
-                match a {
+                c.icon(x, 23, self.pose(a), |_| match a {
+                    Full => corners(c, x, 23, color),
                     Min => line(&[(x - 5, 23), (x + 5, 23)]),
                     Max => {
                         let n = if self.maximized { 3 } else { 0 };
@@ -311,12 +354,12 @@ impl View {
                         line(&[(x, 25), (x, 30)])
                     }
                     _ => {}
-                }
+                });
             }
         }
         if self.side() > 0 {
             let sw = self.side();
-            c.rect(R(vw, top, sw, vh), 0x191b21);
+            c.rect(R(vw, top, sw, vh), LAYER);
             c.rect(R(vw, top, 1, vh), 0x2d3036);
             let tw = (sw - 62) / 2;
             for (i, act) in [List, Info].into_iter().enumerate() {
@@ -335,7 +378,7 @@ impl View {
                     true,
                 );
             }
-            c.rect(R(vw + 13, top + 46, sw - 26, 1), 0x30333a);
+            c.rect(R(vw + 13, top + 46, sw - 26, 1), EDGE);
             c.round(
                 R(
                     vw + 22 + (self.tab * tw as f32) as i32,
@@ -508,15 +551,7 @@ impl View {
                     }
                     let r = R(vw + 14, top + vh - 46, sw - 28, 34);
                     self.hits.push((r, Color));
-                    c.round(
-                        r,
-                        7,
-                        if r.hit(self.mouse) {
-                            0x30544a
-                        } else {
-                            0x213730
-                        },
-                    );
+                    c.round(r, 7, if r.hit(self.mouse) { 0x334d5b } else { ACTIVE });
                     c.text(
                         r,
                         &format!("色彩管理    ·    {}     ›", s.profile.label()),
@@ -544,44 +579,9 @@ impl View {
             0.
         };
         let show_tc = self.tc_mode && t.timeline().is_some();
-        let pad = if show_tc {
-            if t.dur >= 3600. { 156 } else { 120 }
-        } else if t.dur >= 3600. {
-            92
-        } else {
-            76
-        };
+        let pad = 18;
         let len = w - 2 * pad;
         let dx = (pct * len as f64) as i32;
-        let counter = R(8, y - 14, pad - 16, 28);
-        self.hits.push((counter, Time));
-        if counter.hit(self.mouse) || show_tc {
-            c.round(counter, 6, 0x232c2c);
-        }
-        let at = time;
-        c.text(
-            counter,
-            &if show_tc { t.tc_label(at) } else { clock(time) },
-            -13,
-            if show_tc { MINT } else { INK },
-            true,
-        );
-        let total = if show_tc {
-            format!(
-                "{}   ·   #{}",
-                clock(t.dur),
-                t.timeline().unwrap().frame(at)
-            )
-        } else {
-            clock(t.dur)
-        };
-        c.text(
-            R(w - pad, y - 13, pad, 26),
-            &total,
-            if show_tc { 12 } else { 13 },
-            DIM,
-            true,
-        );
         let seek_area = R(pad, y - 11, len, 22);
         self.hits.push((seek_area, Seek));
         let half = 2 + (self.seek_hover * 2.).round() as i32;
@@ -601,174 +601,205 @@ impl View {
             5 + (self.seek_hover * 3.).round() as i32,
             ACCENT,
         );
-        let y = h - 33;
-        let col = self.button(c, R(15, y - 17, 34, 34), Mute, false);
-        c.poly(
-            &[
-                (23, y - 3),
-                (27, y - 3),
-                (32, y - 8),
-                (32, y + 8),
-                (27, y + 3),
-                (23, y + 3),
-            ],
-            col,
-        );
-        if t.mute || t.vol == 0. {
-            c.stroke(&[(36, y - 3), (42, y + 3)], 1.5, col);
-            c.stroke(&[(42, y - 3), (36, y + 3)], 1.5, col)
+        let y = h - 34;
+        let wide = w >= 875;
+        let r = R(10, y - 20, 42, 40);
+        self.hits.push((r, Play));
+        let bg = if r.hit(self.mouse) {
+            blend(ACCENT, 0x85d8ff, self.reveal)
         } else {
-            c.stroke(&[(36, y - 4), (38, y), (36, y + 4)], 1.6, col);
-            c.stroke(&[(40, y - 7), (43, y), (40, y + 7)], 1.6, col)
+            ACCENT
+        };
+        c.round(r, 9, bg);
+        c.icon(31, y, self.pose(Play), |alpha| {
+            let col = blend(bg, ON, alpha);
+            if s.ready && !t.pause && !t.eof {
+                for off in [-6, 2] {
+                    c.round(R(31 + off, y - 8, 4, 16), 1, col);
+                }
+            } else {
+                c.poly(&[(26, y - 9), (41, y), (26, y + 9)], col);
+            }
+        });
+        for (i, a) in [Stop, Prev, Next, BackFrame, ForwardFrame, Repeat]
+            .into_iter()
+            .enumerate()
+        {
+            if !wide && i >= 3 {
+                break;
+            }
+            let x = 73 + i as i32 * 36;
+            let col = self.button(c, R(x - 17, y - 17, 34, 34), a, a == Repeat && s.repeat);
+            c.icon(x, y, self.pose(a), |_| {
+                let sign = if matches!(a, Prev | BackFrame) { -1 } else { 1 };
+                match a {
+                    Stop => c.round(R(x - 6, y - 6, 12, 12), 2, col),
+                    Prev | Next => {
+                        c.poly(
+                            &[
+                                (x - 6 * sign, y - 7),
+                                (x + 4 * sign, y),
+                                (x - 6 * sign, y + 7),
+                            ],
+                            col,
+                        );
+                        c.stroke(&[(x + 6 * sign, y - 6), (x + 6 * sign, y + 6)], 1.8, col);
+                    }
+                    BackFrame | ForwardFrame => {
+                        c.stroke(
+                            &[
+                                (x - 4 * sign, y - 6),
+                                (x + 2 * sign, y),
+                                (x - 4 * sign, y + 6),
+                            ],
+                            1.7,
+                            col,
+                        );
+                        c.stroke(&[(x + 6 * sign, y - 6), (x + 6 * sign, y + 6)], 1.6, col);
+                    }
+                    _ => {
+                        c.stroke(
+                            &[(x - 8, y), (x - 8, y - 5), (x + 7, y - 5), (x + 4, y - 8)],
+                            1.6,
+                            col,
+                        );
+                        c.stroke(
+                            &[(x + 8, y), (x + 8, y + 5), (x - 7, y + 5), (x - 4, y + 8)],
+                            1.6,
+                            col,
+                        );
+                    }
+                }
+            });
         }
-        let len = if w < 800 { 65 } else { 88 };
-        self.hits.push((R(56, y - 11, len, 22), Volume));
-        let vol = (len as f64 * t.vol / 100.) as i32;
-        c.round(R(56, y - 2, len, 4), 2, 0x42485b);
-        c.round(R(56, y - 2, vol, 4), 2, if t.mute { DIM } else { INK });
-        c.circle(56 + vol, y, 5, INK);
-        if w >= 800 {
+        let tx = if wide { 280 } else { 164 };
+        let vx = w - if wide { 375 } else { 335 };
+        let counter = R(tx, y - 17, vx - tx - 20, 34);
+        self.hits.push((counter, Time));
+        let label = if show_tc {
+            t.tc_label(time)
+        } else {
+            clock(time)
+        };
+        if counter.hit(self.mouse) {
+            c.round(counter, 6, HOT);
+        }
+        c.text(
+            R(tx + 5, y - 17, counter.2 - 6, 34),
+            &label,
+            -13,
+            if show_tc { ACCENT } else { INK },
+            false,
+        );
+        let off = if show_tc {
+            105
+        } else if t.dur >= 3600. {
+            75
+        } else {
+            54
+        };
+        if counter.2 >= off + 70 {
+            let mut end = format!("/   {}", clock(t.dur));
+            if show_tc && counter.2 >= off + 164 {
+                end.push_str(&format!(
+                    "     ·     #{}",
+                    t.timeline().unwrap().frame(time)
+                ));
+            }
             c.text(
-                R(68 + len, y - 13, 45, 26),
-                &format!("{:.0}%", t.vol),
-                12,
+                R(tx + off, y - 17, counter.2 - off, 34),
+                &end,
+                13,
                 DIM,
                 false,
             );
         }
-        if w >= 925 {
-            let x = 229;
-            let col = self.button(c, R(x - 19, y - 17, 38, 34), Repeat, s.repeat);
-            c.stroke(
-                &[(x - 8, y), (x - 8, y - 5), (x + 7, y - 5), (x + 4, y - 8)],
-                1.6,
-                col,
-            );
-            c.stroke(
-                &[(x + 8, y), (x + 8, y + 5), (x - 7, y + 5), (x - 4, y + 8)],
-                1.6,
-                col,
-            );
-        }
-        let r = R(mid - 23, y - 23, 46, 46);
-        self.hits.push((r, Play));
-        c.circle(
-            mid,
-            y,
-            22,
-            if r.hit(self.mouse) {
-                blend(ACCENT, 0xa1f8d7, self.reveal)
-            } else {
-                ACCENT
-            },
-        );
-        if s.ready && !t.pause && !t.eof {
-            for off in [-6, 2] {
-                c.round(R(mid + off, y - 8, 4, 16), 2, 0x11172b)
-            }
-        } else {
-            c.poly(
-                &[(mid - 5, y - 9), (mid + 10, y), (mid - 5, y + 9)],
-                0x151b32,
-            )
-        }
-        for sign in [-1, 1] {
-            let x = mid + sign * 50;
-            let col = self.button(
-                c,
-                R(x - 18, y - 17, 36, 34),
-                if sign < 0 { Prev } else { Next },
-                false,
-            );
+        let col = self.button(c, R(vx - 16, y - 17, 32, 34), Mute, t.mute);
+        c.icon(vx, y, self.pose(Mute), |_| {
             c.poly(
                 &[
-                    (x - 6 * sign, y - 7),
-                    (x + 4 * sign, y),
-                    (x - 6 * sign, y + 7),
+                    (vx - 9, y - 3),
+                    (vx - 5, y - 3),
+                    (vx, y - 8),
+                    (vx, y + 8),
+                    (vx - 5, y + 3),
+                    (vx - 9, y + 3),
                 ],
                 col,
             );
-            c.stroke(&[(x + 6 * sign, y - 6), (x + 6 * sign, y + 6)], 2., col);
-            if w >= 820 {
-                let x = mid + sign * 91;
-                let col = self.button(
-                    c,
-                    R(x - 18, y - 17, 36, 34),
-                    if sign < 0 { BackFrame } else { ForwardFrame },
-                    false,
-                );
-                c.stroke(
-                    &[
-                        (x - 4 * sign, y - 6),
-                        (x + 2 * sign, y),
-                        (x - 4 * sign, y + 6),
-                    ],
-                    1.8,
-                    col,
-                );
-                c.stroke(&[(x + 6 * sign, y - 6), (x + 6 * sign, y + 6)], 1.6, col);
+            if t.mute || t.vol == 0. {
+                c.stroke(&[(vx + 4, y - 3), (vx + 10, y + 3)], 1.6, col);
+                c.stroke(&[(vx + 10, y - 3), (vx + 4, y + 3)], 1.6, col);
+            } else {
+                c.stroke(&[(vx + 4, y - 4), (vx + 6, y), (vx + 4, y + 4)], 1.5, col);
+                c.stroke(&[(vx + 8, y - 7), (vx + 11, y), (vx + 8, y + 7)], 1.5, col);
             }
+        });
+        let len = if wide { 88 } else { 56 };
+        let x = vx + 24;
+        self.hits.push((R(x, y - 12, len, 24), Volume));
+        let vol = (len as f64 * t.vol / 100.) as i32;
+        c.round(R(x, y - 2, len, 4), 2, FAINT);
+        c.round(R(x, y - 2, vol, 4), 2, if t.mute { DIM } else { ACCENT });
+        c.circle(x + vol, y, 5, INK);
+        if w >= 1010 {
+            let x = w - 418;
+            let col = self.button(c, R(x - 18, y - 17, 36, 34), Open, false);
+            c.icon(x, y, self.pose(Open), |_| folder(c, x, y, col));
         }
-        for (i, a) in [Full, List, Info, Alpha, Speed].into_iter().enumerate() {
-            let x = w - 31 - 41 * i as i32 - if a == Speed { 7 } else { 0 };
+        for (i, a) in [List, Options(0), Full, Info, Alpha, Speed]
+            .into_iter()
+            .enumerate()
+        {
+            let x = w - 28 - 38 * i as i32 - if a == Speed { 6 } else { 0 };
             let active = match a {
                 List => self.panel == Panel::Queue,
                 Info => self.panel == Panel::Media,
                 Alpha => t.has_alpha(),
                 _ => false,
             };
-            let wid = if a == Speed { 54 } else { 36 };
+            let wid = if a == Speed { 46 } else { 34 };
             let r = R(x - wid / 2, y - 17, wid, 34);
             let col = self.button(c, r, a, active);
-            match a {
+            c.icon(x, y, self.pose(a), |_| match a {
                 Speed => c.text(r, &format!("{}×", t.rate), -13, col, true),
                 Alpha => {
-                    let col = if active { MINT } else { col };
                     for i in 0..3 {
                         for j in 0..3 {
                             c.rect(
                                 R(x - 8 + i * 5, y - 8 + j * 5, 5, 5),
-                                if (i + j) % 2 == 0 { col } else { 0x52586d },
-                            )
+                                if (i + j) % 2 == 0 { col } else { FAINT },
+                            );
                         }
                     }
                 }
                 List => {
                     for n in [-6, 0, 6] {
                         c.circle(x - 8, y + n, 1, col);
-                        c.stroke(&[(x - 3, y + n), (x + 8, y + n)], 1.6, col)
+                        c.stroke(&[(x - 3, y + n), (x + 8, y + n)], 1.6, col);
                     }
                 }
                 Info => {
                     c.circle(x, y, 9, col);
                     c.circle(x, y, 7, BAR);
-                    c.text(r, "i", -13, col, true);
+                    c.circle(x, y - 4, 1, col);
+                    c.round(R(x - 1, y, 2, 5), 1, col);
                 }
-                Full => {
-                    for a in [-1, 1] {
-                        for b in [-1, 1] {
-                            c.stroke(
-                                &[
-                                    (x + a * 3, y + b * 8),
-                                    (x + a * 8, y + b * 8),
-                                    (x + a * 8, y + b * 3),
-                                ],
-                                1.8,
-                                col,
-                            );
-                        }
-                    }
-                }
+                Options(_) => c.gear(x, y, col, BAR),
+                Full => corners(c, x, y, col),
                 _ => {}
-            }
+            });
         }
         let tip = match self.hit() {
+            Stop => "关闭播放  F4",
+            Options(_) => "选项  F5",
+            Open => "打开文件  F3",
             Time => "切换时间码  C",
             Alpha => "透明背景  G",
             Speed => "播放速度",
-            List => "播放列表  L",
-            Info => "媒体信息  I",
-            Full => "全屏  F",
+            List => "播放列表  F6",
+            Info => "播放信息  Tab",
+            Full => "全屏  Enter",
             Mute => "静音  M",
             Prev => "上一个",
             Next => "下一个",
@@ -779,7 +810,7 @@ impl View {
             _ => "",
         };
         if let Some(digits) = &self.entry {
-            c.round(R(mid - 206, h - 93, 412, 34), 8, 0x284039);
+            c.round(R(mid - 206, h - 93, 412, 34), 8, ACTIVE);
             c.text(
                 R(mid - 201, h - 93, 402, 34),
                 &format!("输入时码    {:_<8}    ·    Enter 跳转    Esc 取消", digits),
@@ -787,10 +818,22 @@ impl View {
                 MINT,
                 true,
             );
-        } else if let Some((s, _)) = &self.toast {
-            c.round(R(mid - 185, h - 93, 370, 34), 8, HOT);
-            c.text(R(mid - 179, h - 93, 358, 34), s, 13, INK, true);
-        } else if !tip.is_empty()
+        } else if let Some((s, at)) = &self.toast {
+            let exit = if self.motion {
+                theme::ease_in((at.elapsed().as_secs_f32() - 1.43) / 0.17)
+            } else {
+                0.
+            };
+            c.round(R(mid - 185, h - 93, 370, 34), 8, blend(HOT, BAR, exit));
+            c.text(
+                R(mid - 179, h - 93, 358, 34),
+                s,
+                13,
+                blend(INK, BAR, exit),
+                true,
+            );
+        } else if self.tips
+            && !tip.is_empty()
             && self.drag == Blank
             && self.hover.is_some_and(|at| at.elapsed().as_millis() > 380)
         {
@@ -815,4 +858,20 @@ fn folder(c: &Canvas, x: i32, y: i32, color: u32) {
         color,
     );
     c.stroke(&[(x - 8, y - 1), (x + 8, y - 1)], 1.5, color)
+}
+
+fn corners(c: &Canvas, x: i32, y: i32, col: u32) {
+    for a in [-1, 1] {
+        for b in [-1, 1] {
+            c.stroke(
+                &[
+                    (x + a * 3, y + b * 8),
+                    (x + a * 8, y + b * 8),
+                    (x + a * 8, y + b * 3),
+                ],
+                1.6,
+                col,
+            );
+        }
+    }
 }
