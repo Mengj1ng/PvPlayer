@@ -12,7 +12,8 @@ const names = [
     "fullscreen", "fullscreen-exit", "down", "right", "check", "close", "minus", "border", "copy",
     "pushpin", "pushpin-filled", "desktop", "play-circle", "field-time", "font-size",
     "filter", "video-camera", "thunderbolt", "sliders", "aim", "play-square",
-    "question-circle", "poweroff", "close-circle", "column-width", "expand"
+    "question-circle", "poweroff", "close-circle", "column-width", "expand",
+    "eye", "bg-colors", "edit", "gateway", "picture", "clear", "line-chart"
 ];
 let maxPoints=0;
 function convert(d) {

@@ -6,6 +6,10 @@ fn opening_animates_once_per_file_and_honors_reduced_motion() {
         motion: true,
         ..Default::default()
     };
+    view.launch();
+    assert!(view.animate() && view.launch_at.is_some());
+    view.launch_at = Some(Instant::now() - Duration::from_secs(1));
+    assert!(view.animate() && view.launch_at.is_none());
     view.opening(1, true, false);
     assert!(view.loading_since.is_some());
     view.opening(1, false, true);
@@ -16,6 +20,8 @@ fn opening_animates_once_per_file_and_honors_reduced_motion() {
     view.opening(2, true, false);
     assert!(view.entered.is_none());
     view.motion = false;
+    view.launch();
+    assert!(view.launch_at.is_none());
     view.opening(2, false, true);
     assert!(view.loading_since.is_none() && view.entered.is_none());
 }
@@ -50,11 +56,173 @@ fn wait_for(app: &mut App, done: impl Fn(&App) -> bool) {
     }
 }
 
+fn frame_probe(app: &mut App) -> [[u8; 4]; 3] {
+    // Read the actual gpu-next window after the queued filter/property change.
+    app.session.monitor.probing = false;
+    app.session.monitor.probe = None;
+    let settle = Instant::now();
+    wait_for(app, |a| {
+        a.session.st.pause && a.session.settled() && settle.elapsed() > Duration::from_millis(180)
+    });
+    app.v.mouse = app.v.viewport().mid();
+    app.action(Pixel);
+    wait_for(app, |a| {
+        a.session
+            .monitor
+            .probe
+            .as_ref()
+            .is_some_and(|p| p.output.is_some())
+            && a.v.sample.as_ref().is_some_and(|s| s.contains("RGBA"))
+    });
+    assert!(app.v.sample.as_deref().unwrap().contains("X 192   Y 108"));
+    let shot = app
+        .session
+        .monitor
+        .probe
+        .as_ref()
+        .unwrap()
+        .output
+        .as_ref()
+        .unwrap();
+    let rgb = [shot.w / 8, shot.w / 2, shot.w * 7 / 8].map(|x| shot.at(x, shot.h / 2));
+    eprintln!("rendered {rgb:?} {:?}", app.v.sample);
+    app.event(WM_KEYUP, 88, 0);
+    rgb
+}
+
+fn review_tools(app: &mut App, dir: &std::path::Path) {
+    use inspect::{Channel::*, Interpretation::*};
+    app.session.pause_on_start = true;
+    app.session.open(vec![dir.join("alpha-4444.mov")]);
+    wait_for(app, |a| {
+        a.session.ready && a.session.st.pause && a.session.st.has_alpha() && a.session.settled()
+    });
+    app.session.seek(0.5);
+    wait_for(app, |a| {
+        a.session.settled() && (a.session.st.pos - 0.5).abs() < 0.03
+    });
+    app.action(SetBackground(2));
+    app.action(ChannelView(AlphaOnly));
+    let mask = frame_probe(app);
+    for (px, l) in mask.iter().zip([0, 128, 255]) {
+        assert!(px[..3].iter().all(|n| n.abs_diff(l) < 18), "{mask:?}");
+    }
+    app.action(ChannelView(Rgb));
+    let rgb = frame_probe(app);
+    app.action(SetBackground(1));
+    let black = frame_probe(app);
+    assert_eq!(rgb, black);
+    app.action(Interpret(Straight));
+    let a = frame_probe(app);
+    app.action(Interpret(Premul));
+    let b = frame_probe(app);
+    eprintln!("Manual interpretation {a:?} {b:?}");
+    assert!(b[1][2].saturating_sub(a[1][2]) > 70);
+    app.action(Interpret(Auto));
+    let cube = std::env::temp_dir().join(format!("mplayer-色彩-{}.cube", std::process::id()));
+    std::fs::write(&cube, format!("LUT_3D_SIZE 2\n{}", "1 0 0\n".repeat(8))).unwrap();
+    app.session.load_lut(cube.clone()).unwrap();
+    let lut = frame_probe(app);
+    assert!(
+        lut[2][0] > 220 && lut[2][1] < 40 && lut[2][2] < 40,
+        "lut {lut:?}"
+    );
+    app.action(LutSwitch);
+    let bypass = frame_probe(app);
+    assert_ne!(lut[2], bypass[2]);
+    app.action(LutRemove);
+    std::fs::remove_file(cube).unwrap();
+    app.action(AddNote);
+    let input = app.input.as_ref().expect("native note editor");
+    unsafe {
+        SetWindowTextW(input.hwnd, wide("透明边缘复核").as_ptr());
+    }
+    app.end_input(true);
+    assert_eq!(app.session.notes.items[0].text, "透明边缘复核");
+    app.action(ColorStrip);
+    app.last_move = Instant::now() - Duration::from_secs(1);
+    wait_for(app, |a| {
+        a.session.strip.colors.iter().flatten().count() >= 6
+    });
+    app.action(Info);
+    let old = app.v.tc_mode;
+    app.v.tc_mode = 2;
+    app.v.tab = 1.;
+    app.v.toast = None;
+    app.session.notice = None;
+    if std::env::var_os("MPLAYER_TEST_FRAMES").is_some() {
+        app.session.monitor.probing = true;
+        app.session.monitor.probe = None;
+        app.tick();
+        wait_for(app, |a| {
+            a.session
+                .monitor
+                .probe
+                .as_ref()
+                .is_some_and(|p| p.output.is_some())
+        });
+        app.v.sample = None;
+        app.v.toast = None;
+        app.v.tab = 1.;
+        render(app, "review");
+        app.session.monitor.probing = false;
+        app.session.monitor.probe = None;
+    }
+    app.v.tc_mode = old;
+    app.action(Hide);
+    app.action(ClearCache);
+    app.compare_file(dir.join("alpha-qtrle.mov"));
+    wait_for(app, |a| {
+        a.compare.as_ref().is_some_and(|c| c.overlap && c.synced)
+    });
+    app.action(CompareMode(compare::Mode::Wipe));
+    app.tick();
+    assert!(app.v.wipe.is_some());
+    app.action(CompareFlip);
+    assert_eq!(app.compare.as_ref().unwrap().mode, compare::Mode::B);
+    app.compare.as_mut().unwrap().offset = 3;
+    wait_for(app, |a| {
+        a.compare.as_ref().is_some_and(|c| {
+            c.synced && ((c.b.st.time() - a.session.st.time()) * c.b.st.fps - 3.).abs() < 0.5
+        })
+    });
+    app.action(ForwardFrame);
+    wait_for(app, |a| {
+        a.session.st.pos > 0.52 && a.compare.as_ref().is_some_and(|c| c.synced)
+    });
+    app.compare.as_mut().unwrap().offset = -200;
+    app.tick();
+    assert!(!app.compare.as_ref().unwrap().overlap);
+    app.action(CompareEnd);
+    assert!(app.compare.is_none());
+    app.session.pause_on_start = false;
+    app.session.stop();
+}
+
 fn render(app: &mut App, name: &str) {
     unsafe {
         let dc = GetDC(app.win);
         let size = (app.v.w, app.v.h);
         let c = Canvas::new(dc, size, 1.);
+        if name == "review" {
+            let shot = app
+                .session
+                .monitor
+                .probe
+                .as_ref()
+                .unwrap()
+                .output
+                .as_ref()
+                .unwrap();
+            let mut bgra = Vec::with_capacity(shot.w * shot.h * 4);
+            for y in 0..shot.h {
+                for x in 0..shot.w {
+                    let [r, g, b, a] = shot.at(x, y);
+                    bgra.extend([b, g, r, a]);
+                }
+            }
+            c.bitmap(app.v.viewport(), shot.w as i32, shot.h as i32, &bgra);
+        }
         app.v.paint(&c, &app.session);
         if let Some(out) = std::env::var_os("MPLAYER_TEST_FRAMES") {
             c.save_frame(PathBuf::from(out).join(format!("{name}-{}x{}.bgr", size.0, size.1)));
@@ -69,7 +237,7 @@ fn render(app: &mut App, name: &str) {
 fn realtime(app: &mut App, path: PathBuf) {
     app.apply_prefs(Default::default(), false);
     let start = Instant::now();
-    app.session.open(vec![path]);
+    app.session.open(vec![path.clone()]);
     let mut first = None;
     let mut early = None;
     let mut paints = 0;
@@ -114,6 +282,65 @@ fn realtime(app: &mut App, path: PathBuf) {
         );
         std::thread::sleep(Duration::from_millis(1));
     }
+    // Exercise the same hover decoder with the primary player running at 1x.
+    // Keep tests for other reference clips independent of this camera's TC.
+    let Some(tc) = app.session.st.timeline() else {
+        return;
+    };
+    if !tc.sourced
+        || tc.format(0.) != "03:55:42:26"
+        || (app.session.st.fps - 60000. / 1001.).abs() > 0.001
+    {
+        return;
+    }
+    app.session.m.set("pause", &Value::Flag(true));
+    wait_for(app, |a| a.session.st.pause);
+    app.session.begin_drag();
+    for i in 0..36 {
+        app.session.scrub((i * 13 % 26) as f64);
+        app.tick();
+        std::thread::sleep(Duration::from_millis(12));
+    }
+    let drag = Instant::now();
+    app.session.finish_drag(Some(tc.seconds(171)));
+    wait_for(app, |a| {
+        a.session.settled() && tc.frame(a.session.st.time()) == 171
+    });
+    let st = &app.session.st;
+    eprintln!(
+        "CAMERA #171 source={} relative={} seek_ms={} error_frames={:.4}",
+        st.label(1, st.time()),
+        st.label(2, st.time()),
+        drag.elapsed().as_millis(),
+        (st.time() - tc.seconds(171)).abs() * st.fps
+    );
+    assert_eq!(st.label(1, st.time()), "03:55:45:17");
+    assert_eq!(st.label(2, st.time()), "00:00:02:51");
+    let mut probe = preview::Preview::default();
+    probe.reset(app.session.generation);
+    app.session.m.set("pause", &Value::Flag(false));
+    wait_for(app, |a| !a.session.st.pause && a.session.st.pos > 3.2);
+    let start = Instant::now();
+    let before = (app.session.st.drops, app.session.st.decoder_drops);
+    let mut seen = false;
+    while start.elapsed() < Duration::from_secs(6) {
+        app.tick();
+        let n = start.elapsed().as_millis() / 100;
+        let t = ((n.min(48) * 37) % 265) as f64 / 10.;
+        probe.set_limited(app.session.limit_preview());
+        probe.request(&path, t, app.session.st.dur);
+        seen |= probe.image().is_some();
+        app.refresh();
+        app.paint();
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let st = &app.session.st;
+    eprintln!(
+        "HOVER moving=4.8s hold=1.2s preview={seen} vo_delta={} decoder_delta={}",
+        st.drops - before.0,
+        st.decoder_drops - before.1
+    );
+    assert!(seen && st.decoder_drops == before.1);
 }
 
 #[test]
@@ -178,6 +405,13 @@ fn run_hidden(reference: Option<PathBuf>) {
             return;
         }
         let orig = (app.v.w, app.v.h);
+        for active in [0, 1] {
+            SendMessageW(hwnd, WM_NCACTIVATE, active, 0);
+            assert_eq!(SendMessageW(hwnd, WM_NCPAINT, 1, 0), 0);
+            let mut r = RECT::default();
+            GetClientRect(hwnd, &mut r);
+            assert_eq!((r.right, r.bottom), (1100, 710));
+        }
         let dc = GetDC(hwnd);
         for (n, name) in [(1, "light"), (2, "dark")] {
             let mut config = app.prefs;
@@ -193,6 +427,14 @@ fn run_hidden(reference: Option<PathBuf>) {
             prefs::validate_layout(dc, folder.as_deref());
             menu::test_tree(&app, dc, folder.as_deref());
             render(&mut app, name);
+            if n == 2 && folder.is_some() {
+                app.v.motion = true;
+                for i in 0..=24 {
+                    app.v.launch_at = Some(Instant::now() - Duration::from_millis(i * 20));
+                    render(&mut app, &format!("launch-{i:02}"));
+                }
+                app.v.launch_at = None;
+            }
         }
         ReleaseDC(hwnd, dc);
         app.apply_prefs(Default::default(), false);
@@ -450,8 +692,85 @@ fn run_hidden(reference: Option<PathBuf>) {
             a.session.ready && !a.session.st.pause && a.session.st.pos > 0.1
         });
         assert_eq!(app.session.st.hw, original_hw);
+        review_tools(&mut app, &dir);
         drop(app);
         DestroyWindow(hwnd);
         GdiplusShutdown(token);
+    }
+}
+
+// Optional digital chart, generated by scripts/qc-fixtures.ps1. Colorimeter
+// measurements after the swapchain cannot be inferred from these bytes.
+#[test]
+#[ignore = "requires GPU and scripts/qc-fixtures.ps1"]
+fn qc_patches_and_edges() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/qc");
+    if !root.exists() {
+        eprintln!("No digital QC fixtures. Run scripts/qc-fixtures.ps1");
+        return;
+    }
+    for codec in ["prores_ks", "qtrle", "png"] {
+        let file = root.join(format!("edge-{codec}.mov"));
+        for (at, expected) in [(0.25, 96), (0.75, 159)] {
+            let p = inspect::source(&file, at).unwrap();
+            let alpha = |x| p.at(x, 90)[3];
+            eprintln!("QC edge {codec} t={at} mid={} ", alpha(160));
+            for i in 34..95 {
+                assert!(alpha(i).abs_diff((i % 2 * 255) as u8) <= 3);
+            }
+            assert!(alpha(160).abs_diff(expected) < 5);
+            assert!(alpha(96) < 3 && alpha(207) > 252);
+            assert!((96..206).all(|x| alpha(x) <= alpha(x + 1).saturating_add(1)));
+        }
+    }
+    unsafe {
+        let win = CreateWindowExW(
+            0,
+            wide("STATIC").as_ptr(),
+            null(),
+            WS_POPUP | WS_CLIPCHILDREN,
+            0,
+            0,
+            640,
+            360,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null(),
+        );
+        assert!(!win.is_null());
+        for range in ["tv", "pc"] {
+            let mut m = engine::player(win as isize, true).unwrap();
+            Profile::Studio.apply(&m);
+            let file = root.join(format!("chart-709-{range}.mkv"));
+            engine::load(&m, &file, 52);
+            preview::wait(&mut m, false).expect("chart frame");
+            std::thread::sleep(Duration::from_millis(150));
+            m.command(91, &["screenshot-raw", "window", "rgba"]);
+            let output =
+                inspect::Pixels::read(preview::wait(&mut m, true).expect("chart pixels")).unwrap();
+            let mut error = 0;
+            for (i, patch) in [
+                [0, 0, 0],
+                [16; 3],
+                [64; 3],
+                [128; 3],
+                [192; 3],
+                [255; 3],
+                [198, 134, 100],
+                [119, 73, 52],
+            ]
+            .iter()
+            .enumerate()
+            {
+                let got = output.at((2 * i + 1) * output.w / 16, output.h / 2);
+                for k in 0..3 {
+                    error = error.max(got[k].abs_diff(patch[k]));
+                }
+                eprintln!("QC {range} {patch:?} -> {got:?}");
+            }
+            assert!(error <= 4, "BT.709 {range} max error {error}");
+        }
+        DestroyWindow(win);
     }
 }

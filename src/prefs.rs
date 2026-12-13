@@ -6,7 +6,7 @@ use std::io::{self, Write};
 const WIDTH: i32 = 744;
 const HEIGHT: i32 = 524;
 
-const PAGES: [(&str, &str); 10] = [
+const PAGES: [(&str, &str); 11] = [
     ("基本", "界面与窗口"),
     ("鼠标与键盘", "常用操作"),
     ("播放", "播放行为"),
@@ -17,6 +17,7 @@ const PAGES: [(&str, &str); 10] = [
     ("声音", "音量与音频同步"),
     ("快捷键", "播放器快捷键"),
     ("控制面板", "画面调节"),
+    ("审片", "审片与性能"),
 ];
 struct Field {
     page: usize,
@@ -37,6 +38,9 @@ macro_rules! settings{
     };
 }
 settings! {
+    adaptive,10,"智能预览调度","掉帧或缓存紧张时复用缩略图",&[],1;
+    strip,10,"镜头色带","暂停且空闲时在后台采样",&[],0;
+    remember,10,"保存帧批注","仅保存到本地，关闭后停止读写",&[],0;
     appearance,0,"外观","默认跟随 Windows 应用颜色",&["系统","浅色","深色"],0;
     motion,0,"界面动画","遵循 Windows 减少动态效果设置",&[],1;
     pin,0,"窗口置顶","在其他窗口上方播放",&[],0;
@@ -52,7 +56,7 @@ settings! {
     speed,2,"播放速度","切换文件时保留当前速度",&["0.25×","0.5×","0.75×","1×","1.25×","1.5×","2×","3×","4×"],3;
     preview,3,"显示时间线缩略图","后台生成关键帧与定点预览",&[],1;
     live,3,"拖动时更新主画面","关闭可减少高码率文件的解码负载",&[],1;
-    tc,3,"显示帧级时间码","优先使用视频轨和容器起始标记",&[],1;
+    tc,3,"时间显示","源时码采用摄影机起始标记",&["进度","源时码","片内帧"],0;
     sub,4,"显示字幕","隐藏时保留已选择的字幕轨",&[],1;
     auto_sub,4,"自动加载同名外挂字幕","下次打开文件时生效",&[],1;
     sub_size,4,"字幕缩放","调整文字字幕相对大小",&["80%","100%","125%","150%"],1;
@@ -168,8 +172,18 @@ impl App {
         }
         self.v.motion = cfg.flag(motion) && motion_allowed();
         self.v.tips = cfg.flag(tips);
+        self.session.adaptive = cfg.flag(adaptive);
+        self.session.strip_enabled = cfg.flag(strip);
+        self.session.notes.remember = cfg.flag(remember);
+        if changed(remember)
+            && cfg.flag(remember)
+            && let Some(path) = self.session.queue.current()
+            && let Err(e) = self.session.notes.bind(path)
+        {
+            self.session.notice = Some(format!("打开本地批注失败 · {e}"));
+        }
         if changed(tc) || first {
-            self.v.tc_mode = cfg.flag(tc);
+            self.v.tc_mode = cfg[tc];
         }
         if self.v.pinned != cfg.flag(pin) {
             self.action(Pin);
@@ -419,6 +433,7 @@ impl Editor {
             ant::SOUND,
             ant::THUNDERBOLT,
             ant::SLIDERS,
+            ant::EYE,
         ];
         let mut y = 66;
         for (i, (name, _)) in PAGES.iter().enumerate() {
@@ -426,7 +441,7 @@ impl Editor {
             if child && self.folded[i / 2] {
                 continue;
             }
-            let r = R(10, y, 174, 38);
+            let r = R(10, y, 174, 35);
             self.hits.push((r, Hit::Page(i)));
             if i == self.page || r.hit(self.mouse) {
                 c.round(r, 11, if i == self.page { c.p.active } else { c.p.hot });
@@ -452,7 +467,7 @@ impl Editor {
                 c.stroke(&[(32, y + 9), (32, y + 19), (38, y + 19)], 1., c.p.faint);
             }
             c.text(R(53 + inset, y, 94, 38), name, 14, tint, false);
-            y += 39;
+            y += 36;
         }
 
         let t = if self.anim {
@@ -478,14 +493,17 @@ impl Editor {
                 ("时间码 / 跳至时间码", "C   /   Ctrl + G"),
                 ("播放信息 / 透明背景", "Tab   /   G"),
                 ("色彩管理 / 字幕 / 音轨", "H   /   S   /   A"),
+                ("审片 / 对比 / 瞬切", "F8   /   Ctrl+B   /   V"),
+                ("取样 / 监看 LUT", "X   /   U"),
+                ("帧批注 / 镜头色带", "N   /   K"),
             ]
             .iter()
             .enumerate()
             {
-                let y = 113 + dy + 40 * i as i32;
-                c.text(R(222, y, 244, 39), label, 14, c.p.dim, false);
-                c.text(R(475, y, 244, 39), key, 14, c.p.ink, false);
-                c.rect(R(222, y + 39, 485, 1), c.p.track);
+                let y = 108 + dy + 32 * i as i32;
+                c.text(R(222, y, 244, 32), label, 14, c.p.dim, false);
+                c.text(R(475, y, 244, 32), key, 14, c.p.ink, false);
+                c.rect(R(222, y + 31, 485, 1), c.p.track);
             }
         }
         for (row, (i, f)) in FIELDS
@@ -788,10 +806,12 @@ pub(super) fn validate_layout(dc: HDC, folder: Option<&std::ffi::OsStr>) {
             );
         }
         if let Some(path) = folder
-            && matches!(page, 0 | 6)
+            && matches!(page, 0 | 6 | 10)
         {
             c.save_frame(PathBuf::from(path).join(if page == 0 {
                 "appearance.bgr"
+            } else if page == 10 {
+                "studio.bgr"
             } else {
                 "preferences.bgr"
             }));

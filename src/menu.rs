@@ -1,7 +1,7 @@
-//! System cascading menu navigation, with a theme-aware owner-drawn surface.
+//! Borderless cascading menus with mouse and keyboard navigation.
 use super::*;
 use crate::draw::*;
-use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_SELECTED, ODT_MENU};
+
 #[derive(Clone)]
 pub struct Item {
     name: String,
@@ -123,6 +123,7 @@ pub fn choices(app: &App, a: Action) -> Vec<Item> {
             .iter()
             .enumerate()
             .map(|(i, p)| cmd(p.description(), SetColor(i)).mark(*p == s.profile))
+            .chain([sep(), group("监看 LUT", lut_tools(s))])
             .collect(),
         Speed => RATES
             .iter()
@@ -133,9 +134,84 @@ pub fn choices(app: &App, a: Action) -> Vec<Item> {
             .iter()
             .enumerate()
             .map(|(i, b)| cmd(b.label(), SetBackground(i)).mark(*b == s.back))
+            .chain([sep(), group("通道与取样", channel_tools(s))])
             .collect(),
         _ => vec![],
     }
+}
+fn channel_tools(s: &Session) -> Vec<Item> {
+    use inspect::{Channel::*, Interpretation::*};
+    let m = &s.monitor;
+    let mut v = vec![];
+    for (key, label) in [
+        (Composite, "合成"),
+        (AlphaOnly, "仅 Alpha · 灰度"),
+        (Rgb, "仅 RGB · 忽略透明度"),
+    ] {
+        v.push(cmd(label, ChannelView(key)).mark(m.channel == key));
+    }
+    v.push(sep());
+    for (key, label) in [
+        (Auto, "自动解释"),
+        (Straight, "按直通合成"),
+        (Premul, "按预乘合成"),
+    ] {
+        v.push(cmd(label, Interpret(key)).mark(m.interpretation == key));
+    }
+    v.push(sep());
+    v.push(cmd("暂停后取样\tX", Pixel).mark(m.probing));
+    v
+}
+fn lut_tools(s: &Session) -> Vec<Item> {
+    vec![
+        cmd("载入 3D LUT…", LutOpen),
+        cmd("启用监看 LUT\tU", LutSwitch).mark(s.monitor.enabled),
+        cmd("卸载 LUT", LutRemove),
+    ]
+}
+pub fn review(app: &App) -> Vec<Item> {
+    let s = &app.session;
+    let mut cmp = vec![cmd("选择对比视频 B…\tCtrl+B", CompareOpen)];
+    if let Some(b) = &app.compare {
+        use compare::Mode;
+        for (mode, label) in [
+            (Mode::Side, "左右并排"),
+            (Mode::Wipe, "划像 · 拖动分界线"),
+            (Mode::A, "仅看 A"),
+            (Mode::B, "仅看 B"),
+        ] {
+            cmp.push(cmd(label, CompareMode(mode)).mark(b.mode == mode));
+        }
+        cmp.extend([
+            cmd("瞬切 A / B\tV", CompareFlip),
+            cmd("设置 B 偏移帧数…", Offset),
+            cmd("结束对比", CompareEnd),
+        ]);
+    }
+    let mut notes = vec![cmd("添加或编辑当前帧…\tN", AddNote)];
+    if !s.notes.items.is_empty() {
+        notes.extend([
+            cmd("导出 CSV…", SaveNotes),
+            cmd("清除该片批注…", DeleteNotes),
+            sep(),
+        ]);
+        for n in &s.notes.items {
+            notes.push(cmd(format!("#{}    {}", n.frame, n.text), NoteAt(n.frame)));
+        }
+    }
+    vec![
+        group("双片对比", cmp).icon(ant::COLUMN_WIDTH),
+        group("通道与取样", channel_tools(s)).icon(ant::GATEWAY),
+        group("监看 LUT", lut_tools(s)).icon(ant::BG_COLORS),
+        group("帧批注", notes).icon(ant::EDIT),
+        cmd("镜头色带\tK", ColorStrip)
+            .icon(ant::PICTURE)
+            .mark(s.strip_enabled),
+        cmd("清空预览与色带缓存", ClearCache).icon(ant::CLEAR),
+        sep(),
+        cmd("播放诊断\tI", Info).icon(ant::LINE_CHART),
+        cmd("审片设置…", Options(10)).icon(ant::SETTING),
+    ]
 }
 pub fn root(app: &App) -> Vec<Item> {
     let s = &app.session;
@@ -183,7 +259,7 @@ pub fn root(app: &App) -> Vec<Item> {
                 group("播放速度", choices(app, Speed)),
                 cmd("单个循环\tR", Repeat).mark(s.repeat),
                 cmd("设置 A / B 点或清除\tB", LoopAB),
-                cmd("显示帧级时间码\tC", Time).mark(app.v.tc_mode),
+                cmd("切换时间显示\tC", Time).mark(app.v.tc_mode != 0),
                 sep(),
                 cmd("播放设置…", Options(2)),
             ],
@@ -267,6 +343,7 @@ pub fn root(app: &App) -> Vec<Item> {
             .mark(app.v.pinned)
             .icon(ant::PUSHPIN),
         sep(),
+        group("审片", review(app)).icon(ant::EYE),
         cmd("选项…\tF5", Options(0)).icon(ant::SETTING),
         cmd("播放列表\tF6", List)
             .mark(app.v.panel == Panel::Queue)
@@ -280,87 +357,314 @@ pub fn root(app: &App) -> Vec<Item> {
         cmd("退出\tAlt+F4", Close).icon(ant::POWEROFF),
     ]
 }
-thread_local! {static ROWS:RefCell<Vec<Item>>=const{RefCell::new(Vec::new())};}
-fn create(rows: &[Item]) -> HMENU {
-    unsafe {
-        let menu = CreatePopupMenu();
-        for item in rows {
-            let key = ROWS.with(|v| {
-                let mut a = v.borrow_mut();
-                a.push(item.clone());
-                a.len()
-            });
-            let (flags, id) = if !item.child.is_empty() {
-                (MF_POPUP, create(&item.child) as usize)
-            } else if item.action == Blank {
-                (MF_DISABLED | MF_GRAYED, key)
-            } else {
-                (0, key)
-            };
-            AppendMenuW(menu, flags | MF_OWNERDRAW, id, key as *const u16);
+// Borderless owned popups. The owner keeps capture and keyboard focus so the
+// video event loop and native shortcuts keep running while a menu is open.
+const PAD: i32 = 6;
+struct Layer {
+    hwnd: HWND,
+    image: Box<Canvas>,
+    items: Vec<Item>,
+    rect: R,
+    width: i32,
+    height: i32,
+    scale: f32,
+    hot: Option<usize>,
+    scroll: i32,
+}
+impl Drop for Layer {
+    fn drop(&mut self) {
+        unsafe {
+            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+            DestroyWindow(self.hwnd);
         }
-        menu
     }
 }
-pub fn show(hwnd: HWND, items: Vec<Item>) -> Option<Action> {
+unsafe extern "system" fn surface(w: HWND, msg: u32, key: usize, l: isize) -> isize {
     unsafe {
-        let handle = create(&items);
-        let mut p = POINT::default();
-        GetCursorPos(&mut p);
-        let id = TrackPopupMenu(
-            handle,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON,
-            p.x,
-            p.y,
-            0,
-            hwnd,
-            null(),
-        );
-        DestroyMenu(handle);
-        ROWS.with(|v| {
-            let rows = v.take();
-            rows.get((id as usize).checked_sub(1)?).map(|r| r.action)
-        })
-    }
-}
-pub unsafe fn owner_draw(win: HWND, msg: u32, l: isize) -> Option<isize> {
-    unsafe {
-        if l == 0 {
-            return None;
-        }
-        let scale = GetDpiForWindow(win) as f32 / 96.;
-        ROWS.with(|rows| {
-            let rows = rows.try_borrow().ok()?;
-            if msg == WM_MEASUREITEM {
-                let m = &mut *(l as *mut MEASUREITEMSTRUCT);
-                if m.CtlType != ODT_MENU {
-                    return None;
+        match msg {
+            WM_ERASEBKGND => 1,
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let dc = BeginPaint(w, &mut ps);
+                let ptr = GetWindowLongPtrW(w, GWLP_USERDATA) as *const Canvas;
+                if !ptr.is_null() {
+                    (*ptr).present(dc);
                 }
-                let item = rows.get(m.itemData.checked_sub(1)?)?;
-                m.itemHeight = (item.height() as f32 * scale).round() as u32;
-                m.itemWidth = (item.width() as f32 * scale).round() as u32;
-            } else {
-                let d = &*(l as *const DRAWITEMSTRUCT);
-                if d.CtlType != ODT_MENU {
-                    return None;
-                }
-                let item = rows.get(d.itemData.checked_sub(1)?)?;
-                let r = d.rcItem;
-                let w = r.right - r.left;
-                let h = r.bottom - r.top;
-                let canvas = Canvas::new(d.hDC, (w, h), scale);
-                item.paint(
-                    &canvas,
-                    0,
-                    0,
-                    (w as f32 / scale).ceil() as i32,
-                    (h as f32 / scale).ceil() as i32,
-                    d.itemState & ODS_SELECTED != 0,
-                );
-                canvas.blit(d.hDC, r.left, r.top);
+                EndPaint(w, &ps);
+                0
             }
-            Some(1)
+            _ => DefWindowProcW(w, msg, key, l),
+        }
+    }
+}
+impl Layer {
+    fn y(&self, index: usize) -> i32 {
+        PAD + self.items[..index].iter().map(Item::height).sum::<i32>() - self.scroll
+    }
+    fn max_scroll(&self) -> i32 {
+        (2 * PAD + self.items.iter().map(Item::height).sum::<i32>() - self.height).max(0)
+    }
+    fn item_at(&self, y: i32) -> Option<usize> {
+        let y = ((y - self.rect.1) as f32 / self.scale) as i32;
+        let mut line = PAD - self.scroll;
+        self.items.iter().position(|item| {
+            let top = line;
+            line += item.height();
+            y >= top && y < line && !item.name.is_empty()
         })
+    }
+    fn draw(&self) {
+        let c = &self.image;
+        c.rect(R(0, 0, self.width + 1, self.height + 1), c.p.flyout);
+        let mut y = PAD - self.scroll;
+        for (i, item) in self.items.iter().enumerate() {
+            if y + item.height() > 0 && y < self.height {
+                item.paint(c, 3, y, self.width - 6, item.height(), self.hot == Some(i))
+            }
+            y += item.height();
+        }
+        if self.max_scroll() > 0 {
+            let h = self.height;
+            c.pill(
+                R(
+                    self.width - 4,
+                    8 + (h - 40) * self.scroll / self.max_scroll(),
+                    2,
+                    24,
+                ),
+                c.p.dim,
+            );
+        }
+        unsafe {
+            InvalidateRect(self.hwnd, null(), 0);
+            UpdateWindow(self.hwnd);
+        }
+    }
+    fn focus(&mut self, index: usize) {
+        self.hot = Some(index);
+        let y = self.y(index);
+        self.scroll +=
+            (y - PAD).min(0) + (y + self.items[index].height() + PAD - self.height).max(0);
+        self.draw()
+    }
+}
+pub struct Popup {
+    owner: HWND,
+    work: RECT,
+    scale: f32,
+    levels: Vec<Layer>,
+    pending: Option<(Instant, usize, usize)>,
+    pressed: bool,
+}
+pub enum Response {
+    Pass,
+    Eat,
+    End(Option<Action>),
+}
+impl Popup {
+    pub fn open(owner: HWND, items: Vec<Item>) -> Option<Self> {
+        unsafe {
+            let mut p = POINT::default();
+            GetCursorPos(&mut p);
+            let mut mi = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mut mi);
+            let mut popup = Self {
+                owner,
+                work: mi.rcWork,
+                scale: GetDpiForWindow(owner) as f32 / 96.,
+                levels: vec![],
+                pending: None,
+                pressed: false,
+            };
+            popup.push(items, p.x, p.y, None)?;
+            SetCapture(owner);
+            Some(popup)
+        }
+    }
+    fn push(&mut self, items: Vec<Item>, x: i32, y: i32, left: Option<i32>) -> Option<()> {
+        let scale = self.scale;
+        let px = |n: i32| (n as f32 * scale).round() as i32;
+        let area = self.work;
+        let width = items.iter().map(Item::width).max()?.max(228) + 12;
+        let height = (items.iter().map(Item::height).sum::<i32>() + PAD * 2)
+            .min(((area.bottom - area.top - 12) as f32 / scale) as i32);
+        let (w, h) = (px(width), px(height));
+        let x = if x + w > area.right && left.is_some() {
+            left? - w + 2
+        } else {
+            x
+        };
+        let x = x.min(area.right - w - 4).max(area.left + 4);
+        let y = y.min(area.bottom - h - 4).max(area.top + 4);
+        unsafe {
+            let name = wide("Mplayer.Flyout");
+            let instance = GetModuleHandleW(null());
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(surface),
+                hInstance: instance,
+                lpszClassName: name.as_ptr(),
+                ..Default::default()
+            };
+            RegisterClassW(&wc);
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                name.as_ptr(),
+                null(),
+                WS_POPUP | WS_DISABLED,
+                x,
+                y,
+                w,
+                h,
+                self.owner,
+                null_mut(),
+                instance,
+                null(),
+            );
+            if hwnd.is_null() {
+                return None;
+            }
+            let dc = GetDC(hwnd);
+            let image = Box::new(Canvas::new(dc, (w, h), scale));
+            ReleaseDC(hwnd, dc);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&*image as *const Canvas) as isize);
+            let region = CreateRoundRectRgn(0, 0, w + 1, h + 1, px(26), px(26));
+            if SetWindowRgn(hwnd, region, 0) == 0 {
+                DeleteObject(region);
+            }
+            let layer = Layer {
+                hwnd,
+                image,
+                items,
+                rect: R(x, y, w, h),
+                width,
+                height,
+                scale,
+                hot: None,
+                scroll: 0,
+            };
+            layer.draw();
+            if IsWindowVisible(self.owner) != 0 {
+                SetWindowPos(hwnd, HWND_TOP, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                layer.draw();
+            }
+            self.levels.push(layer);
+        }
+        Some(())
+    }
+    fn choose(&mut self, d: usize, i: usize, keyboard: bool) -> Response {
+        self.pending = None;
+        self.levels.truncate(d + 1);
+        let layer = &self.levels[d];
+        let item = &layer.items[i];
+        if item.child.is_empty() {
+            if item.action != Blank {
+                return Response::End(Some(item.action));
+            }
+        } else {
+            let R(x, y, w, _) = layer.rect;
+            let top = y + ((layer.y(i) - PAD) as f32 * self.scale) as i32;
+            if self
+                .push(item.child.clone(), x + w - 2, top, Some(x))
+                .is_some()
+                && keyboard
+            {
+                self.select_next(1)
+            }
+        }
+        Response::Eat
+    }
+    fn select_next(&mut self, delta: i32) {
+        let l = self.levels.last_mut().unwrap();
+        let n = l.items.len() as i32;
+        let start = l.hot.map_or(if delta > 0 { -1 } else { 0 }, |i| i as i32);
+        for step in 1..=n {
+            let i = (start + step * delta).rem_euclid(n) as usize;
+            if l.items[i].action != Blank || !l.items[i].child.is_empty() {
+                l.focus(i);
+                return;
+            }
+        }
+    }
+    pub fn event(&mut self, msg: u32, w: usize) -> Response {
+        use Response::*;
+        match msg {
+            WM_KILLFOCUS | WM_CANCELMODE | WM_CAPTURECHANGED | WM_SYSCOMMAND => return End(None),
+            WM_ACTIVATEAPP if w == 0 => return End(None),
+            WM_TIMER | WAKE => {
+                if let Some((at, d, i)) = self.pending
+                    && at.elapsed() >= Duration::from_millis(130)
+                {
+                    self.pending = None;
+                    self.levels.truncate(d + 1);
+                    if !self.levels[d].items[i].child.is_empty() {
+                        self.choose(d, i, false);
+                    }
+                }
+                return Pass;
+            }
+            WM_KEYDOWN => {
+                self.pending = None;
+                let depth = self.levels.len() - 1;
+                match w {
+                    37 | 27 if depth > 0 => {
+                        self.levels.pop();
+                    }
+                    27 => return End(None),
+                    38 | 40 => self.select_next(if w == 38 { -1 } else { 1 }),
+                    39 | 13 | 32 => {
+                        if let Some(i) = self.levels[depth].hot
+                            && (w != 39 || !self.levels[depth].items[i].child.is_empty())
+                        {
+                            return self.choose(depth, i, true);
+                        }
+                    }
+                    _ => {}
+                }
+                return Eat;
+            }
+            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP
+            | WM_MOUSEWHEEL => {}
+            _ => return Pass,
+        }
+        let mut p = POINT::default();
+        unsafe {
+            GetCursorPos(&mut p);
+        }
+        let down = matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN);
+        let Some(d) = self.levels.iter().rposition(|l| l.rect.hit((p.x, p.y))) else {
+            if down {
+                return End(None);
+            }
+            return Eat;
+        };
+        let l = &mut self.levels[d];
+        if msg == WM_MOUSEWHEEL {
+            self.pending = None;
+            l.scroll =
+                (l.scroll - ((w >> 16) as i16 as i32).signum() * 72).clamp(0, l.max_scroll());
+            l.hot = None;
+            l.draw();
+            self.levels.truncate(d + 1);
+            return Eat;
+        }
+        if down {
+            self.pressed = true;
+        }
+        if let Some(i) = l.item_at(p.y) {
+            if l.hot != Some(i) {
+                l.hot = Some(i);
+                l.draw();
+                self.pending = Some((Instant::now(), d, i));
+            }
+            if self.pressed && matches!(msg, WM_LBUTTONUP | WM_RBUTTONUP) {
+                self.pressed = false;
+                return self.choose(d, i, false);
+            }
+        }
+        Eat
     }
 }
 #[cfg(test)]
@@ -368,29 +672,49 @@ pub fn test_tree(app: &App, dc: HDC, folder: Option<&std::ffi::OsStr>) {
     let tree = root(app);
     assert!(tree.iter().any(|i| i.action == Options(0)));
     assert!(tree.iter().any(|i| i.action == List));
+    let mut popup = Popup::open(app.win, tree.clone()).unwrap();
+    unsafe {
+        let win = popup.levels[0].hwnd;
+        assert_eq!(
+            GetWindowLongW(win, GWL_STYLE) as u32 & (WS_BORDER | WS_DLGFRAME | WS_THICKFRAME),
+            0
+        );
+        let rgn = CreateRectRgn(0, 0, 0, 0);
+        assert_ne!(GetWindowRgn(win, rgn), 0);
+        assert_eq!(PtInRegion(rgn, 0, 0), 0);
+        assert_ne!(PtInRegion(rgn, 25, 25), 0);
+        DeleteObject(rgn);
+        popup.levels[0].focus(tree.iter().position(|i| i.name == "播放").unwrap());
+        popup.event(WM_KEYDOWN, 39);
+        assert_eq!(popup.levels.len(), 2);
+        popup.event(WM_KEYDOWN, 37);
+        assert!(matches!(popup.event(WM_KEYDOWN, 27), Response::End(None)));
+        if GetCapture() == app.win {
+            ReleaseCapture();
+        }
+    }
+    drop(popup);
     let play = &tree.iter().find(|i| i.name == "播放").unwrap().child;
     let sub = &play.iter().find(|i| i.name == "跳转").unwrap().child;
     assert!(sub.iter().any(|i| i.action == Jump));
-    unsafe {
-        let handle = create(&tree);
-        assert_eq!(GetMenuItemCount(handle), tree.len() as i32);
-        assert_eq!(GetMenuItemCount(GetSubMenu(handle, 4)), play.len() as i32);
-        DestroyMenu(handle);
-    }
-    ROWS.with(|v| v.take());
     if let Some(path) = folder {
-        let c = Canvas::new(dc, (724, 568), 1.);
-        c.rect(R(0, 0, 724, 568), c.p.floor);
+        let c = Canvas::new(dc, (746, 644), 1.);
+        c.rect(R(0, 0, 746, 644), c.p.floor);
         for (x, top, rows, hot) in [
             (0, 0, &tree, "播放"),
-            (242, 96, play, "跳转"),
-            (484, 192, sub, "下一帧"),
+            (249, 96, play, "跳转"),
+            (498, 192, sub, "下一帧"),
         ] {
-            let mut y = top;
+            c.round(
+                R(x, top, 246, rows.iter().map(Item::height).sum::<i32>() + 12),
+                13,
+                c.p.flyout,
+            );
+            let mut y = top + 6;
             for item in rows {
                 item.paint(
                     &c,
-                    x,
+                    x + 3,
                     y,
                     240,
                     item.height(),

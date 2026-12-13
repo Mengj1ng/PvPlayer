@@ -49,6 +49,10 @@ const OBS: &[(&str, i32)] = &[
     ("decoder-frame-drop-count", MPV_FORMAT_INT64),
     ("file-size", MPV_FORMAT_INT64),
     ("estimated-vf-fps", MPV_FORMAT_DOUBLE),
+    ("demuxer-cache-duration", MPV_FORMAT_DOUBLE),
+    ("current-vo", MPV_FORMAT_STRING),
+    ("video-out-params/rotate", MPV_FORMAT_INT64),
+    ("video-out-params/aspect", MPV_FORMAT_DOUBLE),
 ];
 #[derive(Default)]
 pub struct Status {
@@ -87,6 +91,10 @@ pub struct Status {
     pub decoder_drops: i64,
     pub bytes: i64,
     pub measured: f64,
+    pub buffer: Option<f64>,
+    pub vo: String,
+    pub rotation: i64,
+    pub aspect: f64,
 }
 impl Status {
     pub fn timeline(&self) -> Option<Timeline> {
@@ -113,6 +121,20 @@ impl Status {
     }
     pub fn time(&self) -> f64 {
         self.pts.unwrap_or(self.pos)
+    }
+    pub fn clamp(&self, t: f64) -> f64 {
+        if self.dur > 0. && self.fps >= 1. {
+            return t.clamp(0., ((self.dur * self.fps).round() - 1.).max(0.) / self.fps);
+        }
+        t.max(0.)
+    }
+    pub fn label(&self, mode: usize, time: f64) -> String {
+        let time = self.clamp(time);
+        match (mode, self.timeline()) {
+            (1, _) => self.tc_label(time),
+            (2, Some(tc)) => tc.relative().format(time),
+            _ => engine::clock(time),
+        }
     }
     pub fn tc_label(&self, time: f64) -> String {
         self.timeline()
@@ -161,11 +183,22 @@ impl Status {
             32 => self.decoder_drops = n as i64,
             33 => self.bytes = n as i64,
             34 => self.measured = n,
+            35 => self.buffer = v.double().filter(|x| *x >= 0.),
+            36 => self.vo = s(),
+            37 => self.rotation = n as i64,
+            38 => self.aspect = n,
             _ => {}
         }
     }
 }
 pub struct Session {
+    pub monitor: crate::inspect::Monitor,
+    pub notes: crate::notes::Notebook,
+    pub health: crate::health::Health,
+    pub strip: crate::preview::Strip,
+    pub adaptive: bool,
+    pub strip_enabled: bool,
+    seek_start: Option<Instant>,
     pub m: Mpv,
     pub profile: Profile,
     pub generation: u64,
@@ -199,6 +232,13 @@ impl Session {
             m.observe(i as u64, key, *kind)
         }
         Self {
+            notes: Default::default(),
+            monitor: Default::default(),
+            health: Default::default(),
+            strip: Default::default(),
+            adaptive: true,
+            strip_enabled: false,
+            seek_start: None,
             m,
             profile: Profile::Auto,
             generation: 0,
@@ -233,6 +273,9 @@ impl Session {
     pub fn volume(&self, n: f64) {
         self.m.set("volume", &Value::Double(n.clamp(0., 100.)));
         self.m.set("mute", &Value::Flag(false));
+    }
+    pub fn limit_preview(&self) -> bool {
+        self.adaptive && self.health.constrained() && !self.st.pause
     }
     pub fn begin_drag(&mut self) {
         if self.ready && self.st.dur > 0. {
@@ -290,13 +333,13 @@ impl Session {
             );
         }
     }
-    #[cfg(test)]
     pub fn settled(&self) -> bool {
         self.await_frame.is_none()
     }
     pub fn seek(&mut self, t: f64) {
         if self.ready {
             self.seek_id += 1;
+            self.seek_start = Some(Instant::now());
             self.await_frame = Some(Instant::now());
             self.acknowledged = false;
             self.deferred_step = None;
@@ -311,6 +354,7 @@ impl Session {
         }
     }
     pub fn backdrop(&mut self, b: Backdrop) {
+        self.monitor.probe = None;
         self.back = b;
         b.apply(&self.m);
         if self.ready {
@@ -372,6 +416,12 @@ impl Session {
         self.acknowledged = false;
         self.scrubbing = false;
         self.st.pts = None;
+        self.monitor.reset_source(&self.m);
+        self.health = Default::default();
+        self.notes.items.clear();
+        self.seek_start = None;
+        self.st.tc.clear();
+        self.st.tracks.clear();
         self.loading = true;
         self.ready = false;
         self.st.eof = false;
@@ -379,6 +429,9 @@ impl Session {
         self.st.dur = 0.;
         self.error.clear();
         let path = self.queue.current().unwrap();
+        if let Err(e) = self.notes.bind(path) {
+            self.notice = Some(format!("读取批注失败 · {e}"));
+        }
         self.title = path
             .file_name()
             .unwrap_or_default()
@@ -414,6 +467,7 @@ impl Session {
         self.deferred_step = None;
         self.acknowledged = false;
         self.title.clear();
+        self.notes.items.clear();
         self.error.clear();
         self.scrubbing = false;
         self.loading = false;
@@ -439,6 +493,29 @@ impl Session {
         while let Some(e) = self.m.next_event() {
             changed = true;
             match e {
+                Event::CommandReply { id, result, .. }
+                    if self.monitor.probe.as_ref().is_some_and(|p| p.id == id) =>
+                {
+                    self.monitor.probe.as_mut().unwrap().output =
+                        crate::inspect::Pixels::read(result);
+                }
+                Event::CommandReply {
+                    id: 592,
+                    error: Some(e),
+                    ..
+                } => {
+                    self.monitor.channel = crate::inspect::Channel::Composite;
+                    self.monitor.interpretation = crate::inspect::Interpretation::Auto;
+                    self.notice = Some(format!("无法切换通道 · {e}"));
+                }
+                Event::CommandReply {
+                    id: 593 | 594,
+                    error: Some(e),
+                    ..
+                } => {
+                    self.monitor.enabled = false;
+                    self.notice = Some(format!("监看 LUT 不可用 · {e}"));
+                }
                 Event::Property { id, value } => self.st.update(id, value),
                 Event::CommandReply { id, error, .. } if id == self.seek_id => {
                     if let Some(reason) = error {
@@ -452,11 +529,19 @@ impl Session {
                 Event::PlaybackRestart => {
                     self.in_flight = false;
                     if self.acknowledged {
+                        if let Some(at) = self.seek_start.take() {
+                            self.health.seeked(at.elapsed().as_millis());
+                        }
                         self.await_frame = None;
                         self.acknowledged = false;
                     }
                 }
                 Event::FileLoaded if self.loading => {
+                    // A consecutive clip can have exactly the same timecode tag.
+                    for i in [14, 30] {
+                        let (name, kind) = OBS[i];
+                        self.m.get(i as u64, name, kind);
+                    }
                     self.await_frame = Some(Instant::now());
                     self.acknowledged = true;
                     self.ready = true;
@@ -524,6 +609,12 @@ impl Session {
             {
                 self.start(self.queue.cursor() + 1);
             }
+        }
+        if self.ready {
+            changed |= self.health.sample(
+                &self.st,
+                !self.st.pause && self.settled() && !self.scrubbing,
+            );
         }
         changed
     }

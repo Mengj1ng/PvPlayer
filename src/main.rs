@@ -1,7 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod argus;
+mod compare;
 mod draw;
+mod health;
+mod input;
+mod inspect;
 mod menu;
+mod notes;
 mod prefs;
 mod skin;
 use mplayer::color::Profile;
@@ -107,6 +112,9 @@ fn motion_allowed() -> bool {
 const WAKE: u32 = WM_APP + 101;
 const MOUSE_LEAVE: u32 = 0x02a3;
 struct App {
+    compare: Option<compare::Compare>,
+    input: Option<input::Input>,
+    popup: Option<menu::Popup>,
     prefs: prefs::Prefs,
     preview: preview::Preview,
     popup_win: HWND,
@@ -231,7 +239,7 @@ impl App {
                 0,
                 wide("STATIC").as_ptr(),
                 null(),
-                WS_CHILD | WS_DISABLED | WS_CLIPCHILDREN,
+                WS_CHILD | WS_DISABLED | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                 0,
                 0,
                 640,
@@ -257,6 +265,9 @@ impl App {
             }
         });
         let mut app = Self {
+            compare: None,
+            input: None,
+            popup: None,
             prefs: Default::default(),
             preview: Default::default(),
             popup_win: preview_window(win),
@@ -270,7 +281,7 @@ impl App {
             video,
             session: Session::new(m),
             v: View {
-                tc_mode: true,
+                tc_mode: 0,
                 motion: motion_allowed(),
                 ..Default::default()
             },
@@ -306,8 +317,14 @@ impl App {
                 px(y + h).min(rect.bottom) - px(y),
             );
             let visible = self.session.ready && self.session.st.w > 0;
+            let r = if let Some(c) = &mut self.compare {
+                c.layout(r, visible)
+            } else {
+                r
+            };
             if self.host != Some((r, visible)) {
                 self.host = Some((r, visible));
+                self.session.monitor.probe = None;
                 SetWindowPos(
                     self.video,
                     null_mut(),
@@ -364,6 +381,8 @@ impl App {
             } else {
                 "关键帧预览"
             }
+        } else if self.preview.limited {
+            "预览降载中"
         } else if self.preview.failed() {
             "无预览"
         } else {
@@ -375,7 +394,7 @@ impl App {
         c.text(R(11, 132, 94, 30), label, 12, c.p.mint, false);
         c.mono(
             R(101, 132, 128, 30),
-            &self.session.st.tc_label(self.preview.at),
+            &self.session.st.label(self.v.tc_mode, self.preview.at),
             -14,
             c.p.ink,
             true,
@@ -391,7 +410,8 @@ impl App {
     }
     fn update_preview(&mut self) {
         let s = &self.session;
-        if !self.prefs.flag(prefs::preview)
+        if self.popup.is_some()
+            || !self.prefs.flag(prefs::preview)
             || !s.ready
             || s.st.w == 0
             || s.st.dur <= 0.
@@ -416,6 +436,8 @@ impl App {
         } else {
             self.v.fraction(Seek) * s.st.dur
         };
+        let limited = s.limit_preview();
+        self.preview.set_limited(limited);
         self.preview.request(path, t, s.st.dur);
         if !self.preview.active {
             return;
@@ -453,7 +475,32 @@ impl App {
                 ReleaseCapture();
             }
         }
+        let old_banner = self.v.banner.take();
+        let old_sample = self.v.sample.take();
+        self.compare_tick();
+        self.inspect_tick();
+        dirty |= old_banner != self.v.banner || old_sample != self.v.sample;
+        if self
+            .input
+            .as_ref()
+            .is_some_and(|i| i.generation != self.session.generation)
+        {
+            self.end_input(false);
+        }
         self.preview.reset(self.session.generation);
+        let s = &mut self.session;
+        let idle = s.ready
+            && s.strip_enabled
+            && s.st.pause
+            && s.settled()
+            && !s.scrubbing
+            && s.st.w > 0
+            && self.popup.is_none()
+            && !self.preview.active
+            && self.last_move.elapsed() > Duration::from_millis(600);
+        dirty |= s
+            .strip
+            .tick(s.generation, s.queue.current(), s.st.dur, idle);
         self.v.opening(
             self.session.generation,
             self.session.loading,
@@ -491,7 +538,11 @@ impl App {
                 );
             }
         }
-        let hide = self.prefs.flag(prefs::hide)
+        let hide = self.input.is_none()
+            && self.v.banner.is_none()
+            && self.v.sample.is_none()
+            && self.popup.is_none()
+            && self.prefs.flag(prefs::hide)
             && self.v.full
             && self.session.ready
             && self.session.st.w > 0
@@ -524,14 +575,20 @@ impl App {
         }
         self.layout();
         self.update_preview();
-        let interval =
-            if anim || self.preview.active || self.v.hit() == Seek || self.v.drag != Blank {
-                16
-            } else if self.v.full && !hide {
-                100
-            } else {
-                200
-            };
+        let interval = if self.popup.is_some()
+            || self.compare.is_some()
+            || self.session.monitor.probing
+            || anim
+            || self.preview.active
+            || self.v.hit() == Seek
+            || self.v.drag != Blank
+        {
+            16
+        } else if self.v.full && !hide {
+            100
+        } else {
+            200
+        };
         if self.timer != interval {
             self.timer = interval;
             unsafe {
@@ -617,17 +674,17 @@ impl App {
     }
     fn show_menu(&mut self, items: Vec<menu::Item>) {
         self.hide_preview();
-        if let Some(a) = menu::show(self.win, items) {
-            self.action(a)
-        }
+        self.popup = menu::Popup::open(self.win, items);
         self.v.hover = None;
         self.tick();
     }
     fn begin_address(&mut self) {
         if self.session.ready && self.session.st.timeline().is_some() {
             self.v.entry = Some(String::new());
-            self.v.tc_mode = true;
-            self.prefs[prefs::tc] = 1;
+            if self.v.tc_mode == 0 {
+                self.v.tc_mode = 1;
+            }
+            self.prefs[prefs::tc] = self.v.tc_mode;
             self.v.hidden = false;
             self.v.toast = None;
         } else {
@@ -641,6 +698,147 @@ impl App {
         self.v.hidden = false;
         let s = &mut self.session;
         match a {
+            ChannelView(channel) => s.set_channel(channel, s.monitor.interpretation),
+            Interpret(kind) => s.set_channel(inspect::Channel::Composite, kind),
+            Pixel => {
+                if s.ready && s.st.w > 0 {
+                    if self.compare.is_some() {
+                        s.notice = Some("请结束对比后取样".into());
+                    } else if !s.st.pause {
+                        s.m.set("pause", &Value::Flag(true));
+                        s.notice = Some("已暂停 · 再按 X 取样".into());
+                    } else {
+                        s.monitor.probing = !s.monitor.probing;
+                        s.monitor.probe = None;
+                        self.tick();
+                    }
+                }
+            }
+            LutOpen => {
+                if let Some(path) = input::choose(self.win, false) {
+                    s.notice = Some(match s.load_lut(path) {
+                        Ok(()) => "已加载监看 LUT".into(),
+                        Err(e) => e,
+                    });
+                }
+            }
+            LutSwitch => {
+                if s.monitor.lut.is_some() {
+                    s.monitor.enabled = !s.monitor.enabled;
+                    s.monitor.apply(&s.m);
+                    s.monitor.probe = None;
+                    s.notice = Some(s.monitor.name());
+                } else {
+                    s.notice = Some("请先载入 .cube 文件".into());
+                }
+            }
+            LutRemove => {
+                s.monitor.enabled = false;
+                s.monitor.lut = None;
+                s.monitor.apply(&s.m);
+                s.monitor.probe = None;
+            }
+            Review => self.show_menu(menu::review(self)),
+            CompareOpen => {
+                if let Some(file) = select_files(self.win).into_iter().next() {
+                    self.compare_file(file);
+                }
+            }
+            CompareMode(mode) => {
+                if let Some(b) = self.compare.as_mut() {
+                    b.mode = mode;
+                    self.compare_tick();
+                }
+            }
+            CompareFlip => {
+                if let Some(b) = self.compare.as_mut() {
+                    b.mode = if b.mode == compare::Mode::B {
+                        compare::Mode::A
+                    } else {
+                        compare::Mode::B
+                    };
+                    self.compare_tick();
+                }
+            }
+            CompareEnd => {
+                self.compare = None;
+                self.compare_tick();
+            }
+            Offset => {
+                if self.compare.is_some() {
+                    self.begin_input(input::Field::Offset);
+                }
+            }
+            AddNote => {
+                if s.ready
+                    && let Some(tc) = s.st.timeline()
+                {
+                    let frame = tc.frame(s.st.clamp(s.st.time()));
+                    self.begin_input(input::Field::Note(frame));
+                }
+            }
+            NoteAt(frame) => {
+                if let Some(tc) = s.st.timeline() {
+                    s.m.set("pause", &Value::Flag(true));
+                    s.seek(tc.seconds(frame));
+                }
+            }
+            DeleteNotes => {
+                if let Some(path) = s.queue.current() {
+                    let ok = unsafe {
+                        MessageBoxW(
+                            self.win,
+                            wide("清除当前素材的全部帧批注和已保存副本？").as_ptr(),
+                            wide("Mplayer").as_ptr(),
+                            MB_YESNO | MB_DEFBUTTON2,
+                        )
+                    } == IDYES;
+                    if ok {
+                        s.notice = Some(match s.notes.clear(path) {
+                            Ok(()) => "已清除批注".into(),
+                            Err(e) => e.to_string(),
+                        });
+                    }
+                }
+            }
+            SaveNotes => {
+                if !s.notes.items.is_empty()
+                    && let Some(path) = input::choose(self.win, true)
+                {
+                    s.notice = Some(
+                        if !path
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+                        {
+                            "请使用 .csv 后缀".into()
+                        } else {
+                            match std::fs::write(path, s.notes.csv(&s.title, &s.st)) {
+                                Ok(()) => "已导出 UTF-8 CSV".into(),
+                                Err(e) => e.to_string(),
+                            }
+                        },
+                    );
+                }
+            }
+            ColorStrip => {
+                s.strip_enabled = !s.strip_enabled;
+                self.prefs[prefs::strip] = s.strip_enabled as usize;
+                s.notice = Some(
+                    if s.strip_enabled {
+                        "色带已开启 · 暂停后采样"
+                    } else {
+                        "色带已隐藏"
+                    }
+                    .into(),
+                );
+            }
+            ClearCache => {
+                self.preview = Default::default();
+                s.strip = Default::default();
+                s.strip_enabled = false;
+                self.prefs[prefs::strip] = 0;
+                s.notice = Some("已清空预览与色带缓存".into());
+            }
             Open => s.open(select_files(self.win)),
             Folder => s.open(select_folder(self.win)),
             Reload => s.start(s.queue.cursor()),
@@ -701,11 +899,19 @@ impl App {
                 }
             }
             About => unsafe {
-                MessageBoxW(self.win,wide("Mplayer   0.3.0   ·   Rust + libmpv\n\n包含 Argus contributors 的主题和动效代码，按 GNU AGPL v3 或更高版本提供，无担保。可按该许可再分发。\n\n许可全文见 notices/Argus-AGPL-3.0.txt。源码和第三方信息见 source 目录和 THIRD_PARTY.md。").as_ptr(),wide("关于 Mplayer").as_ptr(),MB_OK);
+                MessageBoxW(self.win,wide("Mplayer   0.4.0   ·   Rust + libmpv\n\n包含 Argus contributors 的主题和动效代码，按 GNU AGPL v3 或更高版本提供，无担保。可按该许可再分发。\n\n许可全文见 notices/Argus-AGPL-3.0.txt。源码和第三方信息见 source 目录和 THIRD_PARTY.md。").as_ptr(),wide("关于 Mplayer").as_ptr(),MB_OK);
             },
             Time => {
-                self.v.tc_mode = !self.v.tc_mode;
-                self.prefs[prefs::tc] = self.v.tc_mode as usize;
+                self.v.tc_mode = (self.v.tc_mode + 1) % 3;
+                self.prefs[prefs::tc] = self.v.tc_mode;
+                self.session.notice = Some(
+                    [
+                        "播放进度",
+                        "源时码 · 无源标记时从零计算",
+                        "片内帧时码 · 从零计算",
+                    ][self.v.tc_mode]
+                        .into(),
+                );
             }
             Screen if !self.prefs.flag(prefs::click) && s.ready => {}
             Screen if s.queue.is_empty() => self.action(Open),
@@ -806,7 +1012,14 @@ impl App {
                         .session
                         .st
                         .timeline()
-                        .and_then(|tc| tc.address(digits))
+                        .and_then(|tc| {
+                            if self.v.tc_mode == 2 {
+                                tc.relative()
+                            } else {
+                                tc
+                            }
+                            .address(digits)
+                        })
                         .filter(|t| *t < self.session.st.dur);
                     self.v.entry = None;
                     if let Some(t) = target {
@@ -825,6 +1038,13 @@ impl App {
         }
         let s = &mut self.session;
         let a = match key {
+            66 if unsafe { GetKeyState(17) } < 0 => CompareOpen,
+            88 => Pixel,
+            85 => LutSwitch,
+            86 => CompareFlip,
+            78 => AddNote,
+            75 => ColorStrip,
+            119 => Review,
             112 if unsafe { GetKeyState(17) } < 0 => Info,
             112 => About,
             113 => Folder,
@@ -920,6 +1140,15 @@ impl App {
             self.layout();
         }
         match self.v.drag {
+            Divider => {
+                if let Some(b) = self.compare.as_mut() {
+                    b.split = (self.v.mouse.0 as f64 / self.v.viewport().2.max(1) as f64)
+                        .clamp(0.01, 0.99);
+                    self.v.wipe = Some(b.split);
+                    self.layout();
+                    self.refresh();
+                }
+            }
             Seek => {
                 let dur = self.session.st.dur;
                 if unsafe { GetKeyState(16) } < 0 {
@@ -937,11 +1166,40 @@ impl App {
     }
     fn event(&mut self, msg: u32, w: usize, l: isize) -> Option<isize> {
         unsafe {
+            if let Some(popup) = self.popup.as_mut() {
+                match popup.event(msg, w) {
+                    menu::Response::Pass => {}
+                    menu::Response::Eat => return Some(0),
+                    menu::Response::End(action) => {
+                        self.popup = None;
+                        if GetCapture() == self.win {
+                            ReleaseCapture();
+                        }
+                        if let Some(a) = action {
+                            self.action(a);
+                        }
+                        self.v.mouse = (-1, -1);
+                        self.refresh();
+                        if matches!(
+                            msg,
+                            WM_KEYDOWN
+                                | WM_LBUTTONDOWN
+                                | WM_RBUTTONDOWN
+                                | WM_LBUTTONUP
+                                | WM_RBUTTONUP
+                        ) {
+                            return Some(0);
+                        }
+                    }
+                }
+            }
             match msg {
                 WM_SIZE => {
                     self.layout();
+                    self.layout_input();
                     self.refresh();
                 }
+                WM_CTLCOLOREDIT => return Some(input::colors(w as HDC)),
                 WAKE | WM_TIMER => self.tick(),
                 WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
                     skin::select(self.prefs[prefs::appearance]);
@@ -997,11 +1255,30 @@ impl App {
                     return Some(1);
                 }
                 WM_SYSKEYDOWN if w == 13 => self.action(Full),
+                WM_KEYUP if w == 88 && self.session.monitor.probing => {
+                    self.session.monitor.probing = false;
+                    self.session.monitor.probe = None;
+                    self.tick();
+                    self.refresh();
+                }
                 WM_KEYDOWN => self.key(w, l & (1 << 30) != 0),
                 WM_DROPFILES => {
                     self.v.entry = None;
                     self.hide_preview();
-                    self.session.open(dropped(w as HDROP));
+                    let mut pt = POINT::default();
+                    let client = DragQueryPoint(w as HDROP, &mut pt) != 0;
+                    let paths = dropped(w as HDROP);
+                    let edge = client
+                        && self.session.ready
+                        && paths.len() == 1
+                        && pt.x >= (self.v.w as f32 * self.v.scale * 0.9) as i32
+                        && !paths[0].is_dir()
+                        && !mplayer::app::media_ext::is_subtitle(&paths[0]);
+                    if edge {
+                        self.compare_file(paths[0].clone())
+                    } else {
+                        self.session.open(paths);
+                    }
                     self.refresh();
                 }
                 WM_RBUTTONUP | WM_NCRBUTTONUP => self.action(Menu),
@@ -1023,6 +1300,13 @@ impl App {
                         }
                         self.tick()
                     }
+                    if self.v.panel == Panel::Media && self.v.mouse.0 >= self.v.w - self.v.side() {
+                        self.refresh();
+                    }
+                    if self.session.monitor.probing {
+                        self.inspect_tick();
+                        self.refresh();
+                    }
                     if self.v.hit() != a
                         || (self.v.hit() == Seek && self.v.drag == Blank)
                         || self.v.drag == Volume
@@ -1040,12 +1324,16 @@ impl App {
                     }
                 }
                 WM_LBUTTONDOWN => {
+                    if self.input.is_some() {
+                        self.end_input(true);
+                        return Some(0);
+                    }
                     SetFocus(self.win);
                     self.mouse(l);
                     let a = self.v.hit();
                     self.before_click =
                         (a == Screen && self.session.ready).then_some(self.session.st.pause);
-                    if matches!(a, Seek | Volume) {
+                    if matches!(a, Seek | Volume | Divider) {
                         self.v.drag = a;
                         if a == Seek {
                             self.v.seek = self.v.fraction(Seek) * self.session.st.dur;
@@ -1110,12 +1398,9 @@ unsafe extern "system" fn window(win: HWND, msg: u32, w: usize, l: isize) -> isi
     unsafe {
         match msg {
             WM_ERASEBKGND => return 1,
-            WM_MEASUREITEM | WM_DRAWITEM if w == 0 => {
-                if let Some(v) = menu::owner_draw(win, msg, l) {
-                    return v;
-                }
-            }
-            WM_NCCALCSIZE => return 0,
+            // DefWindowProc otherwise paints the non-client frame when a dialog takes focus.
+            WM_NCACTIVATE => return DefWindowProcW(win, msg, w, -1),
+            WM_NCPAINT | WM_NCCALCSIZE | 0x00ae | 0x00af => return 0,
             WM_GETMINMAXINFO => {
                 let m = &mut *(l as *mut MINMAXINFO);
                 let scale = GetDpiForWindow(win) as f32 / 96.;
@@ -1219,12 +1504,16 @@ fn run() -> Result<(), String> {
                 .filter_map(|p| std::path::absolute(p).ok())
                 .collect(),
         );
+        a.v.launch();
         APP.with(|cell| cell.replace(Some(a)));
-        SetTimer(win, 1, 80, None);
+        SetTimer(win, 1, 16, None);
         ShowWindow(win, SW_SHOW);
         UpdateWindow(win);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if input::key(&msg) {
+                continue;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

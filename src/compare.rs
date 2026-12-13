@@ -1,0 +1,253 @@
+//! Two native video surfaces, audio always follows A. B has its own clock and
+//! is aligned on seek, on pause and when drift exceeds the running tolerance.
+use super::*;
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Side,
+    Wipe,
+    A,
+    B,
+}
+struct Host(HWND);
+impl Drop for Host {
+    fn drop(&mut self) {
+        unsafe {
+            DestroyWindow(self.0);
+        }
+    }
+}
+pub struct Compare {
+    pub b: Session,
+    host: Host,
+    generation: u64,
+    pub mode: Mode,
+    pub offset: i32,
+    pub split: f64,
+    last_rect: Option<(R, Mode, i32, bool)>,
+    pub overlap: bool,
+    pub matched: bool,
+    pub synced: bool,
+    last_seek: Option<Instant>,
+    last_target: Option<f64>,
+    running: bool,
+    speed: f64,
+}
+impl Compare {
+    pub fn new(owner: HWND, a: &Session, file: PathBuf) -> Result<Self, String> {
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                wide("STATIC").as_ptr(),
+                null(),
+                WS_CHILD | WS_DISABLED | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+                0,
+                0,
+                1,
+                1,
+                owner,
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            )
+        };
+        if hwnd.is_null() {
+            return Err("无法创建第二画面".into());
+        }
+        let host = Host(hwnd);
+        let m = engine::player(hwnd as isize, false)?;
+        m.set("aid", &Value::Str("no".into()));
+        m.set("mute", &Value::Flag(true));
+        m.set("sub-visibility", &Value::Flag(false));
+        let mut b = Session::new(m);
+        b.pause_on_start = true;
+        b.continue_playing = false;
+        b.back = a.back;
+        b.profile = a.profile;
+        b.profile.apply(&b.m);
+        b.open(vec![file]);
+        Ok(Self {
+            b,
+            host,
+            generation: a.generation,
+            mode: Mode::Side,
+            offset: 0,
+            split: 0.5,
+            last_rect: None,
+            overlap: false,
+            matched: false,
+            synced: false,
+            last_seek: None,
+            last_target: None,
+            running: false,
+            speed: 1.,
+        })
+    }
+    fn sync(&mut self, a: &Session) {
+        self.b.poll();
+        if self.b.monitor.lut != a.monitor.lut || self.b.monitor.enabled != a.monitor.enabled {
+            self.b.monitor.lut.clone_from(&a.monitor.lut);
+            self.b.monitor.enabled = a.monitor.enabled;
+            self.b.monitor.apply(&self.b.m);
+        }
+        if self.b.profile != a.profile {
+            self.b.profile = a.profile;
+            a.profile.apply(&self.b.m);
+        }
+        if self.b.back != a.back {
+            self.b.backdrop(a.back);
+        }
+        let (t, u) = (&a.st, &self.b.st);
+        if !self.b.ready || u.dur <= 0. || u.fps <= 0. {
+            self.overlap = false;
+            return;
+        }
+        let offset = t
+            .timeline()
+            .zip(u.timeline())
+            .and_then(|(tc, other)| tc.offset_to(other));
+        self.matched = offset.is_some();
+        let target = t.time() + offset.unwrap_or_default() + self.offset as f64 / u.fps;
+        self.overlap = target >= -0.00001 && target < u.dur - 0.00001;
+        let run = self.overlap && a.ready && !t.pause && !t.eof && !a.scrubbing;
+        let drift = (target - u.time()).abs() * u.fps;
+        let changed = self
+            .last_target
+            .is_none_or(|v| (v - target).abs() * u.fps > 0.4);
+        let can_seek = self.b.settled()
+            && self
+                .last_seek
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(if run { 450 } else { 55 }));
+        let should_seek = self.overlap
+            && can_seek
+            && (self.last_target.is_none()
+                || (if run {
+                    drift > 2.5
+                } else {
+                    drift >= 0.5 || changed && drift > 0.4
+                }));
+        self.synced = self.overlap && self.b.settled() && drift < 0.5;
+        if self.speed != t.rate && t.rate > 0. {
+            self.speed = t.rate;
+            self.b.m.set("speed", &Value::Double(t.rate));
+        }
+        if should_seek {
+            self.b.seek(target.max(0.));
+            self.last_seek = Some(Instant::now());
+            self.last_target = Some(target);
+            self.synced = false;
+        }
+        if run != self.running {
+            self.running = run;
+            self.b.m.set("pause", &Value::Flag(!run));
+        }
+    }
+    pub fn layout(&mut self, mut r: R, visible: bool) -> R {
+        let mode = self.mode;
+        let width = r.2;
+        let show = visible && self.overlap && mode != Mode::A;
+        let clip = if mode == Mode::Wipe {
+            (self.split * width as f64) as i32
+        } else {
+            0
+        };
+        let key = (r, mode, clip, show);
+        let x = if mode == Mode::Side && show {
+            width / 2
+        } else {
+            0
+        };
+        if self.last_rect != Some(key) && r.2 > 0 && r.3 > 0 {
+            self.last_rect = Some(key);
+            unsafe {
+                let hwnd = self.host.0;
+                let region = if mode == Mode::Wipe {
+                    CreateRectRgn(clip, 0, width, r.3)
+                } else {
+                    null_mut()
+                };
+                if SetWindowRgn(hwnd, region, 1) == 0 && !region.is_null() {
+                    DeleteObject(region);
+                }
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOP,
+                    x,
+                    r.1,
+                    width - x,
+                    r.3,
+                    SWP_NOACTIVATE | if show { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW },
+                );
+            }
+        }
+        if x > 0 {
+            r.2 = x;
+        }
+        r
+    }
+}
+impl App {
+    pub fn compare_file(&mut self, file: PathBuf) {
+        if !self.session.ready || self.session.st.w <= 0 {
+            self.session.notice = Some("请先打开主视频 A".into());
+            return;
+        }
+        match Compare::new(self.win, &self.session, file) {
+            Ok(c) => {
+                self.compare = Some(c);
+                self.v.hidden = false;
+                self.tick();
+            }
+            Err(e) => self.session.notice = Some(e),
+        }
+    }
+    pub fn compare_tick(&mut self) {
+        let s = &self.session;
+        if self
+            .compare
+            .as_ref()
+            .is_some_and(|b| b.generation != s.generation)
+        {
+            self.compare = None;
+        }
+        self.v.wipe = None;
+        self.v.banner = None;
+        if let Some(b) = &mut self.compare {
+            b.sync(s);
+            let mode = match b.mode {
+                Mode::Side => "左右",
+                Mode::Wipe => "划像",
+                Mode::A => "仅 A",
+                Mode::B => "仅 B",
+            };
+            if b.mode == Mode::Wipe && b.overlap {
+                self.v.wipe = Some(b.split);
+            }
+            let u = &b.b.st;
+            let status = if !b.b.error.is_empty() {
+                "B 加载失败"
+            } else if !b.b.ready {
+                "加载 B…"
+            } else if !b.overlap {
+                "无重合 · 仅 A"
+            } else if !b.synced {
+                "对齐中"
+            } else if b.matched {
+                "源时码对齐"
+            } else {
+                "按片内时间"
+            };
+            self.v.banner = Some(format!(
+                "{mode}     A  {}       B  {}     {:+} 帧      {status}    ·    {}    {}",
+                s.st.tc_label(s.st.time()),
+                u.tc_label(u.time()),
+                b.offset,
+                if (s.st.fps - u.fps).abs() > 0.001 {
+                    "异帧率"
+                } else {
+                    ""
+                },
+                b.b.title
+            ));
+        }
+    }
+}

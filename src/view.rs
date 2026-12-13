@@ -9,6 +9,25 @@ use std::time::Instant;
 pub enum Action {
     #[default]
     Blank,
+    ChannelView(crate::inspect::Channel),
+    Interpret(crate::inspect::Interpretation),
+    Pixel,
+    LutOpen,
+    LutSwitch,
+    LutRemove,
+    Review,
+    CompareOpen,
+    CompareMode(crate::compare::Mode),
+    CompareFlip,
+    CompareEnd,
+    Offset,
+    AddNote,
+    NoteAt(u64),
+    DeleteNotes,
+    SaveNotes,
+    ColorStrip,
+    ClearCache,
+    Divider,
     Open,
     Menu,
     Pin,
@@ -65,8 +84,13 @@ pub enum Panel {
 }
 #[derive(Default)]
 pub struct View {
+    pub banner: Option<String>,
+    pub sample: Option<String>,
+    pub wipe: Option<f64>,
+    pub input: Option<String>,
     pub w: i32,
-    pub tc_mode: bool,
+    pub tc_mode: usize,
+    pub launch_at: Option<Instant>,
     pub entry: Option<String>,
     pub info_scroll: usize,
     pub tab: f32,
@@ -105,7 +129,22 @@ pub fn blend(a: u32, b: u32, t: f32) -> u32 {
     };
     channel(16) | channel(8) | channel(0)
 }
+// 0 ms mark rises, 75 ms wordmark arrives, 120 ms actions settle. Controls stay live.
+const LAUNCH_MS: f32 = 480.;
 impl View {
+    pub fn launch(&mut self) {
+        self.launch_at = self.motion.then(Instant::now);
+    }
+    fn launch_stage(&self, delay: f32) -> f32 {
+        if !self.motion {
+            return 1.;
+        }
+        self.launch_at.map_or(1., |at| {
+            let t =
+                ((at.elapsed().as_secs_f32() * 1000. - delay) / (LAUNCH_MS - delay)).clamp(0., 1.);
+            theme::ease_enter(t)
+        })
+    }
     pub fn side(&self) -> i32 {
         if self.panel == Panel::None || self.hidden {
             0
@@ -114,7 +153,7 @@ impl View {
         }
     }
     pub fn viewport(&self) -> R {
-        let top = if self.full { 0 } else { 46 };
+        let top = if self.full { 0 } else { 46 } + if self.banner.is_some() { 32 } else { 0 };
         R(
             0,
             top,
@@ -239,7 +278,12 @@ impl View {
         } else {
             (target, if hot { 1. } else { 0. }, 1.)
         };
-        let dirty = self.load_progress() < 1.
+        let launching = self.launch_at.is_some();
+        if self.launch_stage(0.) >= 0.99999 {
+            self.launch_at = None;
+        }
+        let dirty = launching
+            || self.load_progress() < 1.
             || self.entry_progress() < 1.
             || (self.motion
                 && self
@@ -265,6 +309,15 @@ impl View {
         let R(_, top, vw, vh) = area;
         let (cx, cy) = area.mid();
         self.hits.push((area, Screen));
+        if let Some(line) = &self.banner {
+            c.rect(R(0, top - 32, w, 32), c.p.layer);
+            c.text(R(18, top - 32, w - 36, 32), line, 13, c.p.ink, false);
+            if let Some(f) = self.wipe {
+                let x = (f * vw as f64) as i32;
+                c.round(R(x - 10, top - 6, 20, 6), 3, c.p.accent);
+                self.hits.push((R(x - 10, top - 10, 20, vh + 10), Divider));
+            }
+        }
         if !s.ready || s.st.w == 0 {
             c.rect(area, c.p.floor);
             let compact = vh < 340 || vw < 455;
@@ -279,23 +332,25 @@ impl View {
                 );
                 c.text(R(20, cy + 20, vw - 40, 24), &s.title, 13, c.p.dim, true);
             } else {
-                let size = if compact { 90 } else { 136 };
-                let word_y = y + size / 4 + 12;
-                c.logo(cx, y, size);
+                let mark = 1. - self.launch_stage(0.);
+                let word = 1. - self.launch_stage(75.);
+                let actions = 1. - self.launch_stage(120.);
+                let size = if compact { 90 } else { 128 };
+                let word_y = y + size / 4 + 10 + (word * 14.) as i32;
+                c.logo(
+                    cx,
+                    y + (mark * 23.) as i32,
+                    (size as f32 * (1. - 0.28 * mark)).round() as i32,
+                );
                 if !s.ready {
-                    if !compact {
-                        c.sparkle(cx + 81, y - 35, 9, c.p.bright);
-                        c.sparkle(cx + 95, y - 22, 4, c.p.logo);
-                        c.sparkle(cx - 90, y + 14, 5, c.p.logo);
-                    }
                     c.text(
                         R(12, word_y, vw - 24, 46),
                         "Mplayer",
-                        if compact { -27 } else { -34 },
-                        c.p.ink,
+                        if compact { -26 } else { -32 },
+                        blend(c.p.ink, c.p.floor, word),
                         true,
                     );
-                    let by = cy + if compact { 20 } else { 36 };
+                    let by = cy + if compact { 20 } else { 32 } + (actions * 12.) as i32;
                     let bx = cx - 111;
                     let btn = R(bx, by, 166, 46);
                     let dir = R(bx + 176, by, 46, 46);
@@ -307,24 +362,32 @@ impl View {
                     } else {
                         c.p.accent
                     };
-                    c.round(btn, 15, bg);
+                    let bg = blend(bg, c.p.floor, actions);
+                    let fg = blend(c.p.on, c.p.floor, actions);
+                    c.round(btn, 13, bg);
                     c.icon(bx + 25, by + 23, self.pose(Open), |_| {
-                        c.glyph(ant::PLAY_SQUARE, bx + 25, by + 23, 19, c.p.on)
+                        c.glyph(ant::PLAY_CIRCLE, bx + 25, by + 23, 19, fg)
                     });
-                    c.text(R(bx + 37, by, 74, 46), "打开文件", -15, c.p.on, true);
-                    c.round(R(bx + 118, by + 11, 33, 24), 8, blend(bg, c.p.on, 0.16));
-                    c.text(R(bx + 118, by + 11, 33, 24), "F3", -12, c.p.on, true);
+                    c.text(R(bx + 37, by, 74, 46), "打开文件", -15, fg, true);
+                    c.round(R(bx + 118, by + 11, 33, 24), 8, blend(bg, fg, 0.12));
+                    c.text(R(bx + 118, by + 11, 33, 24), "F3", -12, fg, true);
                     c.round(
                         dir,
                         15,
                         if dir.hit(self.mouse) {
                             c.p.active
                         } else {
-                            c.p.bar
+                            blend(c.p.bar, c.p.floor, actions)
                         },
                     );
                     c.icon(bx + 199, by + 23, self.pose(Folder), |_| {
-                        c.glyph(ant::FOLDER, bx + 199, by + 23, 19, c.p.icon)
+                        c.glyph(
+                            ant::FOLDER,
+                            bx + 199,
+                            by + 23,
+                            19,
+                            blend(c.p.icon, c.p.floor, actions),
+                        )
                     });
                     let hint = if dir.hit(self.mouse) {
                         "打开文件夹   F2"
@@ -338,7 +401,7 @@ impl View {
                         hint,
                         13,
                         if s.error.is_empty() {
-                            c.p.dim
+                            blend(c.p.dim, c.p.floor, actions)
                         } else {
                             c.p.danger
                         },
@@ -369,26 +432,39 @@ impl View {
             });
             let mut end = w - 225;
             if w >= 810 {
-                let tag = if s.ready {
-                    format!("{}  ·  {}", s.st.hdr(), s.profile.label())
-                } else {
-                    "色彩管理".into()
-                };
-                let cw = if s.ready { 178 } else { 98 };
+                let cw = if s.ready { 178 } else { 96 };
                 let r = R(end - cw, 8, cw, 30);
-                self.hits.push((r, Color));
-                c.round(
-                    r,
-                    12,
-                    if r.hit(self.mouse) {
-                        c.p.active
-                    } else {
-                        c.p.hot
-                    },
-                );
-                c.circle(r.0 + 14, 23, 4, c.p.mint);
-                c.text(R(r.0 + 23, 8, cw - 27, 30), &tag, 12, c.p.accent, false);
-                end -= cw + 10;
+                if s.ready {
+                    let tag = format!("{}  ·  {}", s.st.hdr(), s.profile.label());
+                    self.hits.push((r, Color));
+                    c.round(
+                        r,
+                        12,
+                        if r.hit(self.mouse) {
+                            c.p.active
+                        } else {
+                            c.p.hot
+                        },
+                    );
+                    c.circle(r.0 + 14, 23, 4, c.p.mint);
+                    c.text(R(r.0 + 23, 8, cw - 27, 30), &tag, 12, c.p.accent, false);
+                } else {
+                    let col = self.button(c, r, Color, false);
+                    c.icon(r.0 + 16, 23, self.pose(Color), |_| {
+                        c.glyph(ant::BG_COLORS, r.0 + 16, 23, 16, col)
+                    });
+                    c.text(R(r.0 + 28, 8, 61, 30), "色彩管理", 13, col, true);
+                }
+                end -= cw + 8;
+            }
+            if w >= 790 {
+                let r = R(end - 78, 8, 74, 30);
+                let col = self.button(c, r, Review, false);
+                c.icon(r.0 + 17, 23, self.pose(Review), |_| {
+                    c.glyph(ant::EYE, r.0 + 17, 23, 17, col)
+                });
+                c.text(R(r.0 + 25, 8, 46, 30), "审片", 13, col, true);
+                end -= 86;
             }
             let left = (1. - theme::ease_enter(self.entry_progress())).max(0.);
             c.text(
@@ -518,7 +594,75 @@ impl View {
                             )
                         },
                     );
+                    let stats = &s.health;
+                    let chart = R(vw + 16, top + 52, sw - 32, 42);
+                    let mut selected = 9;
+                    for (i, data) in stats.history.iter().enumerate() {
+                        let x = chart.0 + chart.2 * i as i32 / 10;
+                        let col = R(x, chart.1, chart.2 / 10, chart.3);
+                        let hovered = col.hit(self.mouse);
+                        if hovered {
+                            selected = i;
+                        }
+                        let count = data.vo + data.decoder;
+                        let height = if count > 0 {
+                            (6 + count.min(11) * 2) as i32
+                        } else {
+                            3
+                        };
+                        c.round(
+                            R(x + 1, chart.1 + 29 - height, col.2 - 4, height),
+                            3,
+                            if count > 0 {
+                                c.p.danger
+                            } else if hovered || i == 9 {
+                                c.p.accent
+                            } else {
+                                c.p.track
+                            },
+                        );
+                    }
+                    let sample = stats.history[selected];
+                    let delay = sample
+                        .seconds
+                        .map_or_else(|| "—".into(), |v| format!("{v:.2} s"));
+                    let seek = if selected == 9 {
+                        stats.latest
+                    } else {
+                        sample.seek_ms
+                    }
+                    .map_or_else(|| "—".into(), |n| format!("{n} ms"));
+                    c.text(
+                        R(vw + 18, top + 85, sw - 36, 22),
+                        &format!(
+                            "{}    显示 +{}   解码 +{}    缓冲 {}",
+                            if selected == 9 {
+                                "当前".into()
+                            } else {
+                                format!("{} 秒前", 9 - selected)
+                            },
+                            sample.vo,
+                            sample.decoder,
+                            delay
+                        ),
+                        12,
+                        c.p.dim,
+                        false,
+                    );
                     let lines = [
+                        ("近 10 秒", stats.summary()),
+                        ("定位耗时", seek),
+                        (
+                            "预览调度",
+                            if !s.adaptive {
+                                "手动常开"
+                            } else if s.health.constrained() && !t.pause {
+                                "降载 · 仅缓存"
+                            } else {
+                                "自动"
+                            }
+                            .into(),
+                        ),
                         (
                             "文件",
                             format!("{}  ·  {:.1} MB", ext, t.bytes as f64 / 1e6),
@@ -555,7 +699,11 @@ impl View {
                         (
                             "Alpha",
                             if t.has_alpha() {
-                                format!("有   ·   {}背景", s.back.label())
+                                format!(
+                                    "{} · {}底",
+                                    s.monitor.interpretation.label(&t.alpha),
+                                    s.back.label()
+                                )
                             } else {
                                 "未检测到".into()
                             },
@@ -586,15 +734,25 @@ impl View {
                                 "—".into()
                             },
                         ),
+                        ("监看变换", s.profile.label().into()),
+                        (
+                            "监看 LUT",
+                            if s.monitor.channel == crate::inspect::Channel::AlphaOnly {
+                                "灰度旁路".into()
+                            } else {
+                                s.monitor.name()
+                            },
+                        ),
                         ("渲染目标", format!("{}   {}", t.out_prim, t.out_gamma)),
                     ];
-                    let step = ((vh - 112) / 13).clamp(19, 34);
-                    let page = ((vh - 108) / step).clamp(1, 13) as usize;
+                    let rows = lines.len() as i32;
+                    let step = ((vh - 170) / rows).clamp(22, 32);
+                    let page = ((vh - 168) / step).clamp(1, rows) as usize;
                     self.info_scroll = self.info_scroll.min(lines.len() - page);
                     for (i, (label, value)) in
                         lines.iter().skip(self.info_scroll).take(page).enumerate()
                     {
-                        let y = top + 54 + i as i32 * step;
+                        let y = top + 114 + i as i32 * step;
                         c.text(R(vw + 18, y, 73, step), label, 13, c.p.dim, false);
                         c.text(
                             R(vw + 96, y, sw - 107, step),
@@ -615,9 +773,9 @@ impl View {
                         c.round(
                             R(
                                 w - 6,
-                                top + 54 + self.info_scroll as i32 * (vh - 115) / 13,
+                                top + 114 + self.info_scroll as i32 * (vh - 170) / rows,
                                 3,
-                                page as i32 * (vh - 115) / 13,
+                                page as i32 * (vh - 170) / rows,
                             ),
                             2,
                             c.p.dim,
@@ -647,6 +805,12 @@ impl View {
             }
         }
         c.rect(R(0, h - 96, w, 96), c.p.bar);
+        if let Some(label) = &self.input {
+            self.hits.retain(|(r, _)| r.1 < h - 96);
+            c.text(R(32, h - 88, w - 64, 30), label, 13, c.p.dim, false);
+            c.round(R(18, h - 55, w - 36, 42), 13, c.p.layer);
+            return;
+        }
         let y = h - 75;
         let mid = w / 2;
         let t = &s.st;
@@ -660,12 +824,34 @@ impl View {
         } else {
             0.
         };
-        let show_tc = self.tc_mode && t.timeline().is_some();
+        let show_tc = self.tc_mode != 0 && t.timeline().is_some();
         let pad = 18;
         let len = w - 2 * pad;
         let dx = (pct * len as f64) as i32;
         let seek_area = R(pad, y - 11, len, 22);
         self.hits.push((seek_area, Seek));
+        if s.strip_enabled {
+            let n = s.strip.colors.len() as i32;
+            for (i, color) in s.strip.colors.iter().enumerate() {
+                let a = i as i32 * len / n;
+                let b = (i as i32 + 1) * len / n;
+                c.rect(R(pad + a, y - 17, b - a, 8), color.unwrap_or(c.p.track));
+            }
+        }
+        let mut note_tip = None;
+        if t.dur > 0.
+            && let Some(tc) = t.timeline()
+        {
+            for note in &s.notes.items {
+                let x = pad + (tc.seconds(note.frame) / t.dur * len as f64).round() as i32;
+                c.round(R(x - 3, y + 7, 6, 10), 3, c.p.mint);
+                let r = R(x - 6, y + 5, 12, 15);
+                self.hits.push((r, NoteAt(note.frame)));
+                if r.hit(self.mouse) {
+                    note_tip = Some(note.text.as_str());
+                }
+            }
+        }
         let half = 2 + (self.seek_hover * 2.).round() as i32;
         c.pill(R(pad, y - half, len, 2 * half), c.p.track);
         c.pill(R(pad, y - half, dx, 2 * half), c.p.accent);
@@ -693,20 +879,20 @@ impl View {
         );
         let y = h - 34;
         let wide = w >= 875;
-        let r = R(10, y - 20, 42, 40);
+        let r = R(16, y - 20, 40, 40);
         self.hits.push((r, Play));
         let bg = if r.hit(self.mouse) {
             blend(c.p.accent, c.p.ink, 0.12 * self.reveal)
         } else {
             c.p.accent
         };
-        c.round(r, 14, bg);
-        c.icon(31, y, self.pose(Play), |alpha| {
+        c.circle(36, y, 20, bg);
+        c.icon(36, y, self.pose(Play), |alpha| {
             let col = blend(bg, c.p.on, alpha);
             if s.ready && !t.pause && !t.eof {
-                c.glyph(ant::PAUSE, 31, y, 21, col);
+                c.glyph(ant::PAUSE, 36, y, 20, col);
             } else {
-                c.glyph(ant::CARET_RIGHT_FILLED, 32, y, 25, col);
+                c.glyph(ant::CARET_RIGHT_FILLED, 37, y, 24, col);
             }
         });
         for (i, a) in [Stop, Prev, Next, BackFrame, ForwardFrame, Repeat]
@@ -716,7 +902,7 @@ impl View {
             if !wide && i >= 3 {
                 break;
             }
-            let x = 73 + i as i32 * 36;
+            let x = 78 + i as i32 * 36;
             let col = self.button(c, R(x - 17, y - 17, 34, 34), a, a == Repeat && s.repeat);
             c.icon(x, y, self.pose(a), |_| {
                 match a {
@@ -731,47 +917,90 @@ impl View {
                 }
             });
         }
-        let tx = if wide { 280 } else { 164 };
+        let tx = if wide { 286 } else { 170 };
         let vx = w - if wide { 375 } else { 335 };
         let counter = R(tx, y - 17, vx - tx - if w >= 1010 { 66 } else { 20 }, 34);
         self.hits.push((counter, Time));
-        let label = if show_tc {
-            t.tc_label(time)
+        let tag = if show_tc {
+            if self.tc_mode == 1 && t.timeline().is_some_and(|tc| tc.sourced) {
+                "源时码"
+            } else {
+                "片内帧"
+            }
         } else {
-            clock(time)
+            "进度"
         };
+        let label = t.label(self.tc_mode, time);
+        let tag_w = if show_tc { 50 } else { 36 };
         if counter.hit(self.mouse) {
-            c.round(counter, 6, c.p.hot);
+            c.round(counter, 10, c.p.hot);
         }
+        let narrow = counter.2 < 155;
+        let top = if narrow { y - 15 } else { y - 17 };
+        let line = if narrow { 19 } else { 34 };
+        c.text(
+            R(
+                tx + 5,
+                if narrow { y - 20 } else { top },
+                tag_w,
+                if narrow { 16 } else { line },
+            ),
+            tag,
+            12,
+            c.p.dim,
+            false,
+        );
         c.mono(
-            R(tx + 5, y - 17, counter.2 - 6, 34),
+            R(
+                tx + 5 + if narrow { 0 } else { tag_w },
+                if narrow { y - 3 } else { top },
+                if narrow {
+                    counter.2 - 4
+                } else {
+                    counter.2 - tag_w - 4
+                },
+                line,
+            ),
             &label,
-            -13,
+            14,
             if show_tc { c.p.accent } else { c.p.ink },
             false,
         );
         let off = if show_tc {
-            105
+            168
         } else if t.dur >= 3600. {
-            75
+            125
         } else {
-            54
+            98
         };
-        if counter.2 >= off + 70 {
-            let mut end = format!("/   {}", clock(t.dur));
-            if show_tc && counter.2 >= off + 164 {
-                end.push_str(&format!(
-                    "     ·     #{}",
-                    t.timeline().unwrap().frame(time)
-                ));
-            }
+        if !show_tc && counter.2 >= off + 66 {
             c.mono(
                 R(tx + off, y - 17, counter.2 - off, 34),
-                &end,
+                &format!("/  {}", clock(t.dur)),
                 13,
                 c.p.dim,
                 false,
             );
+        }
+        if show_tc && let Some(tc) = t.timeline() {
+            if counter.2 >= off + 65 {
+                c.mono(
+                    R(tx + off, y - 17, counter.2 - off, 34),
+                    &format!("#{}", tc.frame(t.clamp(time))),
+                    13,
+                    c.p.dim,
+                    false,
+                );
+            }
+            if counter.2 >= off + 185 {
+                c.mono(
+                    R(tx + off + 80, y - 17, counter.2 - off - 80, 34),
+                    &format!("{} / {}", clock(time), clock(t.dur)),
+                    12,
+                    c.p.dim,
+                    false,
+                );
+            }
         }
         let col = self.button(c, R(vx - 16, y - 17, 32, 34), Mute, t.mute);
         c.icon(vx, y, self.pose(Mute), |_| {
@@ -818,9 +1047,14 @@ impl View {
                 Alpha => {
                     for i in 0..3 {
                         for j in 0..3 {
-                            c.rect(
-                                R(x - 8 + i * 5, y - 8 + j * 5, 5, 5),
-                                if (i + j) % 2 == 0 { col } else { c.p.faint },
+                            c.round(
+                                R(x - 8 + i * 6, y - 8 + j * 6, 5, 5),
+                                2,
+                                if (i + j) % 2 == 0 {
+                                    col
+                                } else {
+                                    blend(col, c.p.bar, 0.66)
+                                },
                             );
                         }
                     }
@@ -846,11 +1080,12 @@ impl View {
             Stop => "关闭播放  F4",
             Options(_) => "选项  F5",
             Open => "打开文件  F3",
-            Time => "切换时间码  C",
+            Time => "切换时间显示  C",
             Alpha => "透明背景  G",
             Speed => "播放速度",
             List => "播放列表  F6",
             Info => "播放信息  Tab",
+            Review => "审片工具  F8",
             Full => "全屏  Enter",
             Mute => "静音  M",
             Prev => "上一个",
@@ -865,11 +1100,33 @@ impl View {
             c.round(R(mid - 206, h - 93, 412, 34), 8, c.p.active);
             c.text(
                 R(mid - 201, h - 93, 402, 34),
-                &format!("输入时码    {:_<8}    ·    Enter 跳转    Esc 取消", digits),
+                &format!(
+                    "{}    {:_<8}    ·    Enter 跳转    Esc 取消",
+                    if self.tc_mode == 2 || !t.timeline().is_some_and(|tc| tc.sourced) {
+                        "片内帧"
+                    } else {
+                        "源时码"
+                    },
+                    digits
+                ),
                 13,
                 c.p.mint,
                 true,
             );
+        } else if let Some(sample) = &self.sample {
+            let width = (w - 36).min(800);
+            c.round(R(mid - width / 2, h - 94, width, 35), 10, c.p.layer);
+            c.text(
+                R(mid - width / 2 + 8, h - 94, width - 16, 35),
+                sample,
+                13,
+                c.p.ink,
+                true,
+            );
+        } else if let Some(text) = note_tip {
+            let x = (self.mouse.0 - 125).clamp(12, (w - 262).max(12));
+            c.round(R(x, h - 94, 250, 30), 9, c.p.active);
+            c.text(R(x + 10, h - 94, 230, 30), text, 13, c.p.ink, false);
         } else if let Some((s, at)) = &self.toast {
             let exit = if self.motion {
                 theme::ease_in((at.elapsed().as_secs_f32() - 1.43) / 0.17)

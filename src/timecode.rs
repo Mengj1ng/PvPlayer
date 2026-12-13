@@ -47,6 +47,25 @@ impl Timeline {
     pub fn seconds(self, index: u64) -> f64 {
         index as f64 / self.rate
     }
+    pub fn relative(self) -> Self {
+        Self {
+            origin: 0,
+            sourced: false,
+            ..self
+        }
+    }
+    pub fn offset_to(self, other: Self) -> Option<f64> {
+        if !self.sourced
+            || !other.sourced
+            || (self.rate - other.rate).abs() > 0.0001
+            || self.drop != other.drop
+        {
+            return None;
+        }
+        let day = self.day() as i64;
+        let diff = (self.origin as i64 - other.origin as i64 + day / 2).rem_euclid(day) - day / 2;
+        Some(diff as f64 / self.rate)
+    }
     fn day(self) -> u64 {
         (600 * self.nominal - 9 * self.drop) * 144
     }
@@ -62,7 +81,8 @@ impl Timeline {
         let parts = text.split([':', ';']).map(|v| v.parse::<u64>().ok());
         let mut it = parts;
         let (h, m, s, f) = (it.next()??, it.next()??, it.next()??, it.next()??);
-        if h >= 24
+        if it.next().is_some()
+            || h >= 24
             || m >= 60
             || s >= 60
             || f >= self.nominal
@@ -112,6 +132,26 @@ impl Timeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn camera_and_relative_time() {
+        let t = Timeline::new(60000. / 1001., "03:55:42:26").unwrap();
+        let at = t.seconds(171);
+        assert_eq!(t.format(at), "03:55:45:17");
+        assert_eq!(t.relative().format(at), "00:00:02:51");
+        assert_eq!(t.relative().address("00000251"), Some(at));
+        for (rate, src, to) in [
+            (23.976, "23:59:59:23", "00:00:00:00"),
+            (25., "00:00:00:00", "00:00:00:01"),
+            (29.97, "00:00:59;29", "00:01:00;02"),
+            (59.94, "00:00:59;59", "00:01:00;04"),
+        ] {
+            let a = Timeline::new(rate, src).unwrap();
+            let b = Timeline::new(rate, to).unwrap();
+            assert_eq!(a.offset_to(b), Some(-a.seconds(1)));
+            assert_eq!(b.offset_to(a), Some(a.seconds(1)));
+        }
+        assert_eq!(t.offset_to(t.relative()), None);
+    }
     #[test]
     fn df_boundaries() {
         for (n, d) in [(30, 2), (60, 4)] {

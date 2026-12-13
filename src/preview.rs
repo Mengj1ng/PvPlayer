@@ -86,11 +86,22 @@ pub struct Preview {
     generation: u64,
     entered: Option<Instant>,
     pub active: bool,
+    pub limited: bool,
     pub at: f64,
     settled: Option<Instant>,
     pub revision: u64,
 }
 impl Preview {
+    pub fn set_limited(&mut self, limited: bool) {
+        if self.limited != limited {
+            self.limited = limited;
+            self.requested = None;
+            self.revision += 1;
+            if limited && let Some(w) = &self.worker {
+                *w.latest.lock().unwrap() = None;
+            }
+        }
+    }
     pub fn leave(&mut self) {
         self.active = false;
         self.entered = None;
@@ -119,9 +130,10 @@ impl Preview {
         self.at = seconds;
         let period = (duration / 1800.).clamp(0.125, 2.);
         let bucket = (seconds / period).floor() as u64;
-        let exact = self
-            .settled
-            .is_some_and(|x| x.elapsed() >= Duration::from_millis(380));
+        let exact = !self.limited
+            && self
+                .settled
+                .is_some_and(|x| x.elapsed() >= Duration::from_millis(380));
         let key = (
             self.generation,
             if exact {
@@ -131,6 +143,10 @@ impl Preview {
             },
             exact,
         );
+        if self.limited && self.worker.is_none() {
+            self.requested = Some(key);
+            return;
+        }
         let w = self.worker.get_or_insert_with(Worker::spawn);
         for frame in w.rx.try_iter() {
             if frame.key.0 != self.generation {
@@ -150,7 +166,7 @@ impl Preview {
             let hit = self.cache.remove(index).unwrap();
             self.cache.push_front(hit);
             *w.latest.lock().unwrap() = None;
-        } else {
+        } else if !self.limited {
             *w.latest.lock().unwrap() = Some(Request {
                 key,
                 path: path.into(),
@@ -185,7 +201,7 @@ impl Preview {
             .any(|f| Some(f.key) == self.requested && f.image.is_none())
     }
 }
-fn wait(m: &mut Mpv, shot: bool) -> Option<Value> {
+pub(crate) fn wait(m: &mut Mpv, shot: bool) -> Option<Value> {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(5) {
         match m.next_event() {
@@ -280,6 +296,82 @@ fn get_frame(m: &mut Mpv, t: f64, exact: bool) -> Option<Image> {
         pixels,
     })
 }
+
+// A separate, bounded queue. Only request a single idle frame at a time.
+// The cache contains colors, never full-sized source frames.
+const BINS: usize = 96;
+pub struct Strip {
+    worker: Option<Worker>,
+    pub colors: [Option<u32>; BINS],
+    next: usize,
+    busy: bool,
+    generation: u64,
+}
+impl Default for Strip {
+    fn default() -> Self {
+        Self {
+            worker: None,
+            colors: [None; BINS],
+            next: 0,
+            busy: false,
+            generation: 0,
+        }
+    }
+}
+impl Strip {
+    pub fn tick(&mut self, id: u64, path: Option<&Path>, duration: f64, idle: bool) -> bool {
+        if id != self.generation {
+            *self = Self {
+                generation: id,
+                ..Default::default()
+            };
+        }
+        let mut dirty = false;
+        if let Some(w) = &self.worker
+            && let Ok(f) = w.rx.try_recv()
+        {
+            self.busy = false;
+            if let Some(image) = f.image {
+                let mut rgb = [0u64; 3];
+                let mut n = 0;
+                for px in image.pixels.as_chunks::<4>().0.iter().step_by(7) {
+                    for k in 0..3 {
+                        rgb[k] += px[2 - k] as u64;
+                    }
+                    n += 1;
+                }
+                if let Some(n) = std::num::NonZeroU64::new(n) {
+                    self.colors[f.key.1 as usize] =
+                        Some(((rgb[0] / n) << 16 | (rgb[1] / n) << 8 | (rgb[2] / n)) as u32);
+                }
+                dirty = true;
+            }
+        }
+        if self.next >= BINS && !self.busy {
+            self.worker = None;
+            return dirty;
+        }
+        if !self.busy
+            && idle
+            && duration > 0.
+            && let Some(path) = path
+        {
+            let w = self.worker.get_or_insert_with(Worker::spawn);
+            let i = self.next;
+            *w.latest.lock().unwrap() = Some(Request {
+                key: (id, i as u64, true),
+                path: path.into(),
+                t: duration * (i as f64 + 0.5) / BINS as f64,
+            });
+            self.busy = w.signal.try_send(()).is_ok();
+            if self.busy {
+                self.next += 1;
+            }
+        }
+        dirty
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

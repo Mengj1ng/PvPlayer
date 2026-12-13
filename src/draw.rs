@@ -293,7 +293,7 @@ impl Canvas {
                         1,
                         0,
                         0,
-                        5,
+                        ANTIALIASED_QUALITY as u32,
                         0,
                         wide(face(self.dc, role)).as_ptr(),
                     )
@@ -393,22 +393,17 @@ impl Canvas {
         self.curves(origin, scale, &[MARK_0_0], self.p.bright);
         self.curves(origin, scale, &[MARK_1_0, MARK_1_1], self.p.logo);
     }
-    pub fn sparkle(&self, x: i32, y: i32, size: i32, col: u32) {
-        self.curves(
-            ((x - size) as f32, (y - size) as f32),
-            size as f32 / 50.,
-            &[&[
-                50, 0, 56, 36, 64, 44, 100, 50, 64, 56, 56, 64, 50, 100, 44, 64, 36, 56, 0, 50, 36,
-                44, 44, 36, 50, 0,
-            ]],
-            col,
-        )
-    }
     pub fn matches(&self, size: (i32, i32), scale: f32) -> bool {
         self.size == size && self.scale == scale && self.p == skin::current()
     }
     pub fn image(&self, img: &crate::preview::Image) {
         let (w, h) = (img.width, img.height);
+        self.bitmap(R(118 - w / 2, 69 - h / 2, w, h), w, h, &img.pixels)
+    }
+    pub fn bitmap(&self, dest: R, w: i32, h: i32, pixels: &[u8]) {
+        if w <= 0 || h <= 0 || pixels.len() < w as usize * h as usize * 4 {
+            return;
+        }
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -425,15 +420,15 @@ impl Canvas {
             GdipFlush(self.g, FlushIntentionSync);
             StretchDIBits(
                 self.dc,
-                f(118 - w / 2),
-                f(69 - h / 2),
-                f(w),
-                f(h),
+                f(dest.0),
+                f(dest.1),
+                f(dest.2),
+                f(dest.3),
                 0,
                 0,
                 w,
                 h,
-                img.pixels.as_ptr().cast(),
+                pixels.as_ptr().cast(),
                 &info,
                 DIB_RGB_COLORS,
                 SRCCOPY,

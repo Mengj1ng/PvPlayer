@@ -1,0 +1,210 @@
+use super::*;
+use windows_sys::Win32::UI::Controls::EM_SETSEL;
+pub enum Field {
+    Note(u64),
+    Offset,
+}
+pub struct Input {
+    pub hwnd: HWND,
+    font: HFONT,
+    pub field: Field,
+    pub generation: u64,
+}
+impl Drop for Input {
+    fn drop(&mut self) {
+        unsafe {
+            DestroyWindow(self.hwnd);
+            DeleteObject(self.font);
+        }
+    }
+}
+pub fn choose(win: HWND, export: bool) -> Option<PathBuf> {
+    unsafe {
+        let filter = wide(if export {
+            "UTF-8 CSV\0*.csv\0"
+        } else {
+            "Adobe CUBE LUT\0*.cube\0"
+        });
+        let ext = wide(if export { "csv" } else { "cube" });
+        let mut buf = vec![0u16; 32768];
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: win,
+            lpstrFilter: filter.as_ptr(),
+            lpstrDefExt: ext.as_ptr(),
+            nFilterIndex: 1,
+            lpstrFile: buf.as_mut_ptr(),
+            nMaxFile: buf.len() as u32,
+            Flags: OFN_NOCHANGEDIR
+                | OFN_PATHMUSTEXIST
+                | OFN_EXPLORER
+                | if export {
+                    OFN_OVERWRITEPROMPT
+                } else {
+                    OFN_FILEMUSTEXIST
+                },
+            ..Default::default()
+        };
+        if (if export {
+            GetSaveFileNameW(&mut ofn)
+        } else {
+            GetOpenFileNameW(&mut ofn)
+        }) == 0
+        {
+            return None;
+        }
+        let n = buf.iter().position(|&x| x == 0)?;
+        Some(PathBuf::from(OsString::from_wide(&buf[..n])))
+    }
+}
+impl App {
+    pub fn begin_input(&mut self, field: Field) {
+        if !self.session.ready {
+            return;
+        }
+        self.session.m.set("pause", &Value::Flag(true));
+        self.v.hidden = false;
+        let (text, caption) = match field {
+            Field::Note(frame) => (
+                self.session
+                    .notes
+                    .items
+                    .iter()
+                    .find(|n| n.frame == frame)
+                    .map(|n| n.text.clone())
+                    .unwrap_or_default(),
+                format!("帧 #{frame} 批注    Enter 保存    Esc 取消    清空后保存可删除"),
+            ),
+            Field::Offset => (
+                self.compare
+                    .as_ref()
+                    .map_or("0".into(), |b| b.offset.to_string()),
+                "B 偏移帧数    正数提前读取 B    Enter 确定    Esc 取消".to_string(),
+            ),
+        };
+        unsafe {
+            let ctrl = CreateWindowExW(
+                0,
+                wide("EDIT").as_ptr(),
+                wide(text).as_ptr(),
+                WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32,
+                0,
+                0,
+                1,
+                1,
+                self.win,
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            );
+            if ctrl.is_null() {
+                self.session.notice = Some("无法创建输入框".into());
+                return;
+            }
+            let font = CreateFontW(
+                -(16. * self.v.scale) as i32,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                5,
+                0,
+                wide("Microsoft YaHei UI").as_ptr(),
+            );
+            SendMessageW(ctrl, WM_SETFONT, font as usize, 1);
+            SendMessageW(ctrl, EM_SETSEL, 0, -1);
+            self.input = Some(Input {
+                hwnd: ctrl,
+                font,
+                field,
+                generation: self.session.generation,
+            });
+            self.v.input = Some(caption);
+            self.layout_input();
+            SetFocus(ctrl);
+        }
+        self.refresh();
+    }
+    pub fn layout_input(&self) {
+        if let Some(input) = &self.input {
+            let f = |n: i32| (n as f32 * self.v.scale).round() as i32;
+            unsafe {
+                SetWindowPos(
+                    input.hwnd,
+                    HWND_TOP,
+                    f(32),
+                    f(self.v.h - 48),
+                    f(self.v.w - 64),
+                    f(28),
+                    SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+    pub fn end_input(&mut self, commit: bool) {
+        let Some(input) = self.input.take() else {
+            return;
+        };
+        self.v.input = None;
+        if commit && self.session.generation == input.generation {
+            let mut buf = [0u16; 4096];
+            let n = unsafe { GetWindowTextW(input.hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+            let text = String::from_utf16_lossy(&buf[..n as usize]);
+            self.session.notice = Some(match input.field {
+                Field::Note(frame) => match self.session.notes.update(frame, &text) {
+                    Err(e) => format!("批注仅保留在内存 · {e}"),
+                    Ok(()) if text.trim().is_empty() => "已删除该帧批注".into(),
+                    Ok(()) if !self.session.notes.remember => "本次审片已标记 · 可导出 CSV".into(),
+                    Ok(()) => "批注已保存".into(),
+                },
+                Field::Offset => {
+                    if let Some(b) = &mut self.compare
+                        && let Ok(n) = text.trim().parse::<i32>()
+                    {
+                        b.offset = n;
+                        format!("B 偏移 {n:+} 帧")
+                    } else {
+                        "请输入整数帧数".into()
+                    }
+                }
+            });
+        }
+        drop(input);
+        unsafe {
+            SetFocus(self.win);
+        }
+        self.refresh();
+    }
+}
+pub fn key(msg: &MSG) -> bool {
+    if msg.message != WM_KEYDOWN || !matches!(msg.wParam, 13 | 27) {
+        return false;
+    }
+    APP.with(|cell| {
+        let mut app = cell.borrow_mut();
+        if let Some(a) = app.as_mut()
+            && a.input.as_ref().is_some_and(|x| x.hwnd == msg.hwnd)
+        {
+            a.end_input(msg.wParam == 13);
+            true
+        } else {
+            false
+        }
+    })
+}
+pub unsafe fn colors(dc: HDC) -> isize {
+    let p = skin::current();
+    let rgb = |c: u32| (c & 255) << 16 | (c & 0xff00) | (c >> 16);
+    unsafe {
+        SetBkColor(dc, rgb(p.layer));
+        SetTextColor(dc, rgb(p.ink));
+        SetDCBrushColor(dc, rgb(p.layer));
+        GetStockObject(DC_BRUSH) as isize
+    }
+}
