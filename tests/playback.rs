@@ -198,6 +198,78 @@ fn test_host(w: i32, h: i32) -> *mut std::ffi::c_void {
 fn wait_frame(m: &mut Mpv) {
     pump(m, |e| matches!(e, Event::PlaybackRestart));
 }
+fn sustained(m: &mut Mpv, file: &str) {
+    let drops = |m: &mut Mpv| {
+        ["frame-drop-count", "decoder-frame-drop-count"]
+            .map(|key| prop(m, key).parse::<i64>().expect("drop counter"))
+    };
+    let before = drops(m);
+    let now = Instant::now();
+    m.set("pause", &Value::Flag(false));
+    let seconds = std::env::var("LUMA_SECONDS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(6)
+        .clamp(1, 40);
+    while now.elapsed() < Duration::from_secs(seconds) {
+        let _ = prop(m, "time-pos");
+        std::thread::sleep(Duration::from_millis(33));
+    }
+    m.set("pause", &Value::Flag(true));
+    let play = prop(m, "time-pos");
+    let wall = now.elapsed().as_secs_f64();
+    let after = drops(m);
+    assert!(
+        (play.parse::<f64>().unwrap() - wall).abs() < 0.4,
+        "media time drift: {play} vs {wall}"
+    );
+    eprintln!(
+        "PLAY {file} wall={wall:.3}s media={play}s vo_drop={} decoder_drop={}",
+        after[0] - before[0],
+        after[1] - before[1]
+    );
+}
+
+/// Match the entire source raster. The hidden surface doesn't test the panel or OS compositor.
+#[test]
+#[ignore = "requires a desktop GPU and the stress fixtures"]
+fn full_size() {
+    if std::env::var_os("LUMA_BENCH").is_none() {
+        return;
+    }
+    for (file, w, h) in [
+        ("4k60.mov", 3840, 2160),
+        ("8k24.mp4", 7680, 4320),
+        ("4k-alpha.mov", 3840, 2160),
+    ] {
+        let host = test_host(w, h);
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("samples/stress")
+            .join(file);
+        let mut m = engine::player(host as isize, true).unwrap();
+        engine::load(&m, &path, 50);
+        wait_frame(&mut m);
+        let values = [
+            "width",
+            "height",
+            "osd-width",
+            "osd-height",
+            "hwdec-current",
+            "current-vo",
+        ]
+        .map(|key| prop(&mut m, key));
+        eprintln!("SURFACE {file} {values:?}");
+        assert_eq!(values[0], w.to_string());
+        assert_eq!(values[1], h.to_string());
+        assert_eq!(&values[..2], &values[2..4]);
+        sustained(&mut m, file);
+        drop(m);
+        unsafe {
+            DestroyWindow(host);
+        }
+    }
+}
+
 #[test]
 #[ignore = "set LUMA_BENCH=1 with stress fixtures available"]
 fn stress() {
@@ -237,35 +309,7 @@ fn stress() {
             ]
             .map(|key| prop(&mut m, key));
             eprintln!("META {file} {props:?}");
-            let drops = |m: &mut Mpv| {
-                ["frame-drop-count", "decoder-frame-drop-count"]
-                    .map(|key| prop(m, key).parse::<i64>().unwrap_or(0))
-            };
-            let before = drops(&mut m);
-            let now = Instant::now();
-            m.set("pause", &Value::Flag(false));
-            let seconds = std::env::var("LUMA_SECONDS")
-                .ok()
-                .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(6)
-                .clamp(1, 40);
-            while now.elapsed() < Duration::from_secs(seconds) {
-                let _ = prop(&mut m, "time-pos");
-                std::thread::sleep(Duration::from_millis(33));
-            }
-            m.set("pause", &Value::Flag(true));
-            let play = prop(&mut m, "time-pos");
-            let wall = now.elapsed().as_secs_f64();
-            let after = drops(&mut m);
-            assert!(
-                (play.parse::<f64>().unwrap() - wall).abs() < 0.4,
-                "media time drift: {play} vs {wall}"
-            );
-            eprintln!(
-                "PLAY {file} wall={wall:.3}s media={play}s vo_drop={} decoder_drop={}",
-                after[0] - before[0],
-                after[1] - before[1]
-            );
+            sustained(&mut m, file);
             for mode in ["absolute+keyframes", "absolute+exact"] {
                 for target in [17.24, 1.80, 29.50, 8.35, 35.72, 3.22, 13.82, 21.5, 32.37] {
                     let start = Instant::now();
@@ -388,6 +432,82 @@ fn formats() {
         m.set("pause", &Value::Flag(true));
     }
     drop(m);
+    unsafe {
+        DestroyWindow(host);
+    }
+}
+mod baseline;
+
+/// Alternate order to reduce bias from filesystem and driver warmup.
+/// A fresh core for each run. No other playback tests should run at the same time.
+#[test]
+#[ignore = "requires scripts/stress-fixtures.ps1"]
+fn paired_timing() {
+    if std::env::var_os("LUMA_BENCH").is_none() {
+        return;
+    }
+    let host = test_host(1920, 1080);
+    for name in ["4k60.mov", "8k24.mp4", "4k-alpha.mov"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("samples/stress")
+            .join(name);
+        let mut opens = [Vec::new(), Vec::new()];
+        let mut jumps = [Vec::new(), Vec::new()];
+        let mut quick = [Vec::new(), Vec::new()];
+        for round in 0..6 {
+            for pass in 0..2 {
+                let which = (pass + round) % 2;
+                let (create, load) = if which == 0 {
+                    (
+                        baseline::player as fn(isize, bool) -> Result<Mpv, String>,
+                        baseline::load as fn(&Mpv, &Path, u64),
+                    )
+                } else {
+                    (
+                        engine::player as fn(isize, bool) -> Result<Mpv, String>,
+                        engine::load as fn(&Mpv, &Path, u64),
+                    )
+                };
+                let start = Instant::now();
+                let mut m = create(host as isize, true).unwrap();
+                load(&m, &path, 90);
+                wait_frame(&mut m);
+                opens[which].push(start.elapsed().as_millis());
+                for (mode, t) in [
+                    ("absolute+keyframes", 17.24),
+                    ("absolute+exact", 1.80),
+                    ("absolute+keyframes", 29.50),
+                    ("absolute+exact", 8.35),
+                    ("absolute+exact", 35.72),
+                ] {
+                    let start = Instant::now();
+                    m.command(60, &["seek", &t.to_string(), mode]);
+                    wait_frame(&mut m);
+                    let ms = start.elapsed().as_millis();
+                    if mode == "absolute+exact" {
+                        jumps[which].push(ms);
+                        let real = prop(&mut m, "time-pos").parse::<f64>().unwrap();
+                        assert!((real - t).abs() < 0.06)
+                    } else {
+                        quick[which].push(ms)
+                    }
+                }
+                drop(m);
+            }
+        }
+        for i in 0..2 {
+            opens[i].sort();
+            quick[i].sort();
+            jumps[i].sort();
+            eprintln!(
+                "PAIR {name} v0.{} opens={:?} key={:?} exact={:?}",
+                i + 1,
+                opens[i],
+                quick[i],
+                jumps[i]
+            );
+        }
+    }
     unsafe {
         DestroyWindow(host);
     }
