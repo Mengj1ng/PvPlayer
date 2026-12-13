@@ -1,0 +1,10 @@
+/target/
+/dist/
+/vendor/libmpv/
+/samples/
+*.log
+*.pdb
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
