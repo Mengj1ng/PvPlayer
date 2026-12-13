@@ -16,12 +16,13 @@ use std::path::Path;
 /// Order is preserved when building the dialog filter spec.
 pub const SUPPORTED_MEDIA_EXTENSIONS: &[&str] = &[
     "mp4", "mkv", "avi", "mov", "webm", "wmv", "flv", "m4v", "ts", "mpg", "mpeg", "mp3", "flac",
-    "wav", "ogg", "aac", "m4a", "opus",
+    "wav", "ogg", "aac", "m4a", "opus", "mxf", "m2ts", "mts", "qt", "vob", "ogv", "rmvb", "3gp",
+    "mka", "wma", "aiff", "alac", "ac3", "m2v", "m2t", "f4v",
 ];
 
 /// Subtitle sidecar extensions. These appear in the open dialog filter but are
 /// excluded from play-queue entries (a subtitle is not a thing to "play next").
-pub const SUBTITLE_EXTENSIONS: &[&str] = &["srt"];
+pub const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "ass", "ssa", "vtt", "sub", "sup"];
 
 /// Whether `path`'s extension is a supported playable-media extension
 /// (case-insensitive). Subtitles are intentionally *not* supported media.
@@ -88,13 +89,13 @@ mod tests {
     }
 
     #[test]
-    fn dialog_filter_spec_matches_legacy_literal() {
+    fn dialog_filter_includes_editing_formats() {
         // Must stay byte-identical to the string previously hardcoded in
         // `open_dialog.rs` so the dialog's file-type filter is unchanged.
         assert_eq!(
             media_dialog_filter_spec(),
             "*.mp4;*.mkv;*.avi;*.mov;*.webm;*.wmv;*.flv;*.m4v;*.ts;*.mpg;*.mpeg;*.mp3;\
-             *.flac;*.wav;*.ogg;*.aac;*.m4a;*.opus;*.srt"
+             *.flac;*.wav;*.ogg;*.aac;*.m4a;*.opus;*.mxf;*.m2ts;*.mts;*.qt;*.vob;*.ogv;*.rmvb;*.3gp;*.mka;*.wma;*.aiff;*.alac;*.ac3;*.m2v;*.m2t;*.f4v;*.srt;*.ass;*.ssa;*.vtt;*.sub;*.sup"
         );
     }
 }

@@ -43,6 +43,13 @@ pub struct PlayQueue {
 }
 
 impl PlayQueue {
+    pub fn select(&mut self, index: usize) -> bool {
+        if index >= self.len() {
+            return false;
+        }
+        self.cursor = index;
+        true
+    }
     /// A queue containing exactly one explicitly-opened file. The path is
     /// trusted as-is (no supported-extension filtering): the user chose it
     /// directly, and whether it can actually play is the open flow's call.

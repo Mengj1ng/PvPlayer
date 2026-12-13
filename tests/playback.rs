@@ -1,0 +1,176 @@
+//! Hidden Win32 host. Samples libmpv's actual output, not the source file.
+use lumaplayer::{
+    engine::{self, Backdrop},
+    mpv::{Event, Mpv, Value, sys::*},
+    win::wide,
+};
+use std::{
+    path::Path,
+    ptr::null_mut,
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+fn pump(m: &mut Mpv, mut done: impl FnMut(Event) -> bool) {
+    let start = Instant::now();
+    loop {
+        unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        while let Some(e) = m.next_event() {
+            match &e {
+                Event::Log { prefix, text, .. } => eprintln!("{prefix} {text}"),
+                Event::CommandReply { error: Some(e), .. }
+                | Event::EndFile { error: Some(e), .. } => panic!("{e}"),
+                _ => {}
+            }
+            if done(e) {
+                return;
+            }
+        }
+        assert!(start.elapsed() < Duration::from_secs(12), "mpv timeout");
+        std::thread::sleep(Duration::from_millis(4));
+    }
+}
+fn prop(m: &mut Mpv, name: &str) -> String {
+    m.get(71, name, MPV_FORMAT_STRING);
+    let mut s = String::new();
+    pump(m, |e| {
+        if let Event::Property { id: 71, value } = e {
+            s = value.string().unwrap_or_default().to_string();
+            true
+        } else {
+            false
+        }
+    });
+    s
+}
+fn grab(m: &mut Mpv, back: Backdrop) -> [i32; 4] {
+    back.apply(m);
+    // The property replies precede the next window redraw. Let the VO present.
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(140) {
+        m.get(72, "background", MPV_FORMAT_STRING);
+        pump(m, |e| matches!(e, Event::Property { id: 72, .. }));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    m.command(91, &["screenshot-raw", "window"]);
+    let mut shot = Value::None;
+    pump(m, |e| {
+        if let Event::CommandReply { id: 91, result, .. } = e {
+            shot = result;
+            true
+        } else {
+            false
+        }
+    });
+    let n = |p| shot.get(p).unwrap().int().unwrap() as usize;
+    let (w, h, stride) = (n("w"), n("h"), n("stride"));
+    let Value::Bytes(buf) = shot.get("data").unwrap() else {
+        panic!("no pixels")
+    };
+    let rgb = |x| {
+        let off: usize = stride * (h / 2) + 4 * x;
+        buf[off..off + 3].iter().map(|b| i32::from(*b)).sum::<i32>() / 3
+    };
+    [rgb(w / 8), rgb(w / 8 + 16), rgb(w / 2), rgb(w * 7 / 8)]
+}
+
+#[test]
+#[ignore = "requires libmpv, scripts/fixtures.ps1, Windows desktop and GPU"]
+fn desktop_playback() {
+    let host = unsafe {
+        CreateWindowExW(
+            0,
+            wide("STATIC").as_ptr(),
+            null_mut(),
+            WS_POPUP | WS_CLIPCHILDREN,
+            0,
+            0,
+            384,
+            216,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+        )
+    };
+    assert!(!host.is_null());
+    let mut m = engine::player(host as isize, true).unwrap();
+    eprintln!(
+        "mpv {} API {}",
+        prop(&mut m, "mpv-version"),
+        api_version(m.api())
+    );
+    for name in [
+        "alpha-4444.mov",
+        "alpha-xq.mov",
+        "alpha-qtrle.mov",
+        "alpha-png.mov",
+        "h264.mov",
+        "h264-aac.mp4",
+        "hevc.mkv",
+        "av1.mkv",
+        "vp9.webm",
+        "mpeg4.avi",
+    ] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("samples")
+            .join(name);
+        assert!(path.is_file(), "{name}");
+        engine::load(&m, &path, 9);
+        pump(&mut m, |e| matches!(e, Event::PlaybackRestart));
+        let pix = prop(&mut m, "video-params/pixelformat");
+        eprintln!(
+            "{name} {} {pix} {} {}",
+            prop(&mut m, "video-format"),
+            prop(&mut m, "current-vo"),
+            prop(&mut m, "hwdec-current")
+        );
+        assert!(!pix.is_empty());
+        if name.starts_with("alpha") || name == "h264.mov" {
+            let black = grab(&mut m, Backdrop::Black);
+            let white = grab(&mut m, Backdrop::White);
+            let tiles = grab(&mut m, Backdrop::Tiles);
+            eprintln!("black={black:?} white={white:?} tiles={tiles:?}");
+            assert!((white[3] - black[3]).abs() < 6);
+            if name.starts_with("alpha") {
+                assert!(engine::alpha_format(&pix));
+                assert!(white[0] - black[0] > 220);
+                assert!((12..235).contains(&(white[2] - black[2])));
+                assert!((tiles[0] - tiles[1]).abs() > 20);
+            } else {
+                assert!((white[0] - black[0]).abs() < 6);
+            }
+        }
+        if name.ends_with("mp4") {
+            assert_eq!(prop(&mut m, "audio-codec-name"), "aac");
+        }
+        m.command(81, &["seek", "1.0", "absolute+exact"]);
+        pump(&mut m, |e| matches!(e, Event::PlaybackRestart));
+        let t = prop(&mut m, "time-pos").parse::<f64>().unwrap();
+        assert!((t - 1.).abs() < 0.1, "seek {t}");
+        m.command(82, &["frame-step"]);
+        pump(&mut m, |e| {
+            matches!(
+                e,
+                Event::PlaybackRestart | Event::CommandReply { id: 82, .. }
+            )
+        });
+        m.set("pause", &Value::Flag(false));
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while prop(&mut m, "time-pos").parse::<f64>().unwrap() < 1.22 {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(16))
+        }
+        m.set("pause", &Value::Flag(true));
+    }
+    drop(m);
+    unsafe {
+        DestroyWindow(host);
+    }
+}
