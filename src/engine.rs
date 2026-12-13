@@ -40,9 +40,7 @@ impl Backdrop {
         );
     }
 }
-pub fn player(host: isize, test: bool) -> Result<Mpv, String> {
-    let api = sys::api().map_err(ToString::to_string)?;
-    let id = host.to_string();
+fn player_options(id: &str, test: bool) -> Vec<(&'static str, &str)> {
     let mut opts = vec![
         ("config", "no"),
         ("load-scripts", "no"),
@@ -53,13 +51,15 @@ pub fn player(host: isize, test: bool) -> Result<Mpv, String> {
         ("input-cursor", "no"),
         ("drag-and-drop", "no"),
         ("vo", "gpu-next,gpu"),
-        ("wid", id.as_str()),
+        ("wid", id),
         ("idle", "yes"),
         ("keep-open", "yes"),
         ("hwdec", "auto-safe"),
         ("hwdec-codecs", "h264,hevc,vp9,av1,vc1,vp8"),
         ("hwdec-extra-frames", "2"),
-        ("vd-lavc-threads", "2"),
+        // Keep CPU decoding adaptive, including when hardware decoding falls back.
+        // A global two-thread cap misses the 16.7 ms budget on 4K60 ProRes HQ.
+        ("vd-lavc-threads", "0"),
         ("demuxer-max-bytes", "160MiB"),
         ("demuxer-max-back-bytes", "80MiB"),
         ("demuxer-readahead-secs", "1.5"),
@@ -84,7 +84,12 @@ pub fn player(host: isize, test: bool) -> Result<Mpv, String> {
     if test {
         opts.extend([("ao", "null"), ("pause", "yes")]);
     }
-    let core = Mpv::new(api, &opts)?;
+    opts
+}
+pub fn player(host: isize, test: bool) -> Result<Mpv, String> {
+    let api = sys::api().map_err(ToString::to_string)?;
+    let id = host.to_string();
+    let core = Mpv::new(api, &player_options(&id, test))?;
     core.request_log_messages(if test { "warn" } else { "error" });
     Ok(core)
 }
@@ -111,6 +116,18 @@ pub fn clock(t: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn main_decoder_uses_automatic_threading() {
+        for test in [false, true] {
+            let options = player_options("42", test);
+            let threads = options
+                .iter()
+                .filter(|(name, _)| *name == "vd-lavc-threads")
+                .map(|(_, value)| *value)
+                .collect::<Vec<_>>();
+            assert_eq!(threads, ["0"]);
+        }
+    }
     #[test]
     fn common_pixel_formats() {
         for p in ["yuva444p12le", "argb", "rgba", "gbrap10le"] {
