@@ -244,7 +244,12 @@ fn stress() {
             let before = drops(&mut m);
             let now = Instant::now();
             m.set("pause", &Value::Flag(false));
-            while now.elapsed() < Duration::from_secs(6) {
+            let seconds = std::env::var("LUMA_SECONDS")
+                .ok()
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(6)
+                .clamp(1, 40);
+            while now.elapsed() < Duration::from_secs(seconds) {
                 let _ = prop(&mut m, "time-pos");
                 std::thread::sleep(Duration::from_millis(33));
             }
@@ -252,6 +257,10 @@ fn stress() {
             let play = prop(&mut m, "time-pos");
             let wall = now.elapsed().as_secs_f64();
             let after = drops(&mut m);
+            assert!(
+                (play.parse::<f64>().unwrap() - wall).abs() < 0.4,
+                "media time drift: {play} vs {wall}"
+            );
             eprintln!(
                 "PLAY {file} wall={wall:.3}s media={play}s vo_drop={} decoder_drop={}",
                 after[0] - before[0],
@@ -352,6 +361,15 @@ fn formats() {
                 ]
                 .map(|k| prop(&mut m, k));
                 eprintln!("color {profile:?} {settings:?}");
+                if profile == Profile::Studio {
+                    assert_eq!(&settings[..4], ["bt.1886", "bt.709", "100", "no"])
+                }
+                if profile == Profile::Icc {
+                    assert_eq!(settings[3], "yes")
+                }
+                if profile == Profile::Hdr {
+                    assert_eq!(&settings[..4], ["pq", "bt.2020", "1000", "no"])
+                }
                 assert_eq!(
                     settings[0],
                     match profile {

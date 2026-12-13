@@ -159,6 +159,125 @@ fn hidden_window() {
             a.session.ready && a.session.st.audio == "aac" && a.session.st.pos > 0.12
         });
         assert!(!app.session.st.has_alpha());
+        // Simulate a captured slider moving rapidly across the track. Only the last target matters.
+        render(&mut app, "playing");
+        let track = app.v.hits.iter().find(|e| e.1 == Seek).unwrap().0;
+        let factor = app.v.scale;
+        let point = |pct: i32| {
+            let x = (track.0 + track.2 * pct / 100) as f32 * factor;
+            let y = track.mid().1 as f32 * factor;
+            (y.round() as isize) << 16 | x.round() as isize
+        };
+        app.event(WM_LBUTTONDOWN, 0, point(10));
+        for pct in [25, 95, 18, 83, 7, 46, 35, 60] {
+            app.event(WM_MOUSEMOVE, 1, point(pct));
+            app.tick();
+            std::thread::sleep(Duration::from_millis(18));
+        }
+        assert!(app.session.scrubbing);
+        app.event(WM_LBUTTONUP, 0, point(60));
+        wait_for(&mut app, |a| {
+            !a.session.st.pause && a.session.st.pos > 1.76 && a.session.st.pos < 2.1
+        });
+        assert!(!app.session.scrubbing);
+        app.action(Play);
+        wait_for(&mut app, |a| a.session.st.pause);
+        app.begin_address();
+        for key in b"00000106" {
+            app.key(*key as usize, false)
+        }
+        app.key(13, false);
+        wait_for(&mut app, |a| {
+            a.session.st.tc_label(a.session.st.time()) == "00:00:01:06"
+        });
+        assert!(app.session.st.pause);
+        // Render the thumbnail popover into a private bitmap without touching the desktop.
+        let path = dir.join("h264-aac.mp4");
+        let start = Instant::now();
+        while !app.preview.precise() {
+            app.preview.request(&path, 1.25, 3.);
+            std::thread::sleep(Duration::from_millis(10));
+            assert!(start.elapsed().as_secs() < 4);
+        }
+        let dc = GetDC(hwnd);
+        let canvas = Canvas::new(dc, (236, 164), 1.);
+        app.draw_preview(&canvas);
+        if let Some(out) = std::env::var_os("LUMA_TEST_FRAMES") {
+            canvas.save_frame(PathBuf::from(out).join("thumbnail.bgr"))
+        }
+        drop(canvas);
+        ReleaseDC(hwnd, dc);
+        app.hide_preview();
+        if std::env::var_os("LUMA_EXTRA").is_some() {
+            app.session.open(vec![dir.join("extra/prores422.mov")]);
+            wait_for(&mut app, |a| {
+                a.session.ready
+                    && a.session
+                        .st
+                        .timeline()
+                        .is_some_and(|tc| tc.sourced && tc.drop_frame())
+            });
+            app.action(Play);
+            wait_for(&mut app, |a| a.session.st.pause);
+            app.begin_address();
+            for digit in b"01000110" {
+                app.key(*digit as usize, false)
+            }
+            app.key(13, false);
+            wait_for(&mut app, |a| {
+                a.session.st.tc_label(a.session.st.time()) == "01:00:01;10"
+            });
+            assert!(app.session.st.pause);
+        }
+        if std::env::var_os("LUMA_BENCH").is_some() {
+            let path = dir.join("stress/8k24.mp4");
+            app.session.open(vec![path.clone()]);
+            wait_for(&mut app, |a| {
+                a.session.ready && a.session.st.w == 7680 && a.session.st.pos > 0.12
+            });
+            app.action(Play);
+            wait_for(&mut app, |a| a.session.st.pause);
+            render(&mut app, "stress");
+            let mut probe = preview::Preview::default();
+            let mut moves = Vec::new();
+            let mut release = Vec::new();
+            let mut seen = false;
+            for end in [28, 53, 76, 37, 14] {
+                app.event(WM_LBUTTONDOWN, 0, point(10));
+                for i in 0..48 {
+                    let start = Instant::now();
+                    app.event(WM_MOUSEMOVE, 1, point(5 + (i * 4) % 90));
+                    app.tick();
+                    probe.request(&path, app.v.seek, app.session.st.dur);
+                    seen |= probe.image().is_some();
+                    moves.push(start.elapsed().as_micros());
+                    let mut msg = MSG::default();
+                    while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                    std::thread::sleep(Duration::from_millis(16));
+                }
+                let target = app.session.st.dur * ((track.2 * end / 100) as f64 / track.2 as f64);
+                app.session.seek_phase = 0;
+                let begin = Instant::now();
+                app.event(WM_LBUTTONUP, 0, point(end));
+                wait_for(&mut app, |a| {
+                    a.session.seek_phase == 2
+                        && a.session.st.pause
+                        && (a.session.st.time() - target).abs() < 0.045
+                });
+                release.push(begin.elapsed().as_millis());
+            }
+            assert!(seen);
+            moves.sort();
+            release.sort();
+            eprintln!(
+                "8K drag handlers (us) p50={} p95={} release (ms) {release:?}",
+                moves[moves.len() / 2],
+                moves[moves.len() * 95 / 100]
+            );
+        }
         drop(app);
         DestroyWindow(hwnd);
         GdiplusShutdown(token);
