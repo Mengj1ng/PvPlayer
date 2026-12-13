@@ -1,7 +1,8 @@
 param([switch]$MediaTests, [switch]$Package, [string]$OutDir, [string]$ReferenceClip, [switch]$Stress)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/..").Path
-if (!$OutDir) { $OutDir = Join-Path $root 'dist/Mplayer-x64' }
+if (!$OutDir) { $OutDir = Join-Path $root 'dist/PvPlayer-x64' }
+if ($Package -and !(Test-Path "$root/samples/charts/meter.csv")){throw 'Run scripts/reference.ps1 first'}
 if ($Package -and !$ReferenceClip) {
     throw 'Packaging requires -ReferenceClip with a high bitrate 4K60 ProRes 422 MOV. Run build.ps1 without -Package for a development build.'
 }
@@ -13,6 +14,7 @@ function Invoke-Cargo {
 Push-Location $root
 try {
     & "$PSScriptRoot/runtime.ps1"
+    if($Package -or $env:PV_CLANG){ & "$PSScriptRoot/scopes.ps1" }
     Invoke-Cargo fmt --check
     Invoke-Cargo clippy --locked --all-targets '--' -D warnings
     if ($ReferenceClip -or $Stress) {
@@ -26,13 +28,24 @@ try {
     Invoke-Cargo build --release --locked
     $targetDir = (& cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json).target_directory
     if (!$targetDir) { throw 'Invalid cargo target directory' }
-    $exe = Join-Path $targetDir 'release/mplayer.exe'
+    $exe = Join-Path $targetDir 'release/pvplayer.exe'
     $dll = 'vendor/libmpv/libmpv-2.dll'
     Copy-Item $dll (Join-Path $targetDir 'release/libmpv-2.dll') -Force
     if ($Package) {
+        Invoke-Cargo build --release --locked --example pvcheck
         New-Item -ItemType Directory -Force $OutDir | Out-Null
-        Copy-Item $exe (Join-Path $OutDir 'Mplayer.exe') -Force
-        Copy-Item $dll,'assets/Mplayer.ico','README.md','THIRD_PARTY.md' $OutDir -Force
+        Copy-Item $exe (Join-Path $OutDir 'PvPlayer.exe') -Force
+        Copy-Item (Join-Path $targetDir 'release/examples/pvcheck.exe') (Join-Path $OutDir 'PvCheck.exe') -Force
+        Copy-Item "$targetDir/release/PvScopes.dll" $OutDir -Force
+        $shaders=Join-Path $OutDir 'shaders'
+        New-Item -ItemType Directory -Force $shaders|Out-Null
+        Copy-Item 'native/HDRScopes/shaders/*','native/video.hlsl' $shaders -Force
+        $charts=Join-Path $OutDir 'charts'
+        New-Item -ItemType Directory -Force $charts | Out-Null
+        foreach ($file in '709-tv.mkv','709-pc.mkv','2020-pq.mkv','2020-hlg.mkv','meter.csv'){
+            Copy-Item -LiteralPath (Join-Path 'samples/charts' $file) -Destination $charts -Force
+        }
+        Copy-Item $dll,'assets/PvPlayer.ico','README.md','THIRD_PARTY.md' $OutDir -Force
         foreach ($dir in 'notices','docs') {
             $to = Join-Path $OutDir $dir
             New-Item -ItemType Directory -Force $to | Out-Null
@@ -42,14 +55,14 @@ try {
         $source = Join-Path $OutDir 'source'
         New-Item -ItemType Directory -Force $source | Out-Null
         Copy-Item 'Cargo.toml','Cargo.lock','skills-lock.json','build.rs','README.md','CHANGELOG.md','THIRD_PARTY.md','.gitignore','.gitattributes' $source -Force
-        foreach ($dir in 'src','assets','tests','scripts','notices','docs') {
+        foreach ($dir in 'src','assets','examples','native','tests','scripts','notices','docs') {
             $to = Join-Path $source $dir
             New-Item -ItemType Directory -Force $to | Out-Null
             Copy-Item "$dir/*" $to -Recurse -Force
         }
         if (Test-Path 'samples/alpha-4444.mov') { Copy-Item 'samples/alpha-4444.mov' $OutDir -Force }
-        Get-ChildItem -Path $OutDir -File | Where-Object Extension -in '.exe','.dll','.mov','.ico' |
-            ForEach-Object { (Get-FileHash -LiteralPath $_.FullName).Hash + '  ' + $_.Name } |
+        Get-ChildItem -Path $OutDir,$charts,$shaders -File | Where-Object Extension -in '.exe','.dll','.mov','.ico','.mkv','.csv','.hlsl','.hlsli' |
+            ForEach-Object { (Get-FileHash -LiteralPath $_.FullName).Hash + '  ' + $(if ($_.Extension -in '.hlsl','.hlsli'){ 'shaders/' + $_.Name } elseif ($_.Extension -in '.mkv','.csv') { 'charts/' + $_.Name } else { $_.Name }) } |
             Set-Content -Encoding ascii (Join-Path $OutDir 'SHA256SUMS.txt')
         Write-Host "Output $OutDir"
     }

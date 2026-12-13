@@ -34,8 +34,8 @@ fn main() {
         writeln!(out, "pub const {}:&[&str]=&[{fonts}];", role.to_uppercase()).unwrap();
     }
     // The logo is a deliberately restricted SVG: closed absolute cubic paths.
-    println!("cargo:rerun-if-changed=assets/Mplayer.svg");
-    let svg = fs::read_to_string("assets/Mplayer.svg").unwrap();
+    println!("cargo:rerun-if-changed=assets/PvPlayer.svg");
+    let svg = fs::read_to_string("assets/PvPlayer.svg").unwrap();
     for (i, shape) in svg.split(" d=\"").skip(1).enumerate() {
         let path = shape.split('"').next().unwrap();
         for (j, part) in path.split('Z').filter(|p| !p.trim().is_empty()).enumerate() {

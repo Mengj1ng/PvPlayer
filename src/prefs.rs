@@ -106,7 +106,7 @@ impl Prefs {
         [1., 2., 5., 10.][self[increment]]
     }
     fn path() -> io::Result<PathBuf> {
-        Ok(std::env::current_exe()?.with_file_name("mplayer-settings.ini"))
+        Ok(std::env::current_exe()?.with_file_name("pvplayer-settings.ini"))
     }
     pub fn read() -> Self {
         if cfg!(test) {
@@ -114,9 +114,10 @@ impl Prefs {
         }
         Self::path()
             .and_then(|path| match std::fs::read_to_string(&path) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    std::fs::read_to_string(path.with_file_name("luma-settings.ini"))
-                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => std::fs::read_to_string(
+                    path.with_file_name("mplayer-settings.ini"),
+                )
+                .or_else(|_| std::fs::read_to_string(path.with_file_name("luma-settings.ini"))),
                 v => v,
             })
             .map(|data| Self::parse(&data))
@@ -169,6 +170,9 @@ impl App {
             skin::select(cfg[appearance]);
             skin::frame(self.win, false);
             skin::frame(self.popup_win, true);
+        }
+        if !first {
+            self.session.scopes.invalidate();
         }
         self.v.motion = cfg.flag(motion) && motion_allowed();
         self.v.tips = cfg.flag(tips);
@@ -405,7 +409,7 @@ impl Editor {
         c.rect(R(0, 0, WIDTH, HEIGHT), c.p.floor);
         c.rect(R(0, 0, 194, HEIGHT), c.p.bar);
         c.logo(30, 25, 33);
-        c.text(R(55, 0, 138, 48), "Mplayer   选项", -14, c.p.ink, false);
+        c.text(R(55, 0, 138, 48), "PvPlayer   选项", -14, c.p.ink, false);
         let close = R(WIDTH - 46, 1, 45, 43);
         self.hits.push((close, Hit::Cancel));
         if close.hit(self.mouse) {
@@ -471,11 +475,11 @@ impl Editor {
         }
 
         let t = if self.anim {
-            (self.start.elapsed().as_secs_f32() * 1000. / SLOW).min(1.)
+            (self.start.elapsed().as_secs_f32() * 1000. / 146.).min(1.)
         } else {
             1.
         };
-        let dy = ((1. - theme::ease_enter(t)) * 14.).round() as i32;
+        let dy = ((1. - theme::ease_enter(t)) * 10.).round() as i32;
         c.text(
             R(218, 62 + dy, 400, 42),
             PAGES[self.page].1,
@@ -493,7 +497,7 @@ impl Editor {
                 ("时间码 / 跳至时间码", "C   /   Ctrl + G"),
                 ("播放信息 / 透明背景", "Tab   /   G"),
                 ("色彩管理 / 字幕 / 音轨", "H   /   S   /   A"),
-                ("审片 / 对比 / 瞬切", "F8   /   Ctrl+B   /   V"),
+                ("审片 / 监看 / 对比 / 瞬切", "F8 / F9 / Ctrl+B / V"),
                 ("取样 / 监看 LUT", "X   /   U"),
                 ("帧批注 / 镜头色带", "N   /   K"),
             ]
@@ -512,7 +516,9 @@ impl Editor {
             .filter(|(_, f)| f.page == self.page)
             .enumerate()
         {
-            let y = 114 + row as i32 * 80 + dy;
+            let stagger = (row.min(3) as f32) * 0.065;
+            let slide = (1. - theme::ease_enter((t - stagger) / (1. - stagger))) * 13.;
+            let y = 114 + row as i32 * 80 + slide.round() as i32;
             let v = self.draft.0[i];
             let area = R(216, y, 506, 74);
             c.round(
@@ -648,7 +654,7 @@ impl Editor {
 thread_local! {static EDITOR:RefCell<Option<Editor>>=const{RefCell::new(None)};}
 pub fn open(owner: HWND, draft: Prefs, page: usize) {
     unsafe {
-        let name = wide("Mplayer.Options");
+        let name = wide("PvPlayer.Options");
         let module = GetModuleHandleW(null());
         let class = WNDCLASSW {
             lpfnWndProc: Some(dialog),
@@ -672,7 +678,7 @@ pub fn open(owner: HWND, draft: Prefs, page: usize) {
         let win = CreateWindowExW(
             0,
             name.as_ptr(),
-            wide("选项 · Mplayer").as_ptr(),
+            wide("选项 · PvPlayer").as_ptr(),
             WS_POPUP,
             x,
             y,
@@ -743,7 +749,7 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                 }
                 WM_TIMER => {
                     if !e.anim
-                        || (e.start.elapsed().as_millis() > 270
+                        || (e.start.elapsed().as_millis() > 160
                             && e.change
                                 .is_none_or(|(_, _, at)| at.elapsed().as_millis() > 180))
                     {
@@ -824,7 +830,7 @@ mod tests {
     #[test]
     fn settings_file_replaces_previous_values() {
         let path = std::env::temp_dir().join(format!(
-            "mplayer-{}-{}.ini",
+            "pvplayer-{}-{}.ini",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

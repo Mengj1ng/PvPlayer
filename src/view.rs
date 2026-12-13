@@ -3,7 +3,7 @@ use crate::argus::{
     theme,
 };
 use crate::{draw::*, session::Session};
-use mplayer::engine::clock;
+use pvplayer::engine::clock;
 use std::time::Instant;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Action {
@@ -16,6 +16,13 @@ pub enum Action {
     LutSwitch,
     LutRemove,
     Review,
+    Scopes,
+    ScopeHold,
+    ScopeGain,
+    ScopeEngine,
+    ScopeExpand,
+    ChartOpen(usize),
+    ScopeSelect(usize),
     CompareOpen,
     CompareMode(crate::compare::Mode),
     CompareFlip,
@@ -81,9 +88,11 @@ pub enum Panel {
     None,
     Queue,
     Media,
+    Scopes,
 }
 #[derive(Default)]
 pub struct View {
+    pub scope_expand: bool,
     pub banner: Option<String>,
     pub sample: Option<String>,
     pub wipe: Option<f64>,
@@ -149,7 +158,15 @@ impl View {
         if self.panel == Panel::None || self.hidden {
             0
         } else {
-            304.min(self.w / 2)
+            if self.panel == Panel::Scopes {
+                if self.scope_expand {
+                    (self.w * 72 / 100).min(1720)
+                } else {
+                    (self.w / 2).min(1280)
+                }
+            } else {
+                304.min(self.w / 2)
+            }
         }
     }
     pub fn viewport(&self) -> R {
@@ -185,7 +202,7 @@ impl View {
             .map(|(r, _)| ((self.mouse.0 - r.0) as f64 / r.2 as f64).clamp(0., 1.))
             .unwrap_or_default()
     }
-    fn button(&mut self, c: &Canvas, r: R, a: Action, active: bool) -> u32 {
+    pub(crate) fn button(&mut self, c: &Canvas, r: R, a: Action, active: bool) -> u32 {
         self.hits.push((r, a));
         let hover = r.hit(self.mouse);
         if hover || active {
@@ -283,6 +300,10 @@ impl View {
             self.launch_at = None;
         }
         let dirty = launching
+            || (self.motion
+                && self
+                    .motion_at
+                    .is_some_and(|at| at.elapsed().as_millis() <= 175))
             || self.load_progress() < 1.
             || self.entry_progress() < 1.
             || (self.motion
@@ -335,22 +356,22 @@ impl View {
                 let mark = 1. - self.launch_stage(0.);
                 let word = 1. - self.launch_stage(75.);
                 let actions = 1. - self.launch_stage(120.);
-                let size = if compact { 90 } else { 128 };
-                let word_y = y + size / 4 + 10 + (word * 14.) as i32;
+                let size = if compact { 78 } else { 122 };
+                let word_y = y + size / 2 - 2 + (word * 14.) as i32;
                 c.logo(
                     cx,
-                    y + (mark * 23.) as i32,
+                    y - 5 + (mark * 23.) as i32,
                     (size as f32 * (1. - 0.28 * mark)).round() as i32,
                 );
                 if !s.ready {
                     c.text(
                         R(12, word_y, vw - 24, 46),
-                        "Mplayer",
+                        "PvPlayer",
                         if compact { -26 } else { -32 },
                         blend(c.p.ink, c.p.floor, word),
                         true,
                     );
-                    let by = cy + if compact { 20 } else { 32 } + (actions * 12.) as i32;
+                    let by = cy + if compact { 22 } else { 46 } + (actions * 12.) as i32;
                     let bx = cx - 111;
                     let btn = R(bx, by, 166, 46);
                     let dir = R(bx + 176, by, 46, 46);
@@ -426,7 +447,7 @@ impl View {
             c.rect(R(0, 0, w, 46), c.p.bar);
             let color = self.button(c, R(7, 6, 144, 34), Menu, false);
             c.logo(33, 23, 34);
-            c.text(R(55, 0, 75, 46), "Mplayer", -15, c.p.ink, false);
+            c.text(R(54, 0, 79, 46), "PvPlayer", -15, c.p.ink, false);
             c.icon(136, 23, self.pose(Menu), |_| {
                 c.glyph(ant::DOWN, 136, 23, 11, color)
             });
@@ -456,6 +477,15 @@ impl View {
                     c.text(R(r.0 + 28, 8, 61, 30), "色彩管理", 13, col, true);
                 }
                 end -= cw + 8;
+            }
+            if w >= 930 {
+                let r = R(end - 78, 8, 74, 30);
+                let col = self.button(c, r, Scopes, self.panel == Panel::Scopes);
+                c.icon(r.0 + 15, 23, self.pose(Scopes), |_| {
+                    c.glyph(ant::LINE_CHART, r.0 + 15, 23, 16, col)
+                });
+                c.text(R(r.0 + 25, 8, 46, 30), "监看", 13, col, true);
+                end -= 80;
             }
             if w >= 790 {
                 let r = R(end - 78, 8, 74, 30);
@@ -498,9 +528,21 @@ impl View {
                 });
             }
         }
-        if self.side() > 0 {
+        if self.side() > 0 && self.panel == Panel::Scopes {
+            self.scope_dock(c, s, R(vw, top, self.side(), vh));
+        } else if self.side() > 0 {
             let sw = self.side();
             c.rect(R(vw, top, sw, vh), c.p.floor);
+            let dy = if self.motion {
+                self.motion_at.map_or(0, |at| {
+                    ((1. - theme::ease_enter(at.elapsed().as_secs_f32() / 0.146)) * 9.).round()
+                        as i32
+                })
+            } else {
+                0
+            };
+            let top = top + dy;
+            let vh = vh - dy;
 
             let tw = (sw - 62) / 2;
             for (i, act) in [List, Info].into_iter().enumerate() {
@@ -1086,6 +1128,11 @@ impl View {
             List => "播放列表  F6",
             Info => "播放信息  Tab",
             Review => "审片工具  F8",
+            Scopes => "色彩监看  F9",
+            ScopeExpand => "展开 / 恢复监看区",
+            ScopeEngine => "切换 HDRScopes / 基础分量视图",
+            ScopeHold => "冻结 / 恢复示波器",
+            ScopeGain => "调整轨迹亮度",
             Full => "全屏  Enter",
             Mute => "静音  M",
             Prev => "上一个",

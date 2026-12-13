@@ -1,5 +1,5 @@
 //! Application colors only. The video surface and its color transforms are independent.
-use mplayer::win::wide;
+use pvplayer::win::wide;
 use std::{cell::Cell, ptr::null_mut};
 use windows_sys::Win32::{Foundation::HWND, Graphics::Dwm::*, System::Registry::*};
 
@@ -32,20 +32,20 @@ pub const LIGHT: Palette = Palette {
     dim: 0x606478,
     faint: 0x888ca0,
     icon: 0x474b61,
-    accent: 0x484bdf,
+    accent: 0x006d60,
     on: 0xffffff,
     mint: 0x0b8068,
     bar: 0xffffff,
     floor: 0xf5f6f9,
     layer: 0xffffff,
-    hot: 0xebeef8,
+    hot: 0xe6f2ed,
     chip: 0xeef0f8,
-    active: 0xe7e8ff,
+    active: 0xd9f1eb,
     track: 0xdcdfea,
     danger: 0xc7304c,
     selected: 0xffffff,
-    logo: 0x484bfa,
-    bright: 0x34e5b0,
+    logo: 0x009e85,
+    bright: 0xffab32,
     flyout: 0xfafbff,
 };
 pub const DARK: Palette = Palette {
@@ -54,20 +54,20 @@ pub const DARK: Palette = Palette {
     dim: 0xa6abc1,
     faint: 0x797f98,
     icon: 0xc5cae1,
-    accent: 0xaab5ff,
-    on: 0x191937,
+    accent: 0x63e3c0,
+    on: 0x0c3029,
     mint: 0x52e8c1,
     bar: 0x18191e,
     floor: 0x101115,
     layer: 0x212329,
     hot: 0x30333b,
     chip: 0x151622,
-    active: 0x303455,
+    active: 0x21433d,
     track: 0x393b46,
     danger: 0xff8e9d,
     selected: 0x393b54,
-    logo: 0x8c90ff,
-    bright: 0x52e8c1,
+    logo: 0x4fe1c0,
+    bright: 0xffc458,
     flyout: 0x22242b,
 };
 thread_local! {static ACTIVE: Cell<Palette>=const{Cell::new(LIGHT)};}

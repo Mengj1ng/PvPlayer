@@ -1,5 +1,5 @@
 //! Hidden Win32 host. Samples libmpv's actual output, not the source file.
-use mplayer::{
+use pvplayer::{
     engine::{self, Backdrop},
     mpv::{Event, Mpv, Value, sys::*},
     win::wide,
@@ -395,7 +395,7 @@ fn formats() {
             assert_eq!(props[3], "pq");
             assert_eq!(props[2], "bt.2020");
             assert_eq!(props[8].parse::<f64>().unwrap(), 1000.);
-            use mplayer::color::Profile;
+            use pvplayer::color::Profile;
             for profile in [Profile::Studio, Profile::Icc, Profile::Hdr, Profile::Auto] {
                 profile.apply(&m);
                 std::thread::sleep(Duration::from_millis(90));
@@ -654,5 +654,130 @@ fn prores_regression() {
     }
     unsafe {
         DestroyWindow(host);
+    }
+}
+
+// Lossless 10-bit digital chart through the production gpu-next path.
+// This is an output signal test. Neither the compositor nor the monitor is measured.
+#[test]
+#[ignore = "requires scripts/reference.ps1 and a Windows GPU"]
+fn reference_scopes() {
+    use pvplayer::{color::Profile, quality::*};
+    use std::fmt::Write;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/charts");
+    if !root.exists() {
+        return;
+    }
+    let mut report = String::from("source,id,y10,cb10,cr10,out_r16,out_g16,out_b16,deltaE00\n");
+    let win = test_host(640, 360);
+    for (mode, name) in MODES.iter().enumerate() {
+        let mut m = engine::player(win as isize, true).unwrap();
+        Profile::Studio.apply(&m);
+        engine::load(&m, &root.join(format!("{name}.mkv")), 3);
+        wait_frame(&mut m);
+        let info = [
+            "video-params/pixelformat",
+            "video-params/primaries",
+            "video-params/gamma",
+            "video-params/colorlevels",
+            "video-target-params/gamma",
+        ]
+        .map(|n| prop(&mut m, n));
+        eprintln!("CHART {name} {info:?}");
+        assert_eq!(info[0], "yuv444p10");
+        assert_eq!(info[1], if mode >= 2 { "bt.2020" } else { "bt.709" });
+        assert_eq!(info[2], ["bt.1886", "bt.1886", "pq", "hlg"][mode]);
+        assert_eq!(info[3], if mode == 1 { "full" } else { "limited" });
+        assert_eq!(info[4], "bt.1886");
+        std::thread::sleep(Duration::from_millis(140));
+        m.command(641, &["screenshot-raw", "window", "rgba64"]);
+        let mut shot = Value::None;
+        pump(&mut m, |e| {
+            if let Event::CommandReply {
+                id: 641, result, ..
+            } = e
+            {
+                shot = result;
+                true
+            } else {
+                false
+            }
+        });
+        assert_eq!(shot.get("format").unwrap().string(), Some("rgba64"));
+        let n = |k| shot.get(k).unwrap().int().unwrap() as usize;
+        let (w, h, stride) = (n("w"), n("h"), n("stride"));
+        let Value::Bytes(buf) = shot.get("data").unwrap() else {
+            panic!("No output");
+        };
+        let (mut peak, mut sum, mut err) = (0f64, 0., 0f64);
+        let mut steps = Vec::new();
+        for i in 0..COUNT {
+            let [y, cb, cr] = patch(mode, i);
+            let center = ((i / 8 * 2 + 1) * h / 16) * stride + (i % 8 * 2 + 1) * w / 16 * 8;
+            let nonlin = [0, 2, 4].map(|ch| {
+                let mut s = 0u32;
+                for row in 0..5 {
+                    for col in 0..5 {
+                        let off = center + (row * stride + col * 8) + ch;
+                        s += u16::from_le_bytes([buf[off], buf[off + 1]]) as u32;
+                    }
+                }
+                s as f64 / (25. * 65535.)
+            });
+            let [r, g, b] = nonlin.map(|c| (c * 65535.).round() as u16);
+            let mut metric = String::new();
+            if mode < 2 {
+                let expect = reference(mode, i);
+                let de = delta(lab(xyz(expect)), lab(xyz(nonlin)));
+                sum += de;
+                peak = peak.max(de);
+                if de > 1. {
+                    eprintln!("issue {i}: {expect:.3?} got {nonlin:.3?}");
+                }
+                for j in 0..3 {
+                    err = err.max((expect[j] - nonlin[j]).abs() * 1023.);
+                }
+                metric = format!("{de:.5}");
+            } else {
+                err = err
+                    .max((nonlin[0] - nonlin[1]).abs())
+                    .max((nonlin[0] - nonlin[2]).abs());
+            }
+            steps.push(nonlin[1]);
+            writeln!(report, "{name},{i},{y},{cb},{cr},{r},{g},{b},{metric}").unwrap();
+        }
+        if mode < 2 {
+            eprintln!(
+                "SDR {name} mean_de00={:.5} peak_de00={peak:.5} max_codes10={err:.3} dark={:?} white={:?}",
+                sum / 64.,
+                &steps[56..60],
+                &steps[60..]
+            );
+            assert!(peak <= 1.0 && sum / 64. <= 0.5 && err <= 3.);
+            assert!(steps[..16].windows(2).all(|w| w[1] > w[0]));
+        } else {
+            let min_step = steps.windows(2).map(|w| w[1] - w[0]).fold(1.0, f64::min);
+            let unique = steps
+                .windows(2)
+                .filter(|w| w[1] > w[0] + 1. / 1023.)
+                .count();
+            eprintln!(
+                "HDR_SDR {name} min_step={min_step:.6} steps={unique} neutral_error={err:.6} first={:.4} last={:.4}",
+                steps[0], steps[63]
+            );
+            assert!(
+                min_step >= -0.003
+                    && unique >= 24
+                    && err < 0.01
+                    && steps[0] < 0.02
+                    && steps[63] > 0.82
+            );
+        }
+    }
+    unsafe {
+        DestroyWindow(win);
+    }
+    if let Some(path) = std::env::var_os("PV_REPORT") {
+        std::fs::write(path, report).unwrap();
     }
 }

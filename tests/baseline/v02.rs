@@ -1,5 +1,5 @@
 //! Frozen v0.2.0 engine settings.
-use mplayer::mpv::{Mpv, sys};
+use pvplayer::mpv::{Mpv, sys};
 pub fn player(host: isize, test: bool) -> Result<Mpv, String> {
     let api = sys::api().map_err(ToString::to_string)?;
     let id = host.to_string();

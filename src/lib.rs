@@ -12,4 +12,5 @@ pub mod win {
 }
 pub mod color;
 pub mod engine;
+pub mod quality;
 pub mod timecode;

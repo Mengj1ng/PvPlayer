@@ -1,4 +1,4 @@
-use mplayer::{
+use pvplayer::{
     app::{
         media_ext::is_subtitle,
         play_queue::{PlayQueue, media_files_in_folder},
@@ -6,7 +6,7 @@ use mplayer::{
     engine::{self, Backdrop},
     mpv::{EndReason, Event, Mpv, Value, sys::*},
 };
-use mplayer::{color::Profile, timecode::Timeline};
+use pvplayer::{color::Profile, timecode::Timeline};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -53,6 +53,7 @@ const OBS: &[(&str, i32)] = &[
     ("current-vo", MPV_FORMAT_STRING),
     ("video-out-params/rotate", MPV_FORMAT_INT64),
     ("video-out-params/aspect", MPV_FORMAT_DOUBLE),
+    ("osd-dimensions", MPV_FORMAT_NODE),
 ];
 #[derive(Default)]
 pub struct Status {
@@ -95,6 +96,7 @@ pub struct Status {
     pub vo: String,
     pub rotation: i64,
     pub aspect: f64,
+    pub osd: [usize; 6],
 }
 impl Status {
     pub fn timeline(&self) -> Option<Timeline> {
@@ -187,11 +189,17 @@ impl Status {
             36 => self.vo = s(),
             37 => self.rotation = n as i64,
             38 => self.aspect = n,
+            39 => {
+                self.osd = ["w", "h", "ml", "mt", "mr", "mb"].map(|key| {
+                    v.get(key).and_then(Value::int).unwrap_or(0).clamp(0, 65536) as usize
+                })
+            }
             _ => {}
         }
     }
 }
 pub struct Session {
+    pub scopes: crate::scopes::Scopes,
     pub monitor: crate::inspect::Monitor,
     pub notes: crate::notes::Notebook,
     pub health: crate::health::Health,
@@ -232,6 +240,7 @@ impl Session {
             m.observe(i as u64, key, *kind)
         }
         Self {
+            scopes: Default::default(),
             notes: Default::default(),
             monitor: Default::default(),
             health: Default::default(),
@@ -417,6 +426,7 @@ impl Session {
         self.scrubbing = false;
         self.st.pts = None;
         self.monitor.reset_source(&self.m);
+        self.scopes.reset();
         self.health = Default::default();
         self.notes.items.clear();
         self.seek_start = None;
@@ -493,6 +503,11 @@ impl Session {
         while let Some(e) = self.m.next_event() {
             changed = true;
             match e {
+                Event::CommandReply {
+                    id: crate::scopes::REPLY,
+                    result,
+                    ..
+                } => self.scopes.receive(result),
                 Event::CommandReply { id, result, .. }
                     if self.monitor.probe.as_ref().is_some_and(|p| p.id == id) =>
                 {
@@ -516,7 +531,12 @@ impl Session {
                     self.monitor.enabled = false;
                     self.notice = Some(format!("监看 LUT 不可用 · {e}"));
                 }
-                Event::Property { id, value } => self.st.update(id, value),
+                Event::Property { id, value } => {
+                    if matches!(id, 2 | 7 | 26 | 27 | 37..=39) {
+                        self.scopes.invalidate();
+                    }
+                    self.st.update(id, value)
+                }
                 Event::CommandReply { id, error, .. } if id == self.seek_id => {
                     if let Some(reason) = error {
                         self.await_frame = None;

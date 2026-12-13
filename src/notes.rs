@@ -31,7 +31,7 @@ fn note_path(file: &Path) -> io::Result<PathBuf> {
         }
     }
     let folder = if cfg!(test) {
-        std::env::temp_dir().join(format!("MplayerTest-{}", std::process::id()))
+        std::env::temp_dir().join(format!("PvPlayerTest-{}", std::process::id()))
     } else {
         PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(io::ErrorKind::NotFound)?)
             .join("Mplayer/Notes")
@@ -131,7 +131,7 @@ impl Notebook {
 }
 #[test]
 fn moved_media_and_csv() {
-    let root = std::env::temp_dir().join(format!("MplayerTest-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("PvPlayerTest-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
     let file = root.join("clip.mov");
     fs::write(&file, "persistent example").unwrap();

@@ -119,7 +119,7 @@ fn review_tools(app: &mut App, dir: &std::path::Path) {
     eprintln!("Manual interpretation {a:?} {b:?}");
     assert!(b[1][2].saturating_sub(a[1][2]) > 70);
     app.action(Interpret(Auto));
-    let cube = std::env::temp_dir().join(format!("mplayer-色彩-{}.cube", std::process::id()));
+    let cube = std::env::temp_dir().join(format!("pvplayer-色彩-{}.cube", std::process::id()));
     std::fs::write(&cube, format!("LUT_3D_SIZE 2\n{}", "1 0 0\n".repeat(8))).unwrap();
     app.session.load_lut(cube.clone()).unwrap();
     let lut = frame_probe(app);
@@ -171,6 +171,64 @@ fn review_tools(app: &mut App, dir: &std::path::Path) {
     app.v.tc_mode = old;
     app.action(Hide);
     app.action(ClearCache);
+    app.key(120, false);
+    assert!(app.v.panel == Panel::Scopes);
+    wait_for(app, |a| a.session.scopes.has_chart());
+    if app.session.scopes.native() {
+        // Exercise the original ImGui layout buttons via actual Win32 messages.
+        let R(_, y, x, _) = app.v.viewport();
+        let right = x + app.v.side();
+        for (offset, target) in [(124, 2), (147, 1), (101, 4)] {
+            let ty = if app.session.scopes.layout_for_test() == 1 {
+                20
+            } else {
+                13
+            };
+            let px = |i: i32| (i as f32 * app.v.scale).round() as isize;
+            let pt = px(right - offset) | (px(y + 42 + ty) << 16);
+            app.event(WM_MOUSEMOVE, 0, pt);
+            app.event(WM_LBUTTONDOWN, 1, pt);
+            app.event(WM_LBUTTONUP, 0, pt);
+            wait_for(app, |a| a.session.scopes.layout_for_test() == target);
+        }
+        eprintln!("NATIVE_LAYOUTS 4 -> 2 -> 1 -> 4");
+        app.v.mouse = (-1, -1);
+        let prev = app.session.scopes.revision;
+        wait_for(app, |a| a.session.scopes.revision > prev + 2);
+    }
+    app.action(ScopeHold);
+    assert!(app.session.scopes.frozen);
+    if std::env::var_os("MPLAYER_TEST_FRAMES").is_some() {
+        app.v.motion_at = None;
+        app.v.mouse = app.v.viewport().mid();
+        app.action(Pixel);
+        wait_for(app, |a| {
+            a.session
+                .monitor
+                .probe
+                .as_ref()
+                .is_some_and(|p| p.output.is_some())
+        });
+        app.v.sample = None;
+        app.v.toast = None;
+        render(app, "scopes");
+        if app.session.scopes.native() {
+            app.action(ScopeHold);
+            app.session.monitor.probing = false;
+            app.action(ScopeEngine);
+            wait_for(app, |a| !a.session.scopes.native());
+            app.action(ScopeHold);
+            app.session.scopes.legacy = false;
+        }
+        app.action(ScopeSelect(3));
+        render(app, "vector");
+        app.action(ScopeSelect(0));
+        app.event(WM_KEYUP, 88, 0);
+    }
+    app.action(ScopeHold);
+    app.key(120, false);
+    app.tick();
+    assert!(!app.session.scopes.has_chart());
     app.compare_file(dir.join("alpha-qtrle.mov"));
     wait_for(app, |a| {
         a.compare.as_ref().is_some_and(|c| c.overlap && c.synced)
@@ -204,7 +262,10 @@ fn render(app: &mut App, name: &str) {
         let dc = GetDC(app.win);
         let size = (app.v.w, app.v.h);
         let c = Canvas::new(dc, size, 1.);
-        if name == "review" {
+        if name.starts_with("live-") {
+            app.session.scopes.paint_test(&c, app.v.viewport());
+        }
+        if matches!(name, "review" | "scopes" | "vector") {
             let shot = app
                 .session
                 .monitor
@@ -341,6 +402,59 @@ fn realtime(app: &mut App, path: PathBuf) {
         st.decoder_drops - before.1
     );
     assert!(seen && st.decoder_drops == before.1);
+    drop(probe);
+    app.key(120, false);
+    let start = Instant::now();
+    let (d0, d1) = (app.session.st.drops, app.session.st.decoder_drops);
+    let mut revision = app.session.scopes.revision;
+    let mut distinct = 0;
+    let mut extrema = None;
+    let mut paints = Instant::now();
+    while start.elapsed() < Duration::from_secs(8) {
+        unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        app.tick();
+        if paints.elapsed().as_millis() >= 16 {
+            app.refresh();
+            app.paint();
+            paints = Instant::now();
+        }
+        let dock = &app.session.scopes;
+        if dock.revision != revision {
+            let next = dock.trace_hash();
+            if next != extrema {
+                distinct += 1;
+            }
+            extrema = next;
+            revision = dock.revision;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let st = &app.session.st;
+    eprintln!(
+        "LIVE_SCOPES seconds=8 changes={distinct} hz={:.2} vo_delta={} decoder_delta={} time={:.3}",
+        distinct as f64 / 8.,
+        st.drops - d0,
+        st.decoder_drops - d1,
+        st.time()
+    );
+    if std::env::var_os("PV_REQUIRE_HDR").is_some() {
+        assert!(app.session.scopes.native());
+    }
+    assert!(distinct > 40 && st.decoder_drops == d1 && st.drops - d0 <= 5);
+    app.action(ScopeHold);
+    let frame = app.session.scopes.trace_hash();
+    let pos = app.session.st.pos;
+    wait_for(app, |a| a.session.st.pos > pos + 0.4);
+    assert_eq!(frame, app.session.scopes.trace_hash());
+    app.action(ScopeHold);
+    wait_for(app, |a| a.session.scopes.trace_hash() != frame);
+    app.key(120, false);
 }
 
 #[test]
@@ -368,9 +482,9 @@ fn run_hidden(reference: Option<PathBuf>) {
             null_mut(),
         );
         let class = wide(if reference.is_some() {
-            "Mplayer.Reference"
+            "PvPlayer.Reference"
         } else {
-            "Mplayer.Test"
+            "PvPlayer.Test"
         });
         let instance = GetModuleHandleW(null());
         let wc = WNDCLASSW {
@@ -399,6 +513,36 @@ fn run_hidden(reference: Option<PathBuf>) {
         let mut app = App::create(hwnd).unwrap();
         if let Some(path) = reference {
             realtime(&mut app, path);
+            drop(app);
+            DestroyWindow(hwnd);
+            GdiplusShutdown(token);
+            return;
+        }
+        if std::env::var_os("PV_DEMO").is_some() {
+            let mut cfg = app.prefs;
+            cfg[prefs::appearance] = 2;
+            app.apply_prefs(cfg, false);
+            app.session.open(vec![
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("samples/Prism.mp4"),
+            ]);
+            app.action(Scopes);
+            wait_for(&mut app, |a| a.session.scopes.revision > 0);
+            assert_eq!(app.session.scopes.layout_for_test(), 4);
+            let start = Instant::now();
+            let mut frames = 0;
+            while start.elapsed().as_millis() < 4800 {
+                app.tick();
+                let target = (start.elapsed().as_millis() * 30 / 1000) as usize;
+                if frames <= target {
+                    render(&mut app, &format!("live-{frames:03}"));
+                    frames += 1;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            eprintln!(
+                "DEMO frames {frames} scopes {}",
+                app.session.scopes.revision
+            );
             drop(app);
             DestroyWindow(hwnd);
             GdiplusShutdown(token);
@@ -442,7 +586,7 @@ fn run_hidden(reference: Option<PathBuf>) {
         for fkey in [116, 118] {
             app.key(fkey, false);
             assert_eq!(IsWindowEnabled(hwnd), 0);
-            let cls = wide("Mplayer.Options");
+            let cls = wide("PvPlayer.Options");
             let dialog = FindWindowExW(null_mut(), null_mut(), cls.as_ptr(), null());
             assert!(!dialog.is_null());
             assert_eq!(GetWindow(dialog, GW_OWNER), hwnd);

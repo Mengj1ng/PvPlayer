@@ -1,5 +1,5 @@
 use super::*;
-use mplayer::mpv::{Mpv, sys};
+use pvplayer::mpv::{Mpv, sys};
 use std::{path::Path, sync::mpsc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

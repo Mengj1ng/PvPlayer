@@ -116,6 +116,22 @@ pub fn tracks(app: &App, sub: bool) -> Vec<Item> {
     }
     list
 }
+fn charts() -> Item {
+    group(
+        "打开色彩测试片",
+        [
+            "Rec.709 · 有限范围",
+            "Rec.709 · 全范围",
+            "BT.2020 · PQ 阶梯",
+            "BT.2020 · HLG 阶梯",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, name)| cmd(*name, ChartOpen(i)))
+        .collect(),
+    )
+    .icon(ant::PICTURE)
+}
 pub fn choices(app: &App, a: Action) -> Vec<Item> {
     let s = &app.session;
     match a {
@@ -123,7 +139,12 @@ pub fn choices(app: &App, a: Action) -> Vec<Item> {
             .iter()
             .enumerate()
             .map(|(i, p)| cmd(p.description(), SetColor(i)).mark(*p == s.profile))
-            .chain([sep(), group("监看 LUT", lut_tools(s))])
+            .chain([
+                sep(),
+                cmd("色彩监看\tF9", Scopes),
+                group("监看 LUT", lut_tools(s)),
+                charts(),
+            ])
             .collect(),
         Speed => RATES
             .iter()
@@ -200,9 +221,13 @@ pub fn review(app: &App) -> Vec<Item> {
         }
     }
     vec![
+        cmd("色彩监看\tF9", Scopes)
+            .icon(ant::LINE_CHART)
+            .mark(app.v.panel == Panel::Scopes),
         group("双片对比", cmp).icon(ant::COLUMN_WIDTH),
         group("通道与取样", channel_tools(s)).icon(ant::GATEWAY),
         group("监看 LUT", lut_tools(s)).icon(ant::BG_COLORS),
+        charts(),
         group("帧批注", notes).icon(ant::EDIT),
         cmd("镜头色带\tK", ColorStrip)
             .icon(ant::PICTURE)
@@ -360,7 +385,20 @@ pub fn root(app: &App) -> Vec<Item> {
 // Borderless owned popups. The owner keeps capture and keyboard focus so the
 // video event loop and native shortcuts keep running while a menu is open.
 const PAD: i32 = 6;
+// Keep the hit rectangles fixed. The surface and the three bands of
+// content run on the same short curve, including cascades opening left.
+fn enter(ms: f32, delay: f32) -> f32 {
+    if ms >= 112. + delay {
+        1.
+    } else if ms <= delay {
+        0.
+    } else {
+        crate::argus::theme::bezier(0.18, 0.86, 0.24, 1., (ms - delay) / 112.)
+    }
+}
 struct Layer {
+    birth: Option<Instant>,
+    direction: i32,
     hwnd: HWND,
     image: Box<Canvas>,
     items: Vec<Item>,
@@ -413,13 +451,43 @@ impl Layer {
             y >= top && y < line && !item.name.is_empty()
         })
     }
+    fn advance(&mut self) {
+        if let Some(at) = self.birth {
+            if at.elapsed() >= Duration::from_millis(140) {
+                self.birth = None;
+            }
+            self.draw();
+        }
+    }
     fn draw(&self) {
+        let ms = self
+            .birth
+            .map_or(140., |at| at.elapsed().as_secs_f32() * 1000.);
+        if self.birth.is_some() || self.direction != 0 {
+            unsafe {
+                SetLayeredWindowAttributes(
+                    self.hwnd,
+                    0,
+                    (90. + 165. * enter(ms * 1.35, 0.)).round() as u8,
+                    LWA_ALPHA,
+                );
+            }
+        }
         let c = &self.image;
         c.rect(R(0, 0, self.width + 1, self.height + 1), c.p.flyout);
+        let shifts = [0., 14., 28.].map(|delay| ((1. - enter(ms, delay)) * 11.).round() as i32);
         let mut y = PAD - self.scroll;
         for (i, item) in self.items.iter().enumerate() {
             if y + item.height() > 0 && y < self.height {
-                item.paint(c, 3, y, self.width - 6, item.height(), self.hot == Some(i))
+                let d = shifts[(y.max(0) * 3 / self.height.max(1)).min(2) as usize];
+                item.paint(
+                    c,
+                    3 + self.direction * d,
+                    y + d / 2,
+                    self.width - 6,
+                    item.height(),
+                    self.hot == Some(i),
+                )
             }
             y += item.height();
         }
@@ -455,6 +523,7 @@ pub struct Popup {
     levels: Vec<Layer>,
     pending: Option<(Instant, usize, usize)>,
     pressed: bool,
+    motion: bool,
 }
 pub enum Response {
     Pass,
@@ -462,7 +531,7 @@ pub enum Response {
     End(Option<Action>),
 }
 impl Popup {
-    pub fn open(owner: HWND, items: Vec<Item>) -> Option<Self> {
+    pub fn open(owner: HWND, items: Vec<Item>, motion: bool) -> Option<Self> {
         unsafe {
             let mut p = POINT::default();
             GetCursorPos(&mut p);
@@ -478,6 +547,7 @@ impl Popup {
                 levels: vec![],
                 pending: None,
                 pressed: false,
+                motion,
             };
             popup.push(items, p.x, p.y, None)?;
             SetCapture(owner);
@@ -500,7 +570,7 @@ impl Popup {
         let x = x.min(area.right - w - 4).max(area.left + 4);
         let y = y.min(area.bottom - h - 4).max(area.top + 4);
         unsafe {
-            let name = wide("Mplayer.Flyout");
+            let name = wide("PvPlayer.Flyout");
             let instance = GetModuleHandleW(null());
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(surface),
@@ -510,7 +580,7 @@ impl Popup {
             };
             RegisterClassW(&wc);
             let hwnd = CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | if self.motion { WS_EX_LAYERED } else { 0 },
                 name.as_ptr(),
                 null(),
                 WS_POPUP | WS_DISABLED,
@@ -535,6 +605,14 @@ impl Popup {
                 DeleteObject(region);
             }
             let layer = Layer {
+                birth: self.motion.then(Instant::now),
+                direction: if !self.motion {
+                    0
+                } else if left.is_some_and(|l| x >= l) {
+                    -1
+                } else {
+                    1
+                },
                 hwnd,
                 image,
                 items,
@@ -594,8 +672,13 @@ impl Popup {
             WM_KILLFOCUS | WM_CANCELMODE | WM_CAPTURECHANGED | WM_SYSCOMMAND => return End(None),
             WM_ACTIVATEAPP if w == 0 => return End(None),
             WM_TIMER | WAKE => {
+                if msg == WM_TIMER {
+                    for layer in &mut self.levels {
+                        layer.advance();
+                    }
+                }
                 if let Some((at, d, i)) = self.pending
-                    && at.elapsed() >= Duration::from_millis(130)
+                    && at.elapsed() >= Duration::from_millis(96)
                 {
                     self.pending = None;
                     self.levels.truncate(d + 1);
@@ -672,9 +755,19 @@ pub fn test_tree(app: &App, dc: HDC, folder: Option<&std::ffi::OsStr>) {
     let tree = root(app);
     assert!(tree.iter().any(|i| i.action == Options(0)));
     assert!(tree.iter().any(|i| i.action == List));
-    let mut popup = Popup::open(app.win, tree.clone()).unwrap();
+    let mut popup = Popup::open(app.win, tree.clone(), true).unwrap();
     unsafe {
         let win = popup.levels[0].hwnd;
+        assert!(popup.levels[0].birth.is_some());
+        popup.levels[0].birth = Some(Instant::now() - Duration::from_millis(150));
+        popup.event(WM_TIMER, 1);
+        assert!(popup.levels[0].birth.is_none());
+        let mut opacity = 0;
+        assert_ne!(
+            GetLayeredWindowAttributes(win, null_mut(), &mut opacity, null_mut()),
+            0
+        );
+        assert_eq!(opacity, 255);
         assert_eq!(
             GetWindowLongW(win, GWL_STYLE) as u32 & (WS_BORDER | WS_DLGFRAME | WS_THICKFRAME),
             0
@@ -694,6 +787,14 @@ pub fn test_tree(app: &App, dc: HDC, folder: Option<&std::ffi::OsStr>) {
         }
     }
     drop(popup);
+    let reduced = Popup::open(app.win, tree.clone(), false).unwrap();
+    assert!(reduced.levels[0].birth.is_none());
+    drop(reduced);
+    unsafe {
+        if GetCapture() == app.win {
+            ReleaseCapture();
+        }
+    }
     let play = &tree.iter().find(|i| i.name == "播放").unwrap().child;
     let sub = &play.iter().find(|i| i.name == "跳转").unwrap().child;
     assert!(sub.iter().any(|i| i.action == Jump));

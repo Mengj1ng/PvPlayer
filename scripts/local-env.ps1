@@ -9,3 +9,5 @@ $env:CARGO_HOME = Join-Path $toolDir 'cache'
 $env:CARGO_TARGET_DIR = Join-Path $toolDir 'target'
 $env:RUSTFLAGS = $null
 $env:CARGO_ENCODED_RUSTFLAGS = @('-C','link-self-contained=yes','-C',"dlltool=$llvm\llvm-dlltool.exe") -join [char]31
+$clang=Join-Path $toolDir "llvm-mingw-20261202-ucrt-x86_64/bin/clang++.exe"
+if(Test-Path $clang){$env:PV_CLANG=$clang}

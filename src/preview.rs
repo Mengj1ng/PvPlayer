@@ -1,6 +1,6 @@
 //! Lazy thumbnail decoder. A single overwriteable slot avoids mouse-move backlogs.
 //! Only local paths are accepted. UI never waits for a frame or opens a second audio stream.
-use mplayer::{
+use pvplayer::{
     engine,
     mpv::{Event, Mpv, Value, sys},
 };

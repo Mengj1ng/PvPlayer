@@ -1,6 +1,7 @@
 # Serial tests to avoid concurrent decoders skewing benchmark measurements.
 param([switch]$Stress, [ValidateRange(1,40)][int]$Seconds=6, [string]$ReferenceClip)
 $ErrorActionPreference='Stop'
+$oldRequire=$env:PV_REQUIRE_HDR
 $oldReference=$env:MP_MOTION_FILE
 if ($ReferenceClip) {
     $ReferenceClip=(Get-Item -LiteralPath $ReferenceClip -ErrorAction Stop).FullName
@@ -34,6 +35,13 @@ try {
         if (!$destinations) { throw 'Missing test executables' }
         foreach ($folder in $destinations) {
             Copy-Item -LiteralPath 'vendor/libmpv/libmpv-2.dll' -Destination $folder -Force
+            $dir=(& cargo metadata --no-deps --format-version 1 --locked |ConvertFrom-Json).target_directory
+            if(Test-Path "$dir/release/PvScopes.dll"){
+                $env:PV_REQUIRE_HDR='1'
+                Copy-Item "$dir/release/PvScopes.dll" $folder -Force
+                New-Item "$folder/shaders" -ItemType Directory -Force|Out-Null
+                Copy-Item "$dir/release/shaders/*" "$folder/shaders" -Force
+            }
         }
         & cargo test --locked --release -- --include-ignored --nocapture --test-threads=1
     } else {
@@ -42,6 +50,7 @@ try {
     if ($LASTEXITCODE) {throw 'Regression tests failed'}
 } finally {
     Pop-Location
+    $env:PV_REQUIRE_HDR=$oldRequire
     $env:MP_MOTION_FILE=$oldReference
     $env:MPLAYER_EXTRA=$oldExtra
     $env:MPLAYER_BENCH=$oldBench

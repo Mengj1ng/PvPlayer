@@ -53,12 +53,12 @@ fn version() -> Vec<u8> {
     let ms = num(env!("CARGO_PKG_VERSION_MAJOR")) << 16 | num(env!("CARGO_PKG_VERSION_MINOR"));
     let ls = num(env!("CARGO_PKG_VERSION_PATCH")) << 16;
     let fields = [
-        ("FileDescription", "Mplayer"),
-        ("ProductName", "Mplayer"),
+        ("FileDescription", "PvPlayer"),
+        ("ProductName", "PvPlayer"),
         ("ProductVersion", v),
         ("FileVersion", v),
-        ("OriginalFilename", "Mplayer.exe"),
-        ("InternalName", "Mplayer"),
+        ("OriginalFilename", "PvPlayer.exe"),
+        ("InternalName", "PvPlayer"),
         ("Comments", "Rust + libmpv"),
     ]
     .map(|(k, s)| block(k, true, &wide(s), &[]));
@@ -151,7 +151,7 @@ fn gnu_resources(entries: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
     obj
 }
 pub fn embed(out: &Path) {
-    let path = "assets/Mplayer.ico";
+    let path = "assets/PvPlayer.ico";
     println!("cargo:rerun-if-changed={path}");
     let bytes = fs::read(path).unwrap();
     let mut group = bytes[..6].to_vec();
@@ -168,15 +168,15 @@ pub fn embed(out: &Path) {
     items.push((14, 101, group));
     items.push((16, 1, version()));
     let (name, res) = if env::var("TARGET").unwrap() == "x86_64-pc-windows-gnu" {
-        (out.join("mplayer.o"), gnu_resources(&items))
+        (out.join("pvplayer.o"), gnu_resources(&items))
     } else {
         let mut b = vec![];
         resource(&mut b, 0, 0, &[]);
         for (kind, id, data) in items {
             resource(&mut b, kind, id, &data);
         }
-        (out.join("mplayer.res"), b)
+        (out.join("pvplayer.res"), b)
     };
     fs::write(&name, res).unwrap();
-    println!("cargo:rustc-link-arg-bin=mplayer={}", name.display());
+    println!("cargo:rustc-link-arg-bin=pvplayer={}", name.display());
 }

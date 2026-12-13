@@ -7,9 +7,11 @@ mod input;
 mod inspect;
 mod menu;
 mod notes;
+mod oxi;
 mod prefs;
+mod scopes;
 mod skin;
-use mplayer::color::Profile;
+use pvplayer::color::Profile;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -18,7 +20,7 @@ mod preview;
 mod session;
 mod view;
 use draw::{Canvas, R};
-use mplayer::{
+use pvplayer::{
     app::media_ext::media_dialog_filter_spec,
     engine::{self, Backdrop},
     mpv::Value,
@@ -77,7 +79,7 @@ unsafe extern "system" fn bubble(win: HWND, msg: u32, w: usize, l: isize) -> isi
 }
 fn preview_window(owner: HWND) -> HWND {
     unsafe {
-        let cls = wide("Mplayer.Preview");
+        let cls = wide("PvPlayer.Preview");
         let instance = GetModuleHandleW(null());
         let wc = WNDCLASSW {
             lpfnWndProc: Some(bubble),
@@ -119,6 +121,7 @@ struct App {
     preview: preview::Preview,
     popup_win: HWND,
     preview_pos: Option<(i32, i32, u64, i32)>,
+    preview_at: Option<Instant>,
     back_buffer: Option<Canvas>,
     woken: Arc<AtomicBool>,
     timer: u32,
@@ -272,6 +275,7 @@ impl App {
             preview: Default::default(),
             popup_win: preview_window(win),
             preview_pos: None,
+            preview_at: None,
             back_buffer: None,
             woken,
             timer: 0,
@@ -324,6 +328,7 @@ impl App {
             };
             if self.host != Some((r, visible)) {
                 self.host = Some((r, visible));
+                self.session.scopes.invalidate();
                 self.session.monitor.probe = None;
                 SetWindowPos(
                     self.video,
@@ -449,6 +454,16 @@ impl App {
         };
         unsafe {
             ClientToScreen(self.win, &mut p);
+            if self.preview_pos.is_none() {
+                self.preview_at = self.v.motion.then(Instant::now);
+            }
+            if let Some(birth) = self.preview_at {
+                let ms = birth.elapsed().as_secs_f32() * 1000.;
+                p.y += f(((1. - argus::theme::ease_enter(ms / 112.)) * 9.) as i32);
+                if ms >= 112. {
+                    self.preview_at = None;
+                }
+            }
             let location = (p.x, p.y, self.preview.revision, self.v.mouse.0);
             if self.preview_pos == Some(location) {
                 return;
@@ -530,9 +545,9 @@ impl App {
                 SetWindowTextW(
                     self.win,
                     wide(if self.last_title.is_empty() {
-                        "Mplayer".to_string()
+                        "PvPlayer".to_string()
                     } else {
-                        format!("{}  ·  Mplayer", self.last_title)
+                        format!("{}  ·  PvPlayer", self.last_title)
                     })
                     .as_ptr(),
                 );
@@ -574,6 +589,7 @@ impl App {
             dirty = true;
         }
         self.layout();
+        dirty |= self.scopes_tick();
         self.update_preview();
         let interval = if self.popup.is_some()
             || self.compare.is_some()
@@ -584,6 +600,8 @@ impl App {
             || self.v.drag != Blank
         {
             16
+        } else if self.v.panel == Panel::Scopes {
+            if self.session.st.pause { 48 } else { 16 }
         } else if self.v.full && !hide {
             100
         } else {
@@ -674,7 +692,7 @@ impl App {
     }
     fn show_menu(&mut self, items: Vec<menu::Item>) {
         self.hide_preview();
-        self.popup = menu::Popup::open(self.win, items);
+        self.popup = menu::Popup::open(self.win, items, self.v.motion);
         self.v.hover = None;
         self.tick();
     }
@@ -738,6 +756,63 @@ impl App {
                 s.monitor.apply(&s.m);
                 s.monitor.probe = None;
             }
+            ChartOpen(i) => {
+                let name = format!("{}.mkv", pvplayer::quality::MODES[i]);
+                let mut file = std::env::current_exe()
+                    .unwrap_or_default()
+                    .with_file_name("charts")
+                    .join(&name);
+                if cfg!(any(test, debug_assertions)) && !file.exists() {
+                    file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                        .join("samples/charts")
+                        .join(name);
+                }
+                if file.is_file() {
+                    if !s.notes.items.is_empty() && !s.notes.remember {
+                        let ok = unsafe {
+                            MessageBoxW(
+                                self.win,
+                                wide("打开测试片将切换文件，当前未保存的批注会丢失。继续？")
+                                    .as_ptr(),
+                                wide("PvPlayer").as_ptr(),
+                                MB_YESNO | MB_DEFBUTTON2,
+                            )
+                        };
+                        if ok != IDYES {
+                            return;
+                        }
+                    }
+                    s.open(vec![file]);
+                    self.v.panel = Panel::Scopes;
+                    self.v.motion_at = Some(Instant::now());
+                    s.notice = Some("测试片 · 请核对色彩目标并旁路监看 LUT".into());
+                } else {
+                    s.notice = Some("未找到 charts 测试片目录".into());
+                }
+            }
+            ScopeExpand => {
+                self.v.scope_expand = !self.v.scope_expand;
+                s.scopes.invalidate();
+            }
+            ScopeEngine => {
+                if !s.scopes.frozen {
+                    s.scopes.legacy = !s.scopes.legacy;
+                    s.scopes.invalidate();
+                }
+            }
+            ScopeGain => {
+                if s.scopes.frozen {
+                    s.notice = Some("请先恢复实时监看，再调节轨迹亮度".into());
+                    return;
+                }
+                s.scopes.gain = (s.scopes.gain + 1) % 3;
+                s.scopes.invalidate();
+            }
+            ScopeHold => {
+                s.scopes.frozen = !s.scopes.frozen;
+                s.scopes.invalidate();
+            }
+            ScopeSelect(k) => s.scopes.single = k,
             Review => self.show_menu(menu::review(self)),
             CompareOpen => {
                 if let Some(file) = select_files(self.win).into_iter().next() {
@@ -789,7 +864,7 @@ impl App {
                         MessageBoxW(
                             self.win,
                             wide("清除当前素材的全部帧批注和已保存副本？").as_ptr(),
-                            wide("Mplayer").as_ptr(),
+                            wide("PvPlayer").as_ptr(),
                             MB_YESNO | MB_DEFBUTTON2,
                         )
                     } == IDYES;
@@ -899,7 +974,7 @@ impl App {
                 }
             }
             About => unsafe {
-                MessageBoxW(self.win,wide("Mplayer   0.4.0   ·   Rust + libmpv\n\n包含 Argus contributors 的主题和动效代码，按 GNU AGPL v3 或更高版本提供，无担保。可按该许可再分发。\n\n许可全文见 notices/Argus-AGPL-3.0.txt。源码和第三方信息见 source 目录和 THIRD_PARTY.md。").as_ptr(),wide("关于 Mplayer").as_ptr(),MB_OK);
+                MessageBoxW(self.win,wide("PvPlayer   0.5.0   ·   Rust + libmpv\n\n包含 Argus contributors 的主题和动效代码，按 GNU AGPL v3 或更高版本提供，无担保。可按该许可再分发。\n\nHDRScopes v1.0.7 渲染模块按 GPLv3 提供，基础视图含 OxiMedia 代码。许可全文见 notices。源码和第三方信息见 source 目录和 THIRD_PARTY.md。").as_ptr(),wide("关于 PvPlayer").as_ptr(),MB_OK);
             },
             Time => {
                 self.v.tc_mode = (self.v.tc_mode + 1) % 3;
@@ -957,10 +1032,11 @@ impl App {
             Next if s.queue.next_path().is_some() => s.start(s.queue.cursor() + 1),
             Prev | Next => s.notice = Some("已到列表边界".into()),
             Pick(n) => s.start(n),
-            List | Info | Hide => {
+            List | Info | Hide | Scopes => {
                 let panel = match a {
                     List => Panel::Queue,
                     Info => Panel::Media,
+                    Scopes => Panel::Scopes,
                     _ => Panel::None,
                 };
                 self.v.info_scroll = 0;
@@ -990,6 +1066,22 @@ impl App {
                 )
             }
             _ => {}
+        }
+        if matches!(
+            a,
+            ChannelView(_)
+                | Interpret(_)
+                | LutSwitch
+                | LutOpen
+                | LutRemove
+                | SetBackground(_)
+                | SetColor(_)
+                | Deband
+                | Rotate
+                | Aspect(_)
+                | SubToggle
+        ) {
+            self.session.scopes.invalidate();
         }
         self.last_move = Instant::now();
         self.layout();
@@ -1045,6 +1137,7 @@ impl App {
             78 => AddNote,
             75 => ColorStrip,
             119 => Review,
+            120 => Scopes,
             112 if unsafe { GetKeyState(17) } < 0 => Info,
             112 => About,
             113 => Folder,
@@ -1193,6 +1286,9 @@ impl App {
                     }
                 }
             }
+            if self.hdr_mouse(msg, w, l) {
+                return Some(0);
+            }
             match msg {
                 WM_SIZE => {
                     self.layout();
@@ -1273,7 +1369,7 @@ impl App {
                         && paths.len() == 1
                         && pt.x >= (self.v.w as f32 * self.v.scale * 0.9) as i32
                         && !paths[0].is_dir()
-                        && !mplayer::app::media_ext::is_subtitle(&paths[0]);
+                        && !pvplayer::app::media_ext::is_subtitle(&paths[0]);
                     if edge {
                         self.compare_file(paths[0].clone())
                     } else {
@@ -1300,7 +1396,9 @@ impl App {
                         }
                         self.tick()
                     }
-                    if self.v.panel == Panel::Media && self.v.mouse.0 >= self.v.w - self.v.side() {
+                    if matches!(self.v.panel, Panel::Media | Panel::Scopes)
+                        && self.v.mouse.0 >= self.v.w - self.v.side()
+                    {
                         self.refresh();
                     }
                     if self.session.monitor.probing {
@@ -1459,7 +1557,7 @@ fn app_icon(instance: HINSTANCE, metric: i32) -> HICON {
 }
 fn run() -> Result<(), String> {
     unsafe {
-        let class = wide("Mplayer.Main.1");
+        let class = wide("PvPlayer.Main.1");
         let instance = GetModuleHandleW(null());
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
@@ -1482,7 +1580,7 @@ fn run() -> Result<(), String> {
         let win = CreateWindowExW(
             WS_EX_ACCEPTFILES,
             class.as_ptr(),
-            wide("Mplayer").as_ptr(),
+            wide("PvPlayer").as_ptr(),
             STYLE,
             (screen_w - w) / 2,
             (screen_h - h) / 2,
@@ -1546,7 +1644,7 @@ fn main() {
                     "播放器启动失败，请检查同目录的 libmpv-2.dll。\n{e}"
                 ))
                 .as_ptr(),
-                wide("Mplayer").as_ptr(),
+                wide("PvPlayer").as_ptr(),
                 MB_ICONERROR,
             );
         }

@@ -1,5 +1,5 @@
 //! Double-buffered Win32 drawing. Coordinates are 96 dpi logical pixels.
-use mplayer::win::wide;
+use pvplayer::win::wide;
 use std::{cell::RefCell, collections::HashMap, ptr::null_mut};
 use windows_sys::Win32::{
     Foundation::RECT,
@@ -386,12 +386,15 @@ impl Canvas {
     }
     pub fn logo(&self, x: i32, y: i32, width: i32) {
         let scale = width as f32 / 1000.;
-        let origin = (
-            x as f32 - width as f32 * 0.5,
-            y as f32 - width as f32 * 0.25,
-        );
+        let origin = (x as f32 - width as f32 * 0.5, y as f32 - width as f32 * 0.5);
         self.curves(origin, scale, &[MARK_0_0], self.p.bright);
-        self.curves(origin, scale, &[MARK_1_0, MARK_1_1], self.p.logo);
+        self.curves(origin, scale, &[MARK_1_0, MARK_1_1, MARK_1_2], self.p.logo);
+        self.curves(
+            origin,
+            scale,
+            &[MARK_2_0, MARK_2_1],
+            if self.p.dark { 0xb3e868 } else { 0x83c841 },
+        );
     }
     pub fn matches(&self, size: (i32, i32), scale: f32) -> bool {
         self.size == size && self.scale == scale && self.p == skin::current()
@@ -418,6 +421,8 @@ impl Canvas {
         let f = |v| (v as f32 * self.scale).round() as i32;
         unsafe {
             GdipFlush(self.g, FlushIntentionSync);
+            let mode = SetStretchBltMode(self.dc, HALFTONE);
+            SetBrushOrgEx(self.dc, 0, 0, null_mut());
             StretchDIBits(
                 self.dc,
                 f(dest.0),
@@ -433,6 +438,7 @@ impl Canvas {
                 DIB_RGB_COLORS,
                 SRCCOPY,
             );
+            SetStretchBltMode(self.dc, mode);
         }
     }
 }
