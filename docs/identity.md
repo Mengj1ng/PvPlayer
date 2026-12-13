@@ -1,26 +1,22 @@
-# Mplayer 视觉规范
+# PvPlayer 视觉规范
 
-[浅色首页](ui.png) · [深色首页](ui-dark.png) · [外观设置](appearance.png) · [右键菜单](menus.png) · [视频设置](preferences.png)
+## 符号
 
-## 标志与窗口
+标志用薄荷色星球、橙色星环、两片嫩芽和负形播放键。配色参考[《星布谷地》官网](https://planet.hoyoverse.com/m/zh-cn/home)的自然与星球主题，使用原创路径。保留清晰的三角负形和星环间隙，不添加角色、动物、描边或投影。
 
-标志将前倾的小写 m 与播放三角的负形合并，左侧用薄荷绿，右侧用蓝紫色。无阴影或外轮廓。保持 2∶1 的图形比例，外侧留白至少为图形高度的四分之一。桌面图标采用 #F8F9FF 圆角底板，底板之外透明，辅色加深至 #18D8A2，适配小尺寸。主窗口、标题区、选项窗口与启动图标使用同一组路径。
-
-矢量母版为仓库的 assets/Mplayer.svg，桌面资源为 assets/Mplayer.ico。便携版内母版在 source/assets。运行 scripts/export-icon.ps1 可重新生成 16、20、24、32、40、48、64、96、128 和 256 像素图标。图标组和产品版本嵌入 EXE。[Windows 资源头](https://learn.microsoft.com/en-us/windows/win32/menurc/resourceheader)和 [PE 资源目录](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)定义对应结构。
-
-按钮与选项卡用连续切线的三次贝塞尔段过渡到直边。选中和悬停状态由填充色区分。顶层窗口外角请求系统合成器处理，旧版 Windows 可能保留系统默认形状。菜单使用无系统边框的独立弹层。系统文件选择器由 Windows 管理。
+母版在 assets/PvPlayer.svg。运行 scripts/export-icon.ps1 输出 assets/PvPlayer.ico。包含 16、20、24、32、40、48、64、96、128、256 像素图标。主窗口与 EXE 共用符号，桌面用浅色圆角底板。便携版母版在 source/assets。
 
 |用途|浅色|深色|
 |---|---|---|
-|背景|#F5F6F9|#101115|
-|控制栏|#FFFFFF|#18191E|
 |主要文字|#18192A|#F4F5FF|
-|次要文字|#606478|#A6ABC1|
-|交互强调|#484BDF|#AAB5FF|
-|标志主色|#484BFA|#8C90FF|
-|标志辅色|#34E5B0|#52E8C1|
+|主操作|#006D60|#63E3C0|
+|控制栏|#FFFFFF|#18191E|
+|面板底色|#F5F6F9|#101115|
+|激活背景|#D9F1EB|#21433D|
+|标志主体|#009E85|#4FE1C0|
+|星环|#FFAB32|#FFC458|
 
-F5 → 基本 → 外观可选系统、浅色、深色。默认读取 Windows 应用颜色设置。颜色切换仅作用于界面，不向视频层写入新的 ICC、伽马、HDR 或 Alpha 参数。
+窗口和菜单保持平面填充。按钮用三次贝塞尔段过渡到直边。Windows 管理系统文件选择器。示波器固定使用暗色底和原版刻度，避免主题切换改变轨迹对比度。监看面板内的英文标签、控件和 ImGui 字体来自 HDRScopes。
 
 ## 字体与动画
 
@@ -41,10 +37,4 @@ F5 → 基本 → 外观可选系统、浅色、深色。默认读取 Windows �
 
 标题区 11–16，菜单 15，选项分类 16，常规控制 18–20，主播放符号 24。命中区独立于图形尺寸。源码中的 assets/ant-icons.rs 已生成，用户播放和常规 Rust 构建均无需 Node。刷新资源时让 Node 可以解析 @ant-design/icons-svg@4.6.0 与 svgpath@2.6.0，再运行 node scripts/import-icons.cjs 和 cargo fmt。转换器展开相对坐标和圆弧，保留 SVG 填充规则。仅使用 CLI lint 无法验证原生绘制，仍需执行深浅两套界面测试。
 
-## 标志探索提示词
-
-内置 imagegen 生成概念参考，最终 SVG 按标志方案手工重绘，ICO 从 SVG 导出。
-
-~~~text
-Logo-brand exploration for Mplayer, a professional video player. Design a single clean flat geometric app mark with the silhouette of a soft lowercase m leaning forward, its second arch seamlessly ending in a small right-facing rounded play triangle made of negative space. A bold flowing cut-paper ribbon with pill terminals, with a small section in cool mint and a larger saturated electric periwinkle-blue section, optically balanced, instantly legible even at 16 px. Confident playful futuristic minimalism. One symbol centered on a plain white square sheet with air around the mark. Solid flat colors, no gradients, no outlines, no shading, no 3D, no texture, no background shape, no shadow, no lettering or words, no extra objects.
-~~~
+右键菜单以三组错峰入场，延迟分别为 0、14、28 ms。末组约 140 ms 落位。子菜单沿打开方向滑入。系统关闭动画或关闭界面动画后直接显示。

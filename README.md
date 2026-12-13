@@ -1,8 +1,12 @@
-# Mplayer · 0.4.0
+# PvPlayer · 0.5.0
 
-Windows x64 本地视频播放器，针对剪辑与动效素材提供透明背景预览。Rust 负责 Win32 窗口、队列和控制逻辑，libmpv 负责播放与渲染。当前版本是可运行的开发预览。原项目名为 Luma Player，本项目与 [MPlayer](https://mplayerhq.hu/) 无关联。
+Windows x64 本地视频播放器，针对剪辑与动效素材提供透明背景预览。Rust 负责 Win32 窗口、队列和控制逻辑，libmpv 负责播放与渲染。当前版本是可运行的开发预览。本项目曾用名为 Mplayer、Luma Player，本项目与 [MPlayer](https://mplayerhq.hu/) 无关联。
 
-**0.4.0 审片工具**　F8 统一进入[双片对比、Alpha 取样、监看 LUT、帧批注、色带与播放诊断](docs/studio.md)。C 在进度、源时码、片内帧之间切换。已保存的偏好继续生效。[视觉复核](docs/visual-audit.md) · [本版测试结果](docs/validation-0.4.md)
+**实时色彩监看**　播放时按 F9，打开 HDRScopes 的波形、CIE 色度、直方图与矢量图。按 F8 可打开四套 10 bit 测试片。详见[使用方法及信号范围](docs/scopes.md)和[本机播放与色差回归](docs/validation-0.5.md)。
+
+![实时四联图](docs/live.png)
+
+**审片工具**　F8 统一进入[双片对比、Alpha 取样、监看 LUT、帧批注、色带与播放诊断](docs/studio.md)。C 在进度、源时码、片内帧之间切换。已保存的偏好继续生效。[视觉复核](docs/visual-audit.md) · [0.4 测试记录](docs/validation-0.4.md)
 
 **0.3.0 修复**　取消 0.2.0 全局两线程限制，恢复高码率 ProRes 软解并行度。详见[实片回归与发布条件](docs/regression.md)。
 
@@ -10,7 +14,7 @@ F5 → 基本 → 外观默认跟随 Windows 应用颜色，可固定为浅色�
 
 ## 第一次播放
 
-双击便携目录的 **Mplayer.exe**，保持 **libmpv-2.dll** 在同一目录。点“打开文件”或拖入文件、文件夹。多选时按文件名自然排序，文件夹只读取首层。右键或点左上角 Mplayer 打开功能菜单。使用 F5 打开选项，F6 打开播放列表，F7 进入画面调节。按 F1 查看许可。
+双击便携目录的 **PvPlayer.exe**。请保留同目录下的 libmpv-2.dll、PvScopes.dll、shaders 和 charts。点“打开文件”或拖入文件、文件夹。多选时按文件名自然排序，文件夹只读取首层。右键或点左上角 PvPlayer 打开功能菜单。使用 F5 打开选项，F6 打开播放列表，F7 进入画面调节。按 F1 查看许可。
 
 ![主窗口](docs/ui.png)
 
@@ -26,6 +30,7 @@ MOV 是容器。仅含不透明画面的文件切换底色后不会产生透明�
 |---|---|
 |打开媒体、添加外挂字幕|F3 或 Ctrl + O|
 |打开文件夹、关闭播放、重开当前文件|F2、F4、Ctrl + Y|
+|审片菜单、实时监看|F8、F9|
 |选项、播放列表、画面调节|F5、F6、F7|
 |播放信息|Tab、Ctrl + F1 或 I|
 |暂停或继续、跳转 5 秒|空格、← / →|
@@ -50,7 +55,7 @@ MOV 是容器。仅含不透明画面的文件切换底色后不会产生透明�
 |键盘打开菜单|菜单键或 Shift + F10|
 |快捷键列表、关于与许可|F5 → 快捷键、F1|
 
-**设置保存**　F5 左侧选择分类，右侧更改选项。“应用”保留窗口，“确定”应用后关闭。Esc 取消尚未应用的更改。Tab 在分类和选项之间切换，方向键选择，空格切换开关。需要重置时选“恢复默认”并点击“应用”。应用会把偏好写入程序同目录的 mplayer-settings.ini，未保存私人播放记录。同目录中没有新配置时会读取旧版 luma-settings.ini。请先解压到有写权限的目录。
+**设置保存**　F5 左侧选择分类，右侧更改选项。“应用”保留窗口，“确定”应用后关闭。Esc 取消尚未应用的更改。Tab 在分类和选项之间切换，方向键选择，空格切换开关。需要重置时选“恢复默认”并点击“应用”。应用会把偏好写入程序同目录的 pvplayer-settings.ini，未保存私人播放记录。同目录中没有新配置时会读取旧版 mplayer-settings.ini 或 luma-settings.ini。请先解压到有写权限的目录。
 
 **大文件操作**　F5 → 播放 → 时间线可关闭缩略图，或只在松手时更新主画面。F5 → 滤镜可以改为软件解码，按 Ctrl + Y 重开生效。F7 的亮度、对比度、饱和度和伽马是手动预览修正，核对原始信号时均设为 0。
 
@@ -68,7 +73,7 @@ MOV 是容器。仅含不透明画面的文件切换底色后不会产生透明�
 
 ## 代码与许可
 
-本地开发版复用了 [Argus](https://github.com/Ray-lea/Argus/tree/acddf326d76863180b2b4ccaf1eb55c910cc7e91) 的主题、图标动作与缓动代码。组合版本按 [AGPL-3.0-or-later](notices/Argus-AGPL-3.0.txt) 提供，保留其他组件的原始声明。便携包的 source 目录包含应用源码、构建脚本与锁文件。独立运行组件的版本和来源见 [第三方声明](THIRD_PARTY.md)。尚未完成面向公众分发的依赖审计。
+本地开发版复用了 [Argus](https://github.com/Ray-lea/Argus/tree/acddf326d76863180b2b4ccaf1eb55c910cc7e91) 的主题、图标动作与缓动代码。Rust 主程序按 [AGPL-3.0-or-later](notices/Argus-AGPL-3.0.txt) 提供，保留其他组件的原始声明。便携包的 source 目录包含应用源码、构建脚本与锁文件。独立运行组件的版本和来源见 [第三方声明](THIRD_PARTY.md)。尚未完成面向公众分发的依赖审计。
 
 ## 从仓库构建
 
@@ -91,15 +96,18 @@ MOV 是容器。仅含不透明画面的文件切换底色后不会产生透明�
 ./scripts/build.ps1 -MediaTests
 ~~~
 
+完整打包使用 PowerShell 7 和 [llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261202) x64 UCRT 的 clang++.exe。可设置环境变量 PV_CLANG 指向其完整路径。scripts/scopes.ps1 编译随仓库提供的 C++20、ImGui、D3D11 渲染器，并将 DLL 和着色器复制到 Cargo 目标目录。不编译本模块时可用 Rust 基础视图。
+
 首次生成完整测试集需要带 ProRes、libx264、libx265、libvpx 与 libaom 编码器的 FFmpeg。生成脚本会拒绝覆盖已有文件。额外 10 种格式和 4K、8K 测试请按[复测步骤](docs/review.md)执行。
 
 ~~~powershell
 ./scripts/fixtures.ps1
 ./scripts/extra-fixtures.ps1
 ./scripts/qc-fixtures.ps1
+./scripts/reference.ps1
 ./scripts/build.ps1 -Package -ReferenceClip 'D:/素材/4K60-ProRes-HQ.mov'
 ~~~
 
-打包将生成 dist/Mplayer-x64。发布验收需要本地高码率原片，仅在测试中读取。若已生成压力样片，增加 -Stress 同时测试 4K、8K 与透明大文件。详见[具体规格和通过条件](docs/regression.md)。
+打包将生成 dist/PvPlayer-x64。发布验收需要本地高码率原片，仅在测试中读取。若已生成压力样片，增加 -Stress 同时测试 4K、8K 与透明大文件。详见[具体规格和通过条件](docs/regression.md)。
 
 开发时可使用 cargo run -- "D:/素材/镜头.mov"。调试构建也会在 vendor/libmpv 中找 DLL。仅需检查源码时运行 cargo test --locked。

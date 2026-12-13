@@ -1,8 +1,8 @@
 # Rebuild the checked-in Win32 icon from the same cubic paths as the UI.
-param([string]$Target="$PSScriptRoot/../assets/Mplayer.ico")
+param([string]$Target="$PSScriptRoot/../assets/PvPlayer.ico")
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Drawing
-[xml]$svg=Get-Content "$PSScriptRoot/../assets/Mplayer.svg" -Raw
+[xml]$svg=Get-Content "$PSScriptRoot/../assets/PvPlayer.svg" -Raw
 function New-CurvePath([string]$Data) {
     $path=[Drawing.Drawing2D.GraphicsPath]::new([Drawing.Drawing2D.FillMode]::Alternate)
     foreach($loop in $Data.Split('Z')){
@@ -19,7 +19,8 @@ function New-CurvePath([string]$Data) {
 $tile=New-CurvePath 'M 500 18 C 897 18 982 103 982 500 C 982 897 897 982 500 982 C 103 982 18 897 18 500 C 18 103 103 18 500 18 Z'
 $mint=New-CurvePath $svg.svg.path[0].d
 $wave=New-CurvePath $svg.svg.path[1].d
-$colors=@('#F8F9FF','#18D8A2','#484BFA') | ForEach-Object { [Drawing.SolidBrush]::new([Drawing.ColorTranslator]::FromHtml($_)) }
+$star=New-CurvePath $svg.svg.path[2].d
+$colors=@('#FFF8E6','#FFAC32','#009F86','#83C841') | ForEach-Object { [Drawing.SolidBrush]::new([Drawing.ColorTranslator]::FromHtml($_)) }
 $sizes=16,20,24,32,40,48,64,96,128,256
 $streams=@()
 foreach ($n in $sizes) {
@@ -30,10 +31,9 @@ foreach ($n in $sizes) {
     $g.SmoothingMode='AntiAlias'
     $g.ScaleTransform(($high/1000.0),($high/1000.0))
     $g.FillPath($colors[0],$tile)
-    $g.TranslateTransform(86,251)
-    $g.ScaleTransform(0.828,0.98)
     $g.FillPath($colors[1],$mint)
     $g.FillPath($colors[2],$wave)
+    $g.FillPath($colors[3],$star)
     $g.Dispose()
     $bitmap=[Drawing.Bitmap]::new($n,$n)
     $g=[Drawing.Graphics]::FromImage($bitmap)
@@ -65,4 +65,4 @@ try {
         $pos+=$streams[$i].Length
     }
     foreach($s in $streams){$writer.Write($s.ToArray());$s.Dispose()}
-}finally{$writer.Dispose();$tile.Dispose();$mint.Dispose();$wave.Dispose();foreach($brush in $colors){$brush.Dispose()}}
+}finally{$writer.Dispose();$tile.Dispose();$mint.Dispose();$wave.Dispose();$star.Dispose();foreach($brush in $colors){$brush.Dispose()}}
