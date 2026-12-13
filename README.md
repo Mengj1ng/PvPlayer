@@ -1,14 +1,18 @@
-# Luma Player · 0.2.0
+# Mplayer · 0.3.0
 
-Windows x64 本地视频播放器，针对剪辑与动效素材提供透明背景预览。Rust 负责 Win32 窗口、队列和控制逻辑，libmpv 负责播放与渲染。当前版本是可运行的开发预览。
+Windows x64 本地视频播放器，针对剪辑与动效素材提供透明背景预览。Rust 负责 Win32 窗口、队列和控制逻辑，libmpv 负责播放与渲染。当前版本是可运行的开发预览。原项目名为 Luma Player，本项目与 [MPlayer](https://mplayerhq.hu/) 无关联。
+
+**0.3.0 修复**　取消 0.2.0 全局两线程限制，恢复高码率 ProRes 软解并行度。详见[实片回归与发布条件](docs/regression.md)。
+
+F5 → 基本 → 外观默认跟随 Windows 应用颜色，可固定为浅色或深色。仍可在同页关闭动画。
 
 ## 第一次播放
 
-双击便携目录的 **LumaPlayer.exe**，保持 **libmpv-2.dll** 在同一目录。点“打开文件”或拖入文件、文件夹。多选时按文件名自然排序，文件夹只读取首层。右键或点左上角 Luma Player 打开功能菜单。使用 F5 打开选项，F6 打开播放列表，F7 进入画面调节。按 F1 查看许可。
+双击便携目录的 **Mplayer.exe**，保持 **libmpv-2.dll** 在同一目录。点“打开文件”或拖入文件、文件夹。多选时按文件名自然排序，文件夹只读取首层。右键或点左上角 Mplayer 打开功能菜单。使用 F5 打开选项，F6 打开播放列表，F7 进入画面调节。按 F1 查看许可。
 
 ![主窗口](docs/ui.png)
 
-[右键菜单布局](docs/menus.png) · [视频选项](docs/preferences.png) · [时间线预览](docs/timeline.png)
+[深色窗口](docs/ui-dark.png) · [外观设置](docs/appearance.png) · [右键菜单布局](docs/menus.png) · [视频选项](docs/preferences.png) · [时间线预览](docs/timeline.png)
 
 ## 操作与设置
 
@@ -40,7 +44,7 @@ MOV 是容器。仅含不透明画面的文件切换底色后不会产生透明�
 |键盘打开菜单|菜单键或 Shift + F10|
 |快捷键列表、关于与许可|F5 → 快捷键、F1|
 
-**设置保存**　F5 左侧选择分类，右侧更改选项。“应用”保留窗口，“确定”应用后关闭。Esc 取消尚未应用的更改。Tab 在分类和选项之间切换，方向键选择，空格切换开关。需要重置时选“恢复默认”并点击“应用”。应用会把偏好写入程序同目录的 luma-settings.ini，未保存私人播放记录。请先解压到有写权限的目录。
+**设置保存**　F5 左侧选择分类，右侧更改选项。“应用”保留窗口，“确定”应用后关闭。Esc 取消尚未应用的更改。Tab 在分类和选项之间切换，方向键选择，空格切换开关。需要重置时选“恢复默认”并点击“应用”。应用会把偏好写入程序同目录的 mplayer-settings.ini，未保存私人播放记录。同目录中没有新配置时会读取旧版 luma-settings.ini。请先解压到有写权限的目录。
 
 **大文件操作**　F5 → 播放 → 时间线可关闭缩略图，或只在松手时更新主画面。F5 → 滤镜可以改为软件解码，按 Ctrl + Y 重开生效。F7 的亮度、对比度、饱和度和伽马是手动预览修正，核对原始信号时均设为 0。
 
@@ -52,7 +56,7 @@ MOV 是容器。仅含不透明画面的文件切换底色后不会产生透明�
 
 ## 兼容性与进度
 
-[0.2 测试结果](docs/review.md) · [0.1 基线](docs/validation.md) · [开源调研与复用](docs/reuse.md) · [开发计划与 Git 工作流](docs/project.md) · [第三方声明](THIRD_PARTY.md)
+[0.3 播放回归](docs/regression.md) · [视觉规范](docs/identity.md) · [待评审的专业功能](docs/proposals.md) · [0.2 测试结果](docs/review.md) · [0.1 基线](docs/validation.md) · [开源调研与复用](docs/reuse.md) · [开发计划与 Git 工作流](docs/project.md) · [第三方声明](THIRD_PARTY.md)
 
 实测覆盖 20 种样片组合，以及大体积 4K、8K 文件。暂未验证 Apple HEVC with Alpha、HDR 实屏色准、预乘边缘精度和整片长时间负载。未配置安装器、系统文件关联和自动更新。
 
@@ -65,10 +69,10 @@ MOV 是容器。仅含不透明画面的文件切换底色后不会产生透明�
 面向 Windows x64，推荐使用近期稳定版 Rust、Cargo、rustfmt、Clippy 和 MSVC C++ 构建工具。全新克隆还需要 7-Zip 命令行工具，或手动将匹配的 DLL 放在 vendor/libmpv 下。PowerShell 命令在项目根目录执行。
 
 ~~~powershell
-./scripts/build.ps1 -Package
+./scripts/build.ps1
 ~~~
 
-脚本使用 Cargo.lock，检查格式、Clippy、单元测试和 DLL，再生成 dist/LumaPlayer-x64。依赖下载位置与哈希在 scripts/runtime.ps1 中。若上游旧版构建不可用，可使用本地已验证的 DLL，或传入原始 7z 归档。
+脚本使用 Cargo.lock，检查格式、Clippy、单元测试和 DLL，生成 release 目录的可执行文件及运行库。依赖下载位置与哈希在 scripts/runtime.ps1 中。若上游旧版构建不可用，可使用本地已验证的 DLL，或传入原始 7z 归档。
 
 ~~~powershell
 ./scripts/runtime.ps1 -Archive 'D:/downloads/mpv-dev.7z' -SevenZip 'C:/Program Files/7-Zip/7z.exe'
@@ -78,14 +82,17 @@ MOV 是容器。仅含不透明画面的文件切换底色后不会产生透明�
 
 ~~~powershell
 . ./scripts/local-env.ps1 -ToolRoot ../../work
-./scripts/build.ps1 -MediaTests -Package
+./scripts/build.ps1 -MediaTests
 ~~~
 
 首次生成完整测试集需要带 ProRes、libx264、libx265、libvpx 与 libaom 编码器的 FFmpeg。生成脚本会拒绝覆盖已有文件。额外 10 种格式和 4K、8K 测试请按[复测步骤](docs/review.md)执行。
 
 ~~~powershell
 ./scripts/fixtures.ps1
-./scripts/build.ps1 -MediaTests -Package
+./scripts/extra-fixtures.ps1
+./scripts/build.ps1 -Package -ReferenceClip 'D:/素材/4K60-ProRes-HQ.mov'
 ~~~
+
+打包将生成 dist/Mplayer-x64。发布验收需要本地高码率原片，仅在测试中读取。若已生成压力样片，增加 -Stress 同时测试 4K、8K 与透明大文件。详见[具体规格和通过条件](docs/regression.md)。
 
 开发时可使用 cargo run -- "D:/素材/镜头.mov"。调试构建也会在 vendor/libmpv 中找 DLL。仅需检查源码时运行 cargo test --locked。

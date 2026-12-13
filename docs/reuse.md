@@ -17,7 +17,7 @@
 - 直接引入 [Argus 的 icon_motion.rs](https://github.com/Ray-lea/Argus/blob/acddf326d76863180b2b4ccaf1eb55c910cc7e91/src-gpui/src/frontend/icon_motion.rs) 中独立的图标动作、姿态插值和五项测试。保留左至右映射，用原生窗口事件管理悬停与播放状态。设置齿轮旋转、上一项与下一项位移、置顶图标摆动，播放与暂停图标之间使用 Enter 动画。
 - 从同次提交的 [theme.rs](https://github.com/Ray-lea/Argus/blob/acddf326d76863180b2b4ccaf1eb55c910cc7e91/src-gpui/src/frontend/theme.rs#L698-L754) 提取贝塞尔求解及四条曲线。[theme.json](https://github.com/Ray-lea/Argus/blob/acddf326d76863180b2b4ccaf1eb55c910cc7e91/resources/theme.json) 在构建时提供深色主题、强调色、文字颜色以及 167/250 ms 动画时长。设置页、标签和提示都使用这些曲线。跟随 Windows 减少动画设置，也可在 F5 中关闭。
 - 原项目依赖 [GPUI Kit 及其补丁](https://github.com/Ray-lea/Argus/blob/acddf326d76863180b2b4ccaf1eb55c910cc7e91/Cargo.toml)。播放器使用原有 Win32、GDI+ 与嵌入式视频子窗口，按播放器的内容密度适配控件。未引入系统管理、采集服务、任务列表、更新器或 Argus 商标。
-- 界面结构对照 [PotPlayer 菜单图示](https://www.blankom.de/assets/downloads/Encoder-4K60-HDR-Settings-Guide.pdf#page=3) 和 [快捷键参考](https://potplayer.multimediaplayer.net/tutorials/shortcuts/)。右键菜单覆盖本地播放、字幕、视频、声音、滤镜、画面比例、窗口及选项。Luma 保留透明背景、色彩管理和时间码专用键。未移植 PotPlayer 源码、商标、皮肤资源、直播、设备捕获或第三方滤镜管理。
+- 界面结构对照 [PotPlayer 菜单图示](https://www.blankom.de/assets/downloads/Encoder-4K60-HDR-Settings-Guide.pdf#page=3) 和 [快捷键参考](https://potplayer.multimediaplayer.net/tutorials/shortcuts/)。右键菜单覆盖本地播放、字幕、视频、声音、滤镜、画面比例、窗口及选项。Mplayer 保留透明背景、色彩管理和时间码专用键。未移植 PotPlayer 源码、商标、皮肤资源、直播、设备捕获或第三方滤镜管理。
 - 上游许可按 [Argus 工作区声明](https://github.com/Ray-lea/Argus/blob/acddf326d76863180b2b4ccaf1eb55c910cc7e91/Cargo.toml#L10-L16) 为 AGPL-3.0-or-later。导入提交 ec8eaf3，导入前版本 3569fd4，分支 checkpoint/pre-argus。此组合构建随附应用源码与声明。没有向外部仓库推送。
 
 ## 播放内核
