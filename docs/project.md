@@ -6,6 +6,8 @@
 |---|---|---|---|
 |MP-01|已完成|P1|Mplayer 品牌、双主题、应用资源与 Ant Design 图标，见[规范](identity.md)。|
 |MP-02|已完成|P0|复现并修复 0.2 全局限制解码并行度引起的卡顿。常规测试保护主解码配置，发布包使用[高码率实片验证](regression.md)。|
+|MP-03|已完成|P0|0.4 视觉复核、启动动效、时码语义和[五项审片提案](studio.md)的软件实现。|
+|MP-04|待实测|P1|用校色探头记录具体显示器的 SDR、PQ、HLG 亮度和误差。保留系统 HDR 状态、显示模式、设备和时间。|
 |LP-01|已完成|P0|固定开源引用、保留 MIT 声明、独立的上游导入提交。|
 |LP-02|已完成|P0|Windows 播放、十样片跳转、四种透明 MOV 像素断言通过。|
 |LP-03|已完成|P0|中文界面、拖放、队列连播、快捷键、逐帧及四种背景，提供便携包。|
@@ -23,8 +25,9 @@
 
 ## 模块边界
 
-- src/menu.rs 管理右键菜单树与窗口菜单绘制，src/prefs.rs 保存 35 项偏好并提供独立的选项窗口。src/argus 保存上游配色、图标姿态与缓动曲线。build.rs 读取固定的主题参数。
+- src/menu.rs 管理右键菜单树与窗口菜单绘制，src/prefs.rs 保存播放与审片偏好并提供独立的选项窗口。src/argus 保存上游配色、图标姿态与缓动曲线。build.rs 读取固定的主题参数。
 
+- src/health.rs 采集播放器状态，src/compare.rs 协调双路画面，src/inspect.rs 处理像素与 LUT。src/input.rs 使用原生编辑框，src/notes.rs 负责批注及 CSV。
 - src/mpv 提供来自 MetalMPV 的异步客户端。只有这一层访问 libmpv 指针。媒体属性与命令均通过事件返回。
 - src/engine.rs 持有播放策略及背景配置。src/session.rs 处理事件、队列、播放状态和字幕。src/app 来自 FastPlay。
 - src/main.rs 负责原生消息、DPI、菜单与窗口生命周期。src/view.rs 负责布局和命中测试。src/draw.rs 使用 GDI+ 与双缓冲绘制控件。视频由 libmpv 在独立子窗口中渲染。

@@ -1,6 +1,8 @@
-# Mplayer · 0.3.0
+# Mplayer · 0.4.0
 
 Windows x64 本地视频播放器，针对剪辑与动效素材提供透明背景预览。Rust 负责 Win32 窗口、队列和控制逻辑，libmpv 负责播放与渲染。当前版本是可运行的开发预览。原项目名为 Luma Player，本项目与 [MPlayer](https://mplayerhq.hu/) 无关联。
+
+**0.4.0 审片工具**　F8 统一进入[双片对比、Alpha 取样、监看 LUT、帧批注、色带与播放诊断](docs/studio.md)。C 在进度、源时码、片内帧之间切换。已保存的偏好继续生效。[视觉复核](docs/visual-audit.md) · [本版测试结果](docs/validation-0.4.md)
 
 **0.3.0 修复**　取消 0.2.0 全局两线程限制，恢复高码率 ProRes 软解并行度。详见[实片回归与发布条件](docs/regression.md)。
 
@@ -35,7 +37,11 @@ MOV 是容器。仅含不透明画面的文件切换底色后不会产生透明�
 |单曲循环、选择音轨、字幕|R、A、S|
 |全屏、退出面板或全屏、置顶|Enter 或双击、Esc、Ctrl + T|
 |色彩管理与 HDR 输出|H|
-|时间码和时长显示切换|C 或单击左侧计数器|
+|审片工具、诊断|F8、I|
+|载入 B、瞬切 A/B|Ctrl + B、V|
+|取样、切换 LUT|暂停后按住 X、U|
+|帧批注、镜头色带|N、K|
+|进度、源时码、片内帧切换|C 或单击左侧计数器|
 |按时间码定位|Ctrl + G，输入八位数字后按 Enter|
 |快速定位、逐帧微调|拖动进度条，按住 Shift 每个逻辑像素移动一帧|
 |逐帧后退、前进|Shift + ← / →，或在进度条上滚动|
@@ -90,6 +96,7 @@ MOV 是容器。仅含不透明画面的文件切换底色后不会产生透明�
 ~~~powershell
 ./scripts/fixtures.ps1
 ./scripts/extra-fixtures.ps1
+./scripts/qc-fixtures.ps1
 ./scripts/build.ps1 -Package -ReferenceClip 'D:/素材/4K60-ProRes-HQ.mov'
 ~~~
 
