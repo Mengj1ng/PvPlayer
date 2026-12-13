@@ -1,0 +1,13 @@
+# PvScopes
+
+This directory contains the source of the optional D3D11 scope renderer. Copyright and license notices are in HDRScopes/LICENSE, HDRScopes/THIRD_PARTY_NOTICES.md, HDRScopes/third_party/imgui/LICENSE.txt and HDRScopes/shaders/colorspaces.hlsli.
+
+Source is the [Shadetail/HDRScopes v1.0.7 archive](https://codeload.github.com/Shadetail/HDRScopes/zip/refs/tags/v1.0.7). The archive retrieved on 2026-12-14 had SHA-256 9b032abf28d2d93470a9a0e1a7586b6152229da9bd2a72b96af9d4423766c740.
+
+Changes by PvPlayer on 2026-12-14
+
+- Retained the scope classes, utilities, GPU effects, ImGui core, DX11 backend and required shaders. No desktop capture, global hooks, monitor picker, test-pattern generation, network requests, executable or settings writer from upstream.
+- Extracted scope selection, controls, readout and smart panel geometry from src/main.cpp to layout.h and panels.inl. Compact panels separate the toolbar and scale readouts to fit. In HDRScopes/shaders, waveform_ps.hlsl, chroma_ps.hlsl and histogram_ps.hlsl integrate nearby density bins at small sizes. No smoothing is applied to the independent raw probe or peak meter.
+- Added adapter.cpp for a serialized, offscreen host, and video.hlsl for linearizing player RGB and converting 2020 primaries into scRGB. The core scope code and modified upstream portions remain under GPLv3. PvPlayer Rust code and the new video shader are AGPLv3 or later. Keep both licenses and the corresponding source with the package.
+
+From the repository root run scripts/scopes.ps1 in PowerShell 7 with PV_CLANG pointing to llvm-mingw x64 UCRT clang++.exe. For a clean rebuild set CARGO_TARGET_DIR to a fresh directory. The exported pv_scopes_v1 consumes fifteen contiguous 32-bit fields, borrowed frame bytes and a caller-owned BGRA destination. A null parameter block shuts down the worker and releases the D3D device.

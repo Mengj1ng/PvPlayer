@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Adapted from Shadetail/HDRScopes v1.0.7 src/main.cpp. Reserve a toolbar row on compact docks.
+
+        ImGuiViewport* vp = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos(vp->WorkPos); ImGui::SetNextWindowSize(vp->WorkSize);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        ImGui::Begin("##host", nullptr,
+            ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground |
+            ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNavFocus);
+
+        ImVec2 area0 = ImGui::GetWindowPos();
+        ImVec2 area1 = ImVec2(area0.x + ImGui::GetWindowSize().x, area0.y + ImGui::GetWindowSize().y);
+        int count = (int)g_set.layout;
+        const float u = UiScale();
+        // Reserve a small strip at the very top so the "10k" nit label isn't clipped.
+        const bool compact = count > 1 && area1.x-area0.x < 850*u;
+        ImVec2 scopeArea0 = ImVec2(area0.x, area0.y + (compact?32.f:5.f) * u);
+
+        // Quad layout: when one column holds only fixed-aspect scopes
+        // (vectorscope/CIE) and the other only stretchy ones, shift the
+        // vertical split so the square column gets exactly the width its
+        // graphs can use and the stretchy column takes the reclaimed space.
+        // Never below 50% for the stretchy column (narrow windows stay 50/50).
+        // Stacked: the same transposed — panel indices {0,2} form the top row,
+        // {1,3} the bottom, and it's the horizontal divider that moves.
+        const bool stacked = g_set.layoutStacked;
+        float split = -1.0f;
+        if (count == 4) {
+            // Materialize any scope-type changes now so the split is computed
+            // from the scopes actually drawn this frame (no one-frame lag).
+            for (int i = 0; i < count; ++i) g_panels[i].EnsureScope(g_set.panelScope[i]);
+            const float pad = 2.0f;  // matches LayoutRects
+            // Divider axis: x across columns, or y across stacked rows. cell
+            // is the cell's fixed extent on the other axis.
+            float lo = stacked ? scopeArea0.y : scopeArea0.x, hi = stacked ? area1.y : area1.x;
+            float cell = (stacked ? area1.x - scopeArea0.x : area1.y - scopeArea0.y) * 0.5f - pad;
+            auto ideal = [&](int i) { return stacked ? IdealCellH(i, cell, g_set) : IdealCellW(i, cell, g_set); };
+            auto pairIdeal = [&](int a, int b) {  // largest ideal extent; 0 = has a stretchy panel
+                float ia = ideal(a), ib = ideal(b);
+                return (ia > 0.0f && ib > 0.0f) ? std::max(ia, ib) : 0.0f;
+            };
+            float first = pairIdeal(0, 2), second = pairIdeal(1, 3);  // left/right, or top/bottom
+            float mid = (lo + hi) * 0.5f;
+            if (second > 0.0f && first <= 0.0f)      split = std::max(mid, hi - pad - second);
+            else if (first > 0.0f && second <= 0.0f) split = std::min(mid, lo + pad + first);
+        }
+        ImVec2 r0[4], r1[4]; LayoutRects(scopeArea0, area1, count, stacked, split, r0, r1);
+        for (int i = 0; i < count; ++i)
+            g_panels[i].Draw(i, r0[i], r1[i], input, g_set, g_sdrWhiteNits, probe, uiB);
+
+        // Panel borders.
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        for (int i = 0; i < count; ++i)
+            dl->AddRect(r0[i], r1[i], IM_COL32(60, 60, 60, 255));
+
+        // Per-panel combos sit right of each scope's left label margin (30px
+        // for the waveform nit labels) so they never cover the numbers.
+        auto panelComboX = [&](int i) {
+            float ml = g_panels[i].Scope() ? g_panels[i].Scope()->GetMargins(g_set).l : 0.0f;
+            return (ml + 8.0f) * u;
+        };
+
+        // Top-right strip geometry (the readout needs it to dodge the buttons).
+        const float comboW = ScopeComboWidth(g_set.panelScope[0]);
+        float stripY = area0.y + (compact?4.f:11.f) * u;                                       // 5px down to clear the 10k line
+        float stripX = area1.x - 240 * u - (count == 1 ? comboW + 8 * u : 0);  // 80px right, snug in the corner
+
+        // Hover readout: centered over the widest panel touching the top edge
+        // (with an off-center quad split that's the stretchy scope, which has
+        // room to spare), so it clears the divider and the fixed-aspect graphs.
+        // Candidates (indices): 0/1 side by side, 0 alone in stacked 2-up, 0/2
+        // in the stacked quad. A width tie goes to a stretchy scope over a
+        // fixed-aspect one — the stacked quad's top cells always tie, and a
+        // square's graph is exactly where the readout would land — else to the
+        // lower index.
+        auto stretchy = [&](int i) { IScope* sc = g_panels[i].Scope(); return !sc || sc->AspectRatio() <= 0.0f; };
+        int rp = 0;
+        for (int i = 1; i < count; ++i) {
+            if (r0[i].y >= r0[0].y + 1.0f) continue;  // only panels on the top edge
+            float dw = (r1[i].x - r0[i].x) - (r1[rp].x - r0[rp].x);
+            if (dw > 1.0f || (fabsf(dw) <= 1.0f && stretchy(i) && !stretchy(rp))) rp = i;
+        }
+        ImVec2 readout0 = (count == 1) ? area0 : ImVec2(r0[rp].x, scopeArea0.y-5*u);
+        ImVec2 readout1 = (count == 1) ? area1 : ImVec2(r1[rp].x, area1.y);
+        // That panel's scope combo sits at its top-left; dodge it (and the strip).
+        const float avoidRightX = (count > 1)
+            ? r0[rp].x + panelComboX(rp) + ScopeComboWidth(g_set.panelScope[rp]) + 8 * u : -1.0f;
+        DrawHoverReadout(probe, g_set, g_sdrWhiteNits, peakLRGB, avgLum, peaksValid, readout0, readout1,
+                         stripX, avoidRightX);
+
+        // Opaque widget backgrounds for the floating top strips (so they read
+        // clearly over the scope graphs instead of being semi-transparent).
+        auto pushOpaqueWidgets = [] {
+            ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.20f, 0.42f, 0.78f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.30f, 0.54f, 0.92f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0.16f, 0.36f, 0.70f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_FrameBg,        ImVec4(0.16f, 0.30f, 0.55f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.24f, 0.42f, 0.72f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_FrameBgActive,  ImVec4(0.28f, 0.48f, 0.80f, 1.0f));
+        };
+
+        // Top-right strip: (single layout) [scope combo] [Zoom] [1][2][4][Controls].
+        // The whole floating-controls layer fades while the cursor is outside
+        // the window (Preferences > Idle controls opacity).
+        ImGui::PushStyleVar(ImGuiStyleVar_Alpha, g_ctrlAlpha);
+        ImGui::SetCursorScreenPos(ImVec2(std::max(stripX,area0.x+3), stripY));
+        pushOpaqueWidgets();
+        if (count == 1) {
+            ImGui::PushID(3000);
+            ScopeCombo("##sc0", g_set.panelScope[0], true); ImGui::PopID(); ImGui::SameLine();
+        }
+        char zlbl[32]; snprintf(zlbl, sizeof(zlbl), "Zoom %.2fx", g_set.zoom[0]);
+        if (count > 1 || area1.x-area0.x>410*u) {
+        if (ImGui::Button(zlbl)) { for (int i = 0; i < 4; ++i) { g_set.zoom[i] = 1; g_set.panX[i] = g_set.panY[i] = 0; } }
+        ImGui::SameLine();
+        }
+        // Right-clicking 2 or 4 flips the stacked option (same as Controls > Layout).
+        if (ImGui::Button("1")) g_set.layout = LayoutMode::Single; ImGui::SameLine();
+        if (ImGui::Button("2")) g_set.layout = LayoutMode::SideBySide;
+        if (UiResetClicked()) g_set.layoutStacked = !g_set.layoutStacked;
+        UiTip("Right-click to flip between side-by-side and stacked (applies to the 2- and 4-panel layouts)."); ImGui::SameLine();
+        if (ImGui::Button("4")) g_set.layout = LayoutMode::Quad;
+        if (UiResetClicked()) g_set.layoutStacked = !g_set.layoutStacked;
+        UiTip("Right-click to flip between side-by-side and stacked (applies to the 2- and 4-panel layouts)."); ImGui::SameLine();
+        float ctrlBtnX = ImGui::GetCursorScreenPos().x;
+        if (ImGui::Button("Controls")) g_showControls = !g_showControls;
+        ImGui::PopStyleColor(6);
+
+        // In multi-layout, each panel gets its own scope combo at its top-left.
+        if (count > 1) {
+            pushOpaqueWidgets();
+            for (int i = 0; i < count; ++i) {
+                ImGui::SetCursorScreenPos(ImVec2(r0[i].x + panelComboX(i), r0[i].y + 6 * u));
+                ImGui::PushID(2000 + i);
+                ScopeCombo("##sc", g_set.panelScope[i], true);
+                ImGui::PopID();
+            }
+            ImGui::PopStyleColor(6);
+        }
+        ImGui::PopStyleVar();  // floating-controls fade alpha
+
+        // Bottom-right FPS.
+        if (g_set.showFps) {
+            char fps[32]; snprintf(fps, sizeof(fps), "%.0f FPS", ImGui::GetIO().Framerate);
+            float fsz = ImGui::GetFontSize() * 0.85f;            // slightly smaller font
+            float w = ImGui::CalcTextSize(fps).x * 0.85f;
+            dl->AddText(ImGui::GetFont(), fsz, ImVec2(area1.x - w - 16 * u, area1.y - 24 * u),  // 6px left, 2px up
+                        IM_COL32(200, 200, 200, 220), fps);
+        }
+
+        ImGui::End();
+        ImGui::PopStyleVar();
+
+        // Controls popup appears just under the Controls button.
+        DrawControlsWindow(ctrlBtnX, area0.y + 34 * u);

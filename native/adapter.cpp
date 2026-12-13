@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// PvPlayer offscreen host for Shadetail/HDRScopes v1.0.7. One worker per
+// player. No Win32 backend, desktop duplication, file capture or network.
+#include "layout.h"
+#include "util/ShaderCompiler.h"
+
+#undef HR_RET
+#define HR_RET(expr) do { if(!HDRCheck((expr), #expr)) return false; } while(0)
+namespace {
+struct Frame {
+    UINT width, height, pitch, depth, transfer, wide;
+    UINT w, h;
+    int mx, my, buttons, wheel, tx, ty;
+    UINT gain;
+};
+
+struct Engine {
+    ComPtr<ID3D11Device> dev;
+    ComPtr<ID3D11DeviceContext> dc;
+    ComPtr<ID3D11Texture2D> raw, linear, target, read;
+    ComPtr<ID3D11ShaderResourceView> rawView, view;
+    ComPtr<ID3D11UnorderedAccessView> uav;
+    ComPtr<ID3D11RenderTargetView> rtv;
+    ComPtr<ID3D11ComputeShader> convert;
+    ComPtr<ID3D11Buffer> params;
+    UINT width=0, height=0, depth=0, w=0, h=0, gain=0;
+    bool imgui=false;
+    ULONGLONG last=0;
+
+    bool init() {
+        D3D_FEATURE_LEVEL level=D3D_FEATURE_LEVEL_11_0;
+        HR_RET(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,&level,1,D3D11_SDK_VERSION,&dev,nullptr,&dc));
+        convert=shader::MakeCompute(dev.Get(),L"video.hlsl","main");
+        if(!convert || !g_blur.Init(dev.Get()) || !g_peaks.Init(dev.Get()) || !g_probe.Init(dev.Get())) return false;
+        D3D11_BUFFER_DESC bd{};
+        bd.ByteWidth=16; bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+        HR_RET(dev->CreateBuffer(&bd,nullptr,&params));
+        IMGUI_CHECKVERSION();
+        ImGui::CreateContext();
+        ImGui::GetIO().IniFilename=nullptr;
+        ImGui::GetIO().LogFilename=nullptr;
+        if(!ImGui_ImplDX11_Init(dev.Get(),dc.Get())) return false;
+        imgui=true;
+        ApplyUiScale(1);
+        for(auto& p:g_panels) p.Init(dev.Get());
+        g_set.layout=LayoutMode::Quad;
+        g_set.checkForUpdates=false;
+        g_set.showFps=false;
+        g_set.hoverCircleRadius=12;
+        g_set.cieGain=.085f; g_set.vectorGain=.07f;
+        g_set.lowPass=true;
+        g_set.lowPassAmount=.35f;
+        g_set.blurExtents=false;
+        g_sdrWhiteNits=100;
+        return true;
+    }
+    ~Engine() {
+        if(dc) dc->ClearState();
+        for(auto& p:g_panels) p=ScopePanel{};
+        g_peaks.Shutdown(); g_probe.Shutdown(); g_blur.Shutdown();
+        if(imgui) ImGui_ImplDX11_Shutdown();
+        if(ImGui::GetCurrentContext()) ImGui::DestroyContext();
+        g_set=Settings{};
+        g_showControls=false;
+    }
+
+    bool source(const Frame& f, const void* pixels) {
+        if(width!=f.width || height!=f.height || depth!=f.depth) {
+            rawView.Reset(); view.Reset(); uav.Reset(); raw.Reset(); linear.Reset();
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width=f.width; d.Height=f.height; d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+            d.Format=f.depth ? DXGI_FORMAT_R16G16B16A16_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+            d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            HR_RET(dev->CreateTexture2D(&d,nullptr,&raw));
+            HR_RET(dev->CreateShaderResourceView(raw.Get(),nullptr,&rawView));
+            d.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+            d.BindFlags|=D3D11_BIND_UNORDERED_ACCESS;
+            HR_RET(dev->CreateTexture2D(&d,nullptr,&linear));
+            HR_RET(dev->CreateShaderResourceView(linear.Get(),nullptr,&view));
+            HR_RET(dev->CreateUnorderedAccessView(linear.Get(),nullptr,&uav));
+            width=f.width; height=f.height; depth=f.depth;
+        }
+        dc->UpdateSubresource(raw.Get(),0,nullptr,pixels,f.pitch,0);
+        UINT cb[4]={f.transfer,f.wide,width,height};
+        dc->UpdateSubresource(params.Get(),0,nullptr,cb,0,0);
+        dc->CSSetShader(convert.Get(),nullptr,0);
+        dc->CSSetConstantBuffers(0,1,params.GetAddressOf());
+        dc->CSSetShaderResources(0,1,rawView.GetAddressOf());
+        dc->CSSetUnorderedAccessViews(0,1,uav.GetAddressOf(),nullptr);
+        dc->Dispatch((width+7)/8,(height+7)/8,1);
+        ID3D11UnorderedAccessView* none=nullptr;
+        dc->CSSetUnorderedAccessViews(0,1,&none,nullptr);
+        return true;
+    }
+    bool resize(const Frame& f) {
+        if(w==f.w && h==f.h) return true;
+        dc->OMSetRenderTargets(0,nullptr,nullptr);
+        target.Reset(); read.Reset(); rtv.Reset();
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=f.w; d.Height=f.h; d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+        d.Format=DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        d.BindFlags=D3D11_BIND_RENDER_TARGET;
+        HR_RET(dev->CreateTexture2D(&d,nullptr,&target));
+        HR_RET(dev->CreateRenderTargetView(target.Get(),nullptr,&rtv));
+        d.Usage=D3D11_USAGE_STAGING; d.BindFlags=0; d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        HR_RET(dev->CreateTexture2D(&d,nullptr,&read));
+        w=f.w; h=f.h;
+        g_controlsRescale=true;
+        return true;
+    }
+    bool render(const Frame& f, const void* pixels, unsigned char* dst) {
+        if(!resize(f) || !source(f,pixels)) return false;
+        if(gain!=f.gain){
+            const float values[]={1,2.8f,.42f};
+            float k=values[f.gain]/values[gain];
+            g_set.gain*=k; g_set.histoGain*=k; g_set.cieGain*=k; g_set.vectorGain*=k;
+            gain=f.gain;
+        }
+        g_lastCropW=width; g_lastCropH=height;
+        auto& io=ImGui::GetIO();
+        io.DisplaySize=ImVec2((float)w,(float)h);
+        const auto now=GetTickCount64();
+        io.DeltaTime=std::clamp((now-last)*.001f,.001f,.10f);
+        last=now;
+        io.AddMousePosEvent((float)f.mx,(float)f.my);
+        for(int i=0;i<3;i++) io.AddMouseButtonEvent(i,(f.buttons&(1<<i))!=0);
+        if(f.wheel) io.AddMouseWheelEvent(0,(float)f.wheel/120);
+        float alpha=(f.mx>=0 && f.my>=0 && f.mx<(int)w && f.my<(int)h) ? 1.0f:.52f;
+        g_ctrlAlpha+=(alpha-g_ctrlAlpha)*std::min(1.0f,io.DeltaTime*10);
+        ScopeInput input;
+        input.rawSRV=input.srcSRV=view.Get();
+        input.cropW=input.srcW=width; input.cropH=input.srcH=height;
+        input.sdrWhiteNits=g_sdrWhiteNits;
+        if(g_set.sourceBlur>.05f) input.srcSRV=g_blur.Apply(view.Get(),width,height,g_set.sourceBlur);
+        float peakLRGB[4]={},avgLum=0,uiB=1;
+        bool peaksValid=g_set.showHoverReadout && g_peaks.Measure(view.Get(),width,height,0,0,width,height,peakLRGB,avgLum);
+        ScopeFrame probe;
+        if(f.tx>=0 && f.ty>=0 && f.tx<(int)width && f.ty<(int)height) {
+            probe.probeValid=g_probe.Read(view.Get(),width,height,f.tx,f.ty,probe.probeRGB);
+            probe.probeU=(f.tx+.5f)/width;
+            probe.probeV=(f.ty+.5f)/height;
+        }
+        ImGui_ImplDX11_NewFrame(); ImGui::NewFrame();
+        UiTipsEnabled()=g_set.showTooltips;
+#include "panels.inl"
+        ImGui::Render();
+        for(int i=0;i<count;++i) if(!g_panels[i].Scope() || !g_panels[i].Scope()->Result()) return false;
+        const float clear[4]={.01f,.01f,.01f,1};
+        dc->OMSetRenderTargets(1,rtv.GetAddressOf(),nullptr);
+        dc->ClearRenderTargetView(rtv.Get(),clear);
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        dc->CopyResource(read.Get(),target.Get());
+        D3D11_MAPPED_SUBRESOURCE map{};
+        HR_RET(dc->Map(read.Get(),0,D3D11_MAP_READ,0,&map));
+        for(UINT j=0;j<h;j++) memcpy(dst+4*w*j,(const char*)map.pData+map.RowPitch*j,w*4);
+        dc->Unmap(read.Get(),0);
+        return true;
+    }
+};
+}
+
+// The Rust worker serializes calls and owns the module for the session.
+extern "C" __declspec(dllexport) int pv_scopes_v1(const Frame* f,const void* pixels,unsigned char* dst) noexcept {
+    static std::unique_ptr<Engine> engine;
+    try {
+        if(!f){engine.reset(); return 0;}
+        if(!engine) {
+            engine=std::make_unique<Engine>();
+            if(!engine->init()){engine.reset(); return 0;}
+        }
+        if(engine->render(*f,pixels,dst)) return (int)g_set.layout;
+    } catch(...) {}
+    engine.reset();
+    return 0;
+}
