@@ -133,10 +133,13 @@ struct App {
     v: View,
     last_move: Instant,
     restore: RECT,
+    last_monitor_paint: Option<Instant>,
+    clip: Option<(i32, i32)>,
     host: Option<(R, bool)>,
     last_title: String,
     saved_max: bool,
     before_click: Option<bool>,
+    before_rate: Option<f64>,
 }
 thread_local! {static APP:RefCell<Option<App>>=const{RefCell::new(None)};}
 const STYLE: u32 =
@@ -291,10 +294,13 @@ impl App {
             },
             last_move: Instant::now(),
             restore: RECT::default(),
+            last_monitor_paint: None,
+            clip: None,
             host: None,
             last_title: String::new(),
             saved_max: false,
             before_click: None,
+            before_rate: None,
         };
         app.apply_prefs(prefs::Prefs::read(), true);
         app.layout();
@@ -320,6 +326,26 @@ impl App {
                 px(w).min(rect.right),
                 px(y + h).min(rect.bottom) - px(y),
             );
+            // A fixed video surface avoids a swapchain resize on every frame of the transition.
+            let clip = (self.v.full
+                && self.compare.is_none()
+                && self.v.panel == Panel::None
+                && self.v.sample.is_none()
+                && !self.v.hidden)
+                .then_some((r.2, r.3.max(1)));
+            if self.clip != clip {
+                let region = clip.map_or(null_mut(), |(w, h)| CreateRectRgn(0, 0, w, h));
+                if SetWindowRgn(self.video, region, 1) != 0 {
+                    self.clip = clip;
+                } else if !region.is_null() {
+                    DeleteObject(region);
+                }
+            }
+            let r = if clip.is_some() {
+                R(0, r.1, r.2, rect.bottom - r.1)
+            } else {
+                r
+            };
             let visible = self.session.ready && self.session.st.w > 0;
             let r = if let Some(c) = &mut self.compare {
                 c.layout(r, visible)
@@ -399,7 +425,14 @@ impl App {
         c.text(R(11, 132, 94, 30), label, 12, c.p.mint, false);
         c.mono(
             R(101, 132, 128, 30),
-            &self.session.st.label(self.v.tc_mode, self.preview.at),
+            &self.session.st.label(
+                if self.v.drag == Seek && self.v.tc_mode == 0 {
+                    2
+                } else {
+                    self.v.tc_mode
+                },
+                self.preview.at,
+            ),
             -14,
             c.p.ink,
             true,
@@ -443,7 +476,11 @@ impl App {
         };
         let limited = s.limit_preview();
         self.preview.set_limited(limited);
-        self.preview.request(path, t, s.st.dur);
+        if self.v.drag == Seek || self.prefs.flag(prefs::thumb) {
+            self.preview.preview_at(path, t, s.st.dur, true);
+        } else {
+            self.preview.request(path, t, s.st.dur);
+        }
         if !self.preview.active {
             return;
         }
@@ -490,6 +527,9 @@ impl App {
                 ReleaseCapture();
             }
         }
+        if self.v.drag == Seek && self.prefs.flag(prefs::live) {
+            self.session.scrub(self.v.seek);
+        }
         let old_banner = self.v.banner.take();
         let old_sample = self.v.sample.take();
         self.compare_tick();
@@ -504,18 +544,32 @@ impl App {
         }
         self.preview.reset(self.session.generation);
         let s = &mut self.session;
-        let idle = s.ready
-            && s.strip_enabled
-            && s.st.pause
-            && s.settled()
-            && !s.scrubbing
-            && s.st.w > 0
-            && self.popup.is_none()
-            && !self.preview.active
-            && self.last_move.elapsed() > Duration::from_millis(600);
-        dirty |= s
-            .strip
-            .tick(s.generation, s.queue.current(), s.st.dur, idle);
+        let pace = if !s.ready
+            || !s.strip_enabled
+            || s.st.w == 0
+            || s.scrubbing
+            || !s.settled()
+            || unsafe { IsIconic(self.win) != 0 }
+        {
+            254
+        } else if s.st.pause || s.st.eof {
+            0
+        } else if s.limit_preview() || s.st.w >= 7000 {
+            120
+        } else if s.st.w >= 3840 || self.v.panel == Panel::Scopes || self.compare.is_some() {
+            42
+        } else {
+            4
+        };
+        let resolution = [384, 768, 1536][self.prefs[prefs::density]];
+        dirty |= s.strip.tick(
+            s.generation,
+            s.queue.current(),
+            s.st.dur,
+            s.st.fps,
+            resolution,
+            pace,
+        );
         self.v.opening(
             self.session.generation,
             self.session.loading,
@@ -530,9 +584,6 @@ impl App {
         dirty |= anim;
         if self.v.drag == Seek {
             dirty = true;
-            if self.prefs.flag(prefs::live) {
-                self.session.scrub(self.v.seek);
-            }
         }
         if self.v.hover.is_some_and(|i| i.elapsed().as_millis() >= 380) && !self.tooltip_shown {
             self.tooltip_shown = true;
@@ -564,15 +615,14 @@ impl App {
             && self.v.panel == Panel::None
             && self.v.drag == Blank
             && self.v.entry.is_none()
-            && matches!(self.v.hit(), Screen | Blank)
-            && self.last_move.elapsed() > Duration::from_millis(2200);
-        if hide != self.v.hidden {
-            self.v.hidden = hide;
-            dirty = true;
-            if hide {
-                unsafe {
-                    SetCursor(null_mut());
-                }
+            && self.last_move.elapsed()
+                >= Duration::from_secs([2, 3, 5, 8][self.prefs[prefs::idle_delay]]);
+        let was_hidden = self.v.hidden;
+        dirty |= self.v.controls(hide);
+        let hide = self.v.hidden;
+        if hide && !was_hidden {
+            unsafe {
+                SetCursor(null_mut());
             }
         }
         if let Some(text) = self.session.notice.take() {
@@ -595,6 +645,7 @@ impl App {
             || self.compare.is_some()
             || self.session.monitor.probing
             || anim
+            || (self.v.slide > 0. && self.v.slide < 1.)
             || self.preview.active
             || self.v.hit() == Seek
             || self.v.drag != Blank
@@ -602,6 +653,8 @@ impl App {
             16
         } else if self.v.panel == Panel::Scopes {
             if self.session.st.pause { 48 } else { 16 }
+        } else if self.session.strip_enabled && self.session.strip.busy() {
+            33
         } else if self.v.full && !hide {
             100
         } else {
@@ -614,12 +667,22 @@ impl App {
             }
         }
         if dirty && !hide && unsafe { IsIconic(self.win) == 0 } {
+            if self.v.panel == Panel::Scopes && playing && !anim && self.v.drag == Blank {
+                if self
+                    .last_monitor_paint
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(18))
+                {
+                    return;
+                }
+                self.last_monitor_paint = Some(Instant::now());
+            }
             self.refresh()
         }
     }
     fn fullscreen(&mut self) {
         unsafe {
             self.v.full = !self.v.full;
+            self.v.slide = 0.;
             self.v.hidden = false;
             self.last_move = Instant::now();
             let r = if self.v.full {
@@ -713,6 +776,7 @@ impl App {
     fn action(&mut self, a: Action) {
         self.hide_preview();
         self.v.entry = None;
+        self.last_move = Instant::now();
         self.v.hidden = false;
         let s = &mut self.session;
         match a {
@@ -900,7 +964,7 @@ impl App {
                 self.prefs[prefs::strip] = s.strip_enabled as usize;
                 s.notice = Some(
                     if s.strip_enabled {
-                        "色带已开启 · 暂停后采样"
+                        "色带已开启 · 后台渐进采样"
                     } else {
                         "色带已隐藏"
                     }
@@ -910,8 +974,6 @@ impl App {
             ClearCache => {
                 self.preview = Default::default();
                 s.strip = Default::default();
-                s.strip_enabled = false;
-                self.prefs[prefs::strip] = 0;
                 s.notice = Some("已清空预览与色带缓存".into());
             }
             Open => s.open(select_files(self.win)),
@@ -958,6 +1020,30 @@ impl App {
             Gain(n) => s.volume(s.st.vol + self.prefs.gain() * n as f64),
             Size(n) => self.resize_video(n),
             Jump => self.begin_address(),
+            Capture(display) if s.ready => {
+                if let Some(file) = input::file_dialog(self.win, true, "PNG 图像\0*.png\0", "png")
+                {
+                    s.m.command(
+                        702,
+                        &[
+                            "screenshot-to-file",
+                            &file.to_string_lossy(),
+                            if display { "window" } else { "video" },
+                        ],
+                    );
+                }
+            }
+            Point(i) => {
+                for (j, k) in ["ab-loop-a", "ab-loop-b"].iter().enumerate() {
+                    if i == 2 {
+                        s.m.set(k, &Value::Str("no".into()));
+                    } else if j == i {
+                        s.m.set(k, &Value::Double(s.st.time()));
+                    }
+                }
+            }
+            VideoTrack(id) => s.m.set("vid", &Value::Str(id.to_string())),
+            Chapter(i) => s.m.set("chapter", &Value::Str(i.to_string())),
             LoopAB => s.m.command(1, &["ab-loop"]),
             SubShift(0) => s.m.set("sub-delay", &Value::Double(0.)),
             SubShift(n) => {
@@ -974,7 +1060,7 @@ impl App {
                 }
             }
             About => unsafe {
-                MessageBoxW(self.win,wide("PvPlayer   0.5.0   ·   Rust + libmpv\n\n包含 Argus contributors 的主题和动效代码，按 GNU AGPL v3 或更高版本提供，无担保。可按该许可再分发。\n\nHDRScopes v1.0.7 渲染模块按 GPLv3 提供，基础视图含 OxiMedia 代码。许可全文见 notices。源码和第三方信息见 source 目录和 THIRD_PARTY.md。").as_ptr(),wide("关于 PvPlayer").as_ptr(),MB_OK);
+                MessageBoxW(self.win,wide("PvPlayer   0.6.0   ·   Rust + libmpv\n\n包含 Argus contributors 的主题和动效代码，按 GNU AGPL v3 或更高版本提供，无担保。可按该许可再分发。\n\nHDRScopes v1.0.7 渲染模块按 GPLv3 提供，基础视图含 OxiMedia 代码。许可全文见 notices。源码和第三方信息见 source 目录和 THIRD_PARTY.md。").as_ptr(),wide("关于 PvPlayer").as_ptr(),MB_OK);
             },
             Time => {
                 self.v.tc_mode = (self.v.tc_mode + 1) % 3;
@@ -1125,20 +1211,150 @@ impl App {
             self.refresh();
             return;
         }
-        if repeat && !matches!(key, 37..=40 | 68 | 70 | 188 | 190) {
+        let down = |v| unsafe { GetKeyState(v) < 0 };
+        self.shortcut(key, repeat, down(17), down(16), down(18));
+    }
+    fn shortcut(&mut self, key: usize, repeat: bool, ctrl: bool, shift: bool, alt: bool) {
+        if repeat
+            && !matches!(
+                key,
+                37..=40
+                    | 68
+                    | 70
+                    | 87
+                    | 69
+                    | 82
+                    | 84
+                    | 89
+                    | 85
+                    | 73
+                    | 79
+                    | 88
+                    | 67
+                    | 188
+                    | 190
+                    | 219
+                    | 221
+            )
+        {
             return;
         }
+        self.last_move = Instant::now();
         let s = &mut self.session;
         let a = match key {
-            66 if unsafe { GetKeyState(17) } < 0 => CompareOpen,
-            88 => Pixel,
-            85 => LutSwitch,
-            86 => CompareFlip,
+            37 | 39 if ctrl || shift => {
+                let delta = if key == 37 { -1 } else { 1 };
+                let amount = if ctrl && shift {
+                    1
+                } else if ctrl && alt {
+                    300
+                } else if shift {
+                    60
+                } else {
+                    30
+                };
+                s.m.command(
+                    1,
+                    &[
+                        "seek",
+                        &(delta * amount).to_string(),
+                        if ctrl && shift {
+                            "relative+keyframes"
+                        } else {
+                            "relative+exact"
+                        },
+                    ],
+                );
+                Blank
+            }
+            219 | 221 if s.ready => {
+                let set = |name: &str, v: Option<f64>| match v {
+                    Some(t) => s.m.set(name, &Value::Double(t.clamp(0., s.st.dur))),
+                    None => s.m.set(name, &Value::Str("no".into())),
+                };
+                for (i, (name, value)) in [("ab-loop-a", s.st.a), ("ab-loop-b", s.st.b)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if (ctrl && alt) || i == usize::from(key == 221) {
+                        let v = if ctrl || alt {
+                            value.map(|t| {
+                                t + if (alt && !ctrl) || (alt && key == 221) {
+                                    0.1
+                                } else {
+                                    -0.1
+                                }
+                            })
+                        } else if shift {
+                            None
+                        } else {
+                            Some(s.st.time())
+                        };
+                        set(name, v);
+                    }
+                }
+                Blank
+            }
+            8 if s.ready => {
+                s.seek(if ctrl {
+                    s.st.dur * 0.5
+                } else if shift {
+                    (s.st.dur - 30.).max(0.)
+                } else {
+                    0.
+                });
+                Blank
+            }
+            13 if alt => Full,
+            72 if alt => SubToggle,
+            75 if alt => Rotate,
+            65 | 76 | 86 if alt => {
+                s.m.command(
+                    1,
+                    &[
+                        "cycle",
+                        match key {
+                            65 => "aid",
+                            76 => "sid",
+                            _ => "vid",
+                        },
+                    ],
+                );
+                Blank
+            }
+            79 if alt => Open,
+            69 if ctrl && alt => Capture(true),
+            _ if alt => return,
+            88 if ctrl && shift => Pixel,
+            69 if ctrl => Capture(false),
+            71 if ctrl => {
+                self.show_menu(menu::captures());
+                return;
+            }
+            112 if ctrl => Info,
+            84 if ctrl => Pin,
+            89 if ctrl => Reload,
+            79 if ctrl => Open,
+            73 if ctrl => {
+                let mut cfg = self.prefs;
+                cfg[prefs::deinterlace] = (cfg[prefs::deinterlace] + 1) % 3;
+                self.apply_prefs(cfg, false);
+                return;
+            }
+            13 if ctrl => Full,
+            _ if ctrl => return,
+            121 if shift => Menu,
+            66 if shift => CompareOpen,
+            86 if shift => CompareFlip,
+            71 if shift => SetBackground((s.back as usize + 1) % 4),
+            84 if shift => Time,
+            85 if shift => LutSwitch,
+            75 if shift => ColorStrip,
+            72 if shift => Color,
+            82 if shift => Repeat,
             78 => AddNote,
-            75 => ColorStrip,
             119 => Review,
             120 => Scopes,
-            112 if unsafe { GetKeyState(17) } < 0 => Info,
             112 => About,
             113 => Folder,
             114 => Open,
@@ -1146,74 +1362,102 @@ impl App {
             116 => Options(0),
             117 => List,
             118 => Options(9),
-            89 if unsafe { GetKeyState(17) } < 0 => Reload,
             93 => Menu,
-            121 if unsafe { GetKeyState(16) } < 0 => Menu,
-            79 if unsafe { GetKeyState(17) } < 0 => Open,
-            71 if unsafe { GetKeyState(17) } < 0 => {
-                self.begin_address();
-                return;
-            }
-            67 => Time,
-            72 => Color,
-            36 => {
-                s.seek(0.);
+            71 => Jump,
+            36 | 35 => {
+                s.m.command(1, &["sub-seek", if key == 36 { "-1" } else { "1" }]);
                 Blank
             }
-            35 => {
-                s.seek((s.st.dur - 1. / s.st.fps.max(1.)).max(0.));
-                Blank
-            }
-            37 | 39 if unsafe { GetKeyState(16) } < 0 => {
-                if key == 37 {
-                    BackFrame
-                } else {
-                    ForwardFrame
-                }
-            }
-            48..=57 if s.ready => {
-                s.seek(s.st.dur * ((key - 48) as f64) / 10.);
-                Blank
-            }
-            187 | 189 | 220 => {
+            49..=52 => Size([50, 100, 150, 200][key - 49]),
+            53..=55 => Max,
+            90 | 88 | 67 | 187 | 189 => {
                 let rate = match key {
-                    187 => RATES
-                        .into_iter()
-                        .find(|r| *r > s.st.rate + 0.001)
-                        .unwrap_or(4.),
-                    189 => RATES
-                        .into_iter()
-                        .rev()
-                        .find(|r| *r < s.st.rate - 0.001)
-                        .unwrap_or(0.25),
-                    _ => 1.,
+                    90 if (s.st.rate - 1.).abs() < 0.001 => self.before_rate.take().unwrap_or(1.),
+                    90 => {
+                        self.before_rate = Some(s.st.rate);
+                        1.
+                    }
+                    _ => {
+                        ((s.st.rate * 10.).round() + if matches!(key, 67 | 187) { 1. } else { -1. })
+                            .clamp(2., 40.)
+                            / 10.
+                    }
                 };
-                self.prefs[prefs::speed] = RATES.iter().position(|&v| v == rate).unwrap_or(3);
                 s.m.set("speed", &Value::Double(rate));
-                s.notice = Some(format!("播放速度    {rate}×"));
+                s.notice = Some(format!("播放速度    {rate:.1}×"));
+                Blank
+            }
+            81 => {
+                for k in ["brightness", "contrast", "saturation", "hue", "gamma"] {
+                    s.m.set(k, &Value::Str("0".into()));
+                }
+                for k in [
+                    prefs::brightness,
+                    prefs::contrast,
+                    prefs::saturation,
+                    prefs::gamma,
+                ] {
+                    self.prefs[k] = 2;
+                }
+                s.scopes.invalidate();
+                s.notice = Some("图像属性已复位".into());
+                Blank
+            }
+            87 | 69 | 82 | 84 | 89 | 85 | 73 | 79 => {
+                let (field, name) = match key {
+                    87 | 69 => ("brightness", "亮度"),
+                    82 | 84 => ("contrast", "对比度"),
+                    89 | 85 => ("saturation", "饱和度"),
+                    _ => ("hue", "色相"),
+                };
+                let d = if matches!(key, 87 | 82 | 89 | 73) {
+                    "-1"
+                } else {
+                    "+1"
+                };
+                s.m.command(1, &["add", field, d]);
+                s.scopes.invalidate();
+                s.notice = Some(format!("{name}  {d}"));
                 Blank
             }
             32 => Play,
-            13 | 122 => Full,
+            13 => Full,
             77 => Mute,
-            9 | 73 => Info,
-            76 => List,
-            84 => Pin,
-            82 => Repeat,
-            68 | 188 => BackFrame,
-            70 | 190 => ForwardFrame,
-            33 | 219 => Prev,
-            34 | 221 => Next,
+            9 => Info,
+            68 => BackFrame,
+            70 => ForwardFrame,
+            188 => SubShift(1),
+            190 => SubShift(-1),
+            191 => SubShift(0),
+            33 => Prev,
+            34 => Next,
             27 if self.v.panel != Panel::None => Hide,
             27 if self.v.full => Full,
             37 => Step(-1),
             39 => Step(1),
             38 => Gain(1),
             40 => Gain(-1),
-            71 => SetBackground((s.back as usize + 1) % 4),
-            66 => LoopAB,
-            83 | 65 => {
-                self.show_menu(menu::tracks(self, key == 83));
+            220 => LoopAB,
+            66 => {
+                self.show_menu(menu::loops());
+                return;
+            }
+            72 => {
+                let items = menu::bookmarks(s);
+                self.show_menu(items);
+                return;
+            }
+            75 => {
+                self.show_menu(menu::captures());
+                return;
+            }
+            83 => Options(5),
+            86 => {
+                self.show_menu(menu::videos(self));
+                return;
+            }
+            76 | 65 => {
+                self.show_menu(menu::tracks(self, key == 76));
                 return;
             }
             _ => return,
@@ -1229,6 +1473,11 @@ impl App {
         self.last_move = Instant::now();
         if self.v.hidden {
             self.v.hidden = false;
+            self.timer = 16;
+            unsafe {
+                SetTimer(self.win, 1, 16, None);
+                SetCursor(LoadCursorW(null_mut(), IDC_ARROW));
+            }
             self.refresh();
             self.layout();
         }
@@ -1246,11 +1495,19 @@ impl App {
                 let dur = self.session.st.dur;
                 if unsafe { GetKeyState(16) } < 0 {
                     let (x, t) = *self.fine.get_or_insert((self.v.mouse.0, self.v.seek));
-                    let step = 1. / self.session.st.fps.max(1.);
-                    self.v.seek = (t + (self.v.mouse.0 - x) as f64 * step).clamp(0., dur.max(0.));
+                    let step = 1.
+                        / (self.session.st.fps.max(1.)
+                            * [1., 2., 4.][self.prefs[prefs::precision]]);
+                    self.v.seek = self.session.st.snap(t + (self.v.mouse.0 - x) as f64 * step);
                 } else {
                     self.fine = None;
-                    self.v.seek = self.v.fraction(Seek) * dur;
+                    self.v.seek = self.session.st.snap(self.v.fraction(Seek) * dur);
+                }
+                if self.prefs.flag(prefs::live) {
+                    self.session.scrub(self.v.seek);
+                    if self.compare.is_some() {
+                        self.compare_tick();
+                    }
                 }
             }
             Volume => self.session.volume(self.v.fraction(Volume) * 100.),
@@ -1350,7 +1607,14 @@ impl App {
                     });
                     return Some(1);
                 }
-                WM_SYSKEYDOWN if w == 13 => self.action(Full),
+                WM_SYSKEYDOWN
+                    if matches!(
+                        w,
+                        13 | 72 | 75 | 65 | 76 | 86 | 79 | 69 | 37 | 39 | 219 | 221
+                    ) =>
+                {
+                    self.key(w, l & (1 << 30) != 0)
+                }
                 WM_KEYUP if w == 88 && self.session.monitor.probing => {
                     self.session.monitor.probing = false;
                     self.session.monitor.probe = None;
@@ -1364,13 +1628,26 @@ impl App {
                     let mut pt = POINT::default();
                     let client = DragQueryPoint(w as HDROP, &mut pt) != 0;
                     let paths = dropped(w as HDROP);
+                    let scale = self.v.scale;
+                    let point = ((pt.x as f32 / scale) as i32, (pt.y as f32 / scale) as i32);
+                    let R(_, top, video_w, height) = self.v.viewport();
+                    let queue = client
+                        && self.v.panel == Panel::Queue
+                        && point.0 >= video_w
+                        && (top..top + height).contains(&point.1);
                     let edge = client
+                        && self.v.viewport().hit(point)
                         && self.session.ready
                         && paths.len() == 1
-                        && pt.x >= (self.v.w as f32 * self.v.scale * 0.9) as i32
+                        && point.0 >= video_w * 9 / 10
                         && !paths[0].is_dir()
                         && !pvplayer::app::media_ext::is_subtitle(&paths[0]);
-                    if edge {
+                    if queue {
+                        let added = self.session.enqueue(paths);
+                        if added > 0 {
+                            self.v.offset = self.session.queue.len().saturating_sub(self.v.rows());
+                        }
+                    } else if edge {
                         self.compare_file(paths[0].clone())
                     } else {
                         self.session.open(paths);
@@ -1407,7 +1684,7 @@ impl App {
                     }
                     if self.v.hit() != a
                         || (self.v.hit() == Seek && self.v.drag == Blank)
-                        || self.v.drag == Volume
+                        || matches!(self.v.drag, Volume | Seek)
                     {
                         self.refresh()
                     }
@@ -1434,7 +1711,10 @@ impl App {
                     if matches!(a, Seek | Volume | Divider) {
                         self.v.drag = a;
                         if a == Seek {
-                            self.v.seek = self.v.fraction(Seek) * self.session.st.dur;
+                            self.v.seek = self
+                                .session
+                                .st
+                                .snap(self.v.fraction(Seek) * self.session.st.dur);
                             self.fine = None;
                             self.timer = 16;
                             SetTimer(self.win, 1, self.timer, None);

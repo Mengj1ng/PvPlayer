@@ -44,8 +44,8 @@ pub const LIGHT: Palette = Palette {
     track: 0xdcdfea,
     danger: 0xc7304c,
     selected: 0xffffff,
-    logo: 0x009e85,
-    bright: 0xffab32,
+    logo: 0x072b35,
+    bright: 0x4be2c2,
     flyout: 0xfafbff,
 };
 pub const DARK: Palette = Palette {
@@ -66,8 +66,8 @@ pub const DARK: Palette = Palette {
     track: 0x393b46,
     danger: 0xff8e9d,
     selected: 0x393b54,
-    logo: 0x4fe1c0,
-    bright: 0xffc458,
+    logo: 0x072b35,
+    bright: 0x66f3d2,
     flyout: 0x22242b,
 };
 thread_local! {static ACTIVE: Cell<Palette>=const{Cell::new(LIGHT)};}

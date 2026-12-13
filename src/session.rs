@@ -54,9 +54,14 @@ const OBS: &[(&str, i32)] = &[
     ("video-out-params/rotate", MPV_FORMAT_INT64),
     ("video-out-params/aspect", MPV_FORMAT_DOUBLE),
     ("osd-dimensions", MPV_FORMAT_NODE),
+    ("video-bitrate", MPV_FORMAT_DOUBLE),
+    ("audio-bitrate", MPV_FORMAT_DOUBLE),
+    ("chapter-list", MPV_FORMAT_NODE),
 ];
 #[derive(Default)]
 pub struct Status {
+    pub rates: [f64; 2],
+    pub chapters: Vec<Value>,
     pub pos: f64,
     pub dur: f64,
     pub pause: bool,
@@ -130,6 +135,41 @@ impl Status {
         }
         t.max(0.)
     }
+    pub fn snap(&self, t: f64) -> f64 {
+        if self.fps >= 1. && self.fps.is_finite() {
+            self.clamp((t * self.fps).round() / self.fps)
+        } else {
+            t.clamp(0., self.dur.max(0.))
+        }
+    }
+    pub fn bitrate(&self, k: usize) -> String {
+        let bps = if k == 2 {
+            if self.dur <= 0. {
+                0.
+            } else {
+                self.bytes as f64 * 8. / self.dur
+            }
+        } else if self.rates[k] > 0. {
+            self.rates[k]
+        } else {
+            self.tracks
+                .iter()
+                .find(|t| {
+                    t.get("type").and_then(Value::string) == Some(["video", "audio"][k])
+                        && t.get("selected").is_some_and(Value::flag)
+                })
+                .and_then(|t| t.get("demux-bitrate"))
+                .and_then(Value::double)
+                .unwrap_or(0.)
+        };
+        if bps >= 1e6 {
+            format!("{:.2} Mb/s", bps / 1e6)
+        } else if bps > 0. {
+            format!("{:.0} kb/s", bps / 1e3)
+        } else {
+            "—".into()
+        }
+    }
     pub fn label(&self, mode: usize, time: f64) -> String {
         let time = self.clamp(time);
         match (mode, self.timeline()) {
@@ -189,6 +229,8 @@ impl Status {
             36 => self.vo = s(),
             37 => self.rotation = n as i64,
             38 => self.aspect = n,
+            40 | 41 => self.rates[(id - 40) as usize] = n,
+            42 => self.chapters = v.list().to_vec(),
             39 => {
                 self.osd = ["w", "h", "ml", "mt", "mr", "mb"].map(|key| {
                     v.get(key).and_then(Value::int).unwrap_or(0).clamp(0, 65536) as usize
@@ -297,20 +339,38 @@ impl Session {
             }
         }
     }
+    pub fn drag_target(&self) -> Option<f64> {
+        self.last_jump.map(|(_, t)| t)
+    }
     pub fn scrub(&mut self, t: f64) {
         if !self.scrubbing {
             return;
         }
+        let target = self.st.snap(t);
         if let Some((last, prev)) = self.last_jump
-            && ((t - prev).abs() < 0.04
-                || last.elapsed() < Duration::from_millis(if self.in_flight { 360 } else { 65 }))
+            && ((target - prev).abs() < 0.00001
+                || (self.in_flight && last.elapsed() < Duration::from_millis(250)))
         {
             return;
         }
-        self.last_jump = Some((Instant::now(), t));
+        // One exact request at a time. The view holds the newest pointer position.
+        self.last_jump = Some((Instant::now(), target));
         self.in_flight = true;
+        self.drag_seek(target);
+    }
+    pub fn drag_seek(&mut self, target: f64) {
+        // An adjacent forward move can reuse the decoder queue. Jumping
+        // back to the GOP start on every single frame stalls long-GOP video.
+        if self.st.pause
+            && self.settled()
+            && !self.st.eof
+            && (self.st.fps * (target - self.st.time()) - 1.).abs() < 0.05
+        {
+            self.m.command(61, &["frame-step"]);
+            return;
+        }
         self.m
-            .command(61, &["seek", &t.to_string(), "absolute+keyframes"]);
+            .command(61, &["seek", &target.to_string(), "absolute+exact"]);
     }
     pub fn finish_drag(&mut self, t: Option<f64>) {
         if !self.scrubbing {
@@ -319,7 +379,9 @@ impl Session {
         self.scrubbing = false;
         self.in_flight = false;
         if let Some(t) = t {
-            self.seek(t);
+            let target = self.st.snap(t);
+            self.last_jump = Some((Instant::now(), target));
+            self.seek(target);
         }
         if self.resume_after_drag {
             self.m.set("pause", &Value::Flag(false));
@@ -362,10 +424,17 @@ impl Session {
             );
         }
     }
+    fn apply_background(&self) {
+        if self.st.has_alpha() {
+            self.back.apply(&self.m);
+        } else {
+            Backdrop::Black.apply(&self.m);
+        }
+    }
     pub fn backdrop(&mut self, b: Backdrop) {
         self.monitor.probe = None;
         self.back = b;
-        b.apply(&self.m);
+        self.apply_background();
         if self.ready {
             self.notice = Some(if self.st.has_alpha() {
                 format!("透明背景 · {}", b.label())
@@ -373,6 +442,25 @@ impl Session {
                 format!("{} · 当前画面未检测到 Alpha", b.label())
             });
         }
+    }
+    pub fn enqueue(&mut self, paths: Vec<PathBuf>) -> usize {
+        let batch = PlayQueue::from_paths(paths.into_iter().flat_map(|p| {
+            if p.is_dir() {
+                media_files_in_folder(&p)
+            } else {
+                vec![p]
+            }
+        }));
+        let added = self.queue.append(batch);
+        if added > 0 && !self.ready && !self.loading {
+            self.start(self.queue.len() - added);
+        }
+        self.notice = Some(if added == 0 {
+            "没有新增可播放的文件".into()
+        } else {
+            format!("已追加 {added} 项")
+        });
+        added
     }
     pub fn open(&mut self, paths: Vec<PathBuf>) {
         if paths.is_empty() {
@@ -425,6 +513,8 @@ impl Session {
         self.acknowledged = false;
         self.scrubbing = false;
         self.st.pts = None;
+        self.st.rates = [0.; 2];
+        self.last_jump = None;
         self.monitor.reset_source(&self.m);
         self.scopes.reset();
         self.health = Default::default();
@@ -535,7 +625,19 @@ impl Session {
                     if matches!(id, 2 | 7 | 26 | 27 | 37..=39) {
                         self.scopes.invalidate();
                     }
-                    self.st.update(id, value)
+                    let alpha = self.st.has_alpha();
+                    self.st.update(id, value);
+                    if id == 0
+                        && self.scrubbing
+                        && self.last_jump.is_some_and(|(_, t)| {
+                            (self.st.time() - t).abs() * self.st.fps.max(1.) < 0.4
+                        })
+                    {
+                        self.in_flight = false;
+                    }
+                    if self.ready && alpha != self.st.has_alpha() {
+                        self.apply_background();
+                    }
                 }
                 Event::CommandReply { id, error, .. } if id == self.seek_id => {
                     if let Some(reason) = error {
@@ -567,7 +669,7 @@ impl Session {
                     self.ready = true;
                     self.loading = false;
                     self.error.clear();
-                    self.back.apply(&self.m);
+                    self.apply_background();
                     for s in self.pending_sub.drain(..) {
                         self.m
                             .command(1, &["sub-add", &s.to_string_lossy(), "select"]);

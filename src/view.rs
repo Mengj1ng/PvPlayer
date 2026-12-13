@@ -70,6 +70,10 @@ pub enum Action {
     Step(i32),
     Jump,
     LoopAB,
+    Point(usize),
+    VideoTrack(i64),
+    Chapter(usize),
+    Capture(bool),
     SelectTrack(bool, i64),
     SetRate(usize),
     SetColor(usize),
@@ -93,7 +97,7 @@ pub enum Panel {
 #[derive(Default)]
 pub struct View {
     pub scope_expand: bool,
-    pub banner: Option<String>,
+    pub banner: Option<[String; 5]>,
     pub sample: Option<String>,
     pub wipe: Option<f64>,
     pub input: Option<String>,
@@ -120,6 +124,8 @@ pub struct View {
     pub scale: f32,
     pub full: bool,
     pub hidden: bool,
+    pub slide: f32,
+    pub slide_at: Option<Instant>,
     pub pinned: bool,
     pub maximized: bool,
     pub panel: Panel,
@@ -169,13 +175,37 @@ impl View {
             }
         }
     }
+    pub fn controls(&mut self, hide: bool) -> bool {
+        let target = if hide { 1. } else { 0. };
+        let prev = self.slide;
+        if !self.motion || !self.full {
+            self.slide = target;
+        } else if prev != target {
+            let now = Instant::now();
+            let dt = self
+                .slide_at
+                .replace(now)
+                .map_or(0.016, |t| now.duration_since(t).as_secs_f32().min(0.05));
+            self.slide = (prev + (target - prev).signum() * dt / if hide { 0.18 } else { 0.135 })
+                .clamp(0., 1.);
+        }
+        if self.slide == target {
+            self.slide_at = None;
+        }
+        self.hidden = self.slide == 1.;
+        prev != self.slide
+    }
+    fn offset(&self) -> i32 {
+        let t = self.slide;
+        (96. * t * t * (3. - 2. * t)).round() as i32
+    }
     pub fn viewport(&self) -> R {
         let top = if self.full { 0 } else { 46 } + if self.banner.is_some() { 32 } else { 0 };
         R(
             0,
             top,
             self.w - self.side(),
-            self.h - top - if self.hidden { 0 } else { 96 },
+            self.h - top - 96 + self.offset(),
         )
     }
     pub fn rows(&self) -> usize {
@@ -332,7 +362,25 @@ impl View {
         self.hits.push((area, Screen));
         if let Some(line) = &self.banner {
             c.rect(R(0, top - 32, w, 32), c.p.layer);
-            c.text(R(18, top - 32, w - 36, 32), line, 13, c.p.ink, false);
+            if line[2].is_empty() {
+                c.text(R(18, top - 32, w - 36, 32), &line[0], 13, c.p.ink, false);
+            } else {
+                let center = (w / 4).clamp(130, 250);
+                let side = (w - center) / 2;
+                for (x, k) in [(12, 0), (w - side + 8, 2)] {
+                    c.mono(R(x, top - 32, 124, 32), &line[k], 13, c.p.accent, false);
+                    if side > 155 {
+                        c.text(
+                            R(x + 125, top - 32, side - 145, 32),
+                            &line[k + 1],
+                            12,
+                            c.p.ink,
+                            false,
+                        );
+                    }
+                }
+                c.text(R(side, top - 32, center, 32), &line[4], 12, c.p.dim, true);
+            }
             if let Some(f) = self.wipe {
                 let x = (f * vw as f64) as i32;
                 c.round(R(x - 10, top - 6, 20, 6), 3, c.p.accent);
@@ -725,6 +773,9 @@ impl View {
                                 }
                             ),
                         ),
+                        ("视频码率", t.bitrate(0)),
+                        ("音频码率", t.bitrate(1)),
+                        ("总平均码率", t.bitrate(2)),
                         ("帧率", format!("{:.3} fps", t.fps)),
                         ("时间码", timebase),
                         (
@@ -846,6 +897,7 @@ impl View {
                 }
             }
         }
+        let h = h + self.offset();
         c.rect(R(0, h - 96, w, 96), c.p.bar);
         if let Some(label) = &self.input {
             self.hits.retain(|(r, _)| r.1 < h - 96);
@@ -866,18 +918,23 @@ impl View {
         } else {
             0.
         };
-        let show_tc = self.tc_mode != 0 && t.timeline().is_some();
+        let show_tc = (self.tc_mode != 0 || self.drag == Seek) && t.timeline().is_some();
         let pad = 18;
         let len = w - 2 * pad;
         let dx = (pct * len as f64) as i32;
         let seek_area = R(pad, y - 11, len, 22);
         self.hits.push((seek_area, Seek));
         if s.strip_enabled {
-            let n = s.strip.colors.len() as i32;
-            for (i, color) in s.strip.colors.iter().enumerate() {
-                let a = i as i32 * len / n;
-                let b = (i as i32 + 1) * len / n;
-                c.rect(R(pad + a, y - 17, b - a, 8), color.unwrap_or(c.p.track));
+            let width = s.strip.colors.len() as i32;
+            c.rect(R(pad, y - 17, len, 9), c.p.track);
+            if width > 0 {
+                c.bitmap(R(pad, y - 17, len, 9), width, 1, &s.strip.raster);
+                if s.strip.busy() {
+                    c.rect(
+                        R(pad, y - 19, len * s.strip.done as i32 / width, 1),
+                        c.p.mint,
+                    );
+                }
             }
         }
         let mut note_tip = None;
@@ -972,7 +1029,14 @@ impl View {
         } else {
             "进度"
         };
-        let label = t.label(self.tc_mode, time);
+        let label = t.label(
+            if self.drag == Seek && self.tc_mode == 0 {
+                2
+            } else {
+                self.tc_mode
+            },
+            time,
+        );
         let tag_w = if show_tc { 50 } else { 36 };
         if counter.hit(self.mouse) {
             c.round(counter, 10, c.p.hot);
@@ -1122,8 +1186,8 @@ impl View {
             Stop => "关闭播放  F4",
             Options(_) => "选项  F5",
             Open => "打开文件  F3",
-            Time => "切换时间显示  C",
-            Alpha => "透明背景  G",
+            Time => "切换时间显示  Shift+T",
+            Alpha => "透明背景  Shift+G",
             Speed => "播放速度",
             List => "播放列表  F6",
             Info => "播放信息  Tab",
@@ -1137,8 +1201,8 @@ impl View {
             Mute => "静音  M",
             Prev => "上一个",
             Next => "下一个",
-            BackFrame => "上一帧  ,",
-            ForwardFrame => "下一帧  .",
+            BackFrame => "上一帧  D",
+            ForwardFrame => "下一帧  F",
             Repeat => "单曲循环",
             Play => "播放 / 暂停  Space",
             _ => "",

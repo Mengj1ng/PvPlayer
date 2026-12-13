@@ -180,19 +180,19 @@ fn channel_tools(s: &Session) -> Vec<Item> {
         v.push(cmd(label, Interpret(key)).mark(m.interpretation == key));
     }
     v.push(sep());
-    v.push(cmd("暂停后取样\tX", Pixel).mark(m.probing));
+    v.push(cmd("暂停后取样\tCtrl+Shift+X", Pixel).mark(m.probing));
     v
 }
 fn lut_tools(s: &Session) -> Vec<Item> {
     vec![
         cmd("载入 3D LUT…", LutOpen),
-        cmd("启用监看 LUT\tU", LutSwitch).mark(s.monitor.enabled),
+        cmd("启用监看 LUT\tShift+U", LutSwitch).mark(s.monitor.enabled),
         cmd("卸载 LUT", LutRemove),
     ]
 }
 pub fn review(app: &App) -> Vec<Item> {
     let s = &app.session;
-    let mut cmp = vec![cmd("选择对比视频 B…\tCtrl+B", CompareOpen)];
+    let mut cmp = vec![cmd("选择对比视频 B…\tShift+B", CompareOpen)];
     if let Some(b) = &app.compare {
         use compare::Mode;
         for (mode, label) in [
@@ -204,7 +204,7 @@ pub fn review(app: &App) -> Vec<Item> {
             cmp.push(cmd(label, CompareMode(mode)).mark(b.mode == mode));
         }
         cmp.extend([
-            cmd("瞬切 A / B\tV", CompareFlip),
+            cmd("瞬切 A / B\tShift+V", CompareFlip),
             cmd("设置 B 偏移帧数…", Offset),
             cmd("结束对比", CompareEnd),
         ]);
@@ -229,14 +229,64 @@ pub fn review(app: &App) -> Vec<Item> {
         group("监看 LUT", lut_tools(s)).icon(ant::BG_COLORS),
         charts(),
         group("帧批注", notes).icon(ant::EDIT),
-        cmd("镜头色带\tK", ColorStrip)
+        cmd("镜头色带\tShift+K", ColorStrip)
             .icon(ant::PICTURE)
             .mark(s.strip_enabled),
         cmd("清空预览与色带缓存", ClearCache).icon(ant::CLEAR),
         sep(),
-        cmd("播放诊断\tI", Info).icon(ant::LINE_CHART),
+        cmd("播放诊断\tTab", Info).icon(ant::LINE_CHART),
         cmd("审片设置…", Options(10)).icon(ant::SETTING),
     ]
+}
+pub fn captures() -> Vec<Item> {
+    vec![
+        cmd("导出当前源画面…\tCtrl+E", Capture(false)),
+        cmd("导出显示画面…\tCtrl+Alt+E", Capture(true)),
+    ]
+}
+pub fn loops() -> Vec<Item> {
+    vec![
+        cmd("设定起点\t[", Point(0)),
+        cmd("设定止点\t]", Point(1)),
+        cmd("清除区段", Point(2)),
+        cmd("区段循环\t\\", LoopAB),
+    ]
+}
+pub fn videos(app: &App) -> Vec<Item> {
+    let mut out = Vec::new();
+    for t in &app.session.st.tracks {
+        if t.get("type").and_then(Value::string) != Some("video") {
+            continue;
+        }
+        if let Some(id) = t.get("id").and_then(Value::int) {
+            let codec = t.get("codec").and_then(Value::string).unwrap_or("");
+            out.push(
+                cmd(format!("#{id}   {codec}"), VideoTrack(id))
+                    .mark(t.get("selected").is_some_and(Value::flag)),
+            );
+        }
+    }
+    if out.is_empty() {
+        out.push(cmd("暂无视频轨", Blank));
+    }
+    out
+}
+pub fn bookmarks(s: &Session) -> Vec<Item> {
+    let mut out = vec![cmd("添加帧批注\tN", AddNote)];
+    for note in &s.notes.items {
+        out.push(cmd(
+            format!("#{}    {}", note.frame, note.text),
+            NoteAt(note.frame),
+        ));
+    }
+    for (i, chapter) in s.st.chapters.iter().enumerate() {
+        let name = chapter
+            .get("title")
+            .and_then(Value::string)
+            .unwrap_or("章节");
+        out.push(cmd(format!("{}   {}", i + 1, name), Chapter(i)));
+    }
+    out
 }
 pub fn root(app: &App) -> Vec<Item> {
     let s = &app.session;
@@ -278,13 +328,14 @@ pub fn root(app: &App) -> Vec<Item> {
                         cmd(format!("前进 {step} 秒\t→"), Step(1)),
                         cmd("上一帧\tD", BackFrame),
                         cmd("下一帧\tF", ForwardFrame),
-                        cmd("转到时间码…\tCtrl+G", Jump),
+                        cmd("转到时间码…\tG", Jump),
                     ],
                 ),
                 group("播放速度", choices(app, Speed)),
-                cmd("单个循环\tR", Repeat).mark(s.repeat),
-                cmd("设置 A / B 点或清除\tB", LoopAB),
-                cmd("切换时间显示\tC", Time).mark(app.v.tc_mode != 0),
+                cmd("单个循环\tShift+R", Repeat).mark(s.repeat),
+                group("区段循环\tB", loops()),
+                group("章节与书签\tH", bookmarks(s)),
+                cmd("切换时间显示\tShift+T", Time).mark(app.v.tc_mode != 0),
                 sep(),
                 cmd("播放设置…", Options(2)),
             ],
@@ -308,7 +359,9 @@ pub fn root(app: &App) -> Vec<Item> {
         group(
             "视频",
             vec![
-                group("色彩管理与 HDR", choices(app, Color)),
+                group("选择图像\tV", videos(app)),
+                group("截取画面\tK", captures()),
+                group("色彩管理与 HDR\tShift+H", choices(app, Color)),
                 group("透明背景", choices(app, Alpha)),
                 cmd("顺时针旋转 90°", Rotate),
                 cmd("画面调节…\tF7", Options(9)),
@@ -385,20 +438,9 @@ pub fn root(app: &App) -> Vec<Item> {
 // Borderless owned popups. The owner keeps capture and keyboard focus so the
 // video event loop and native shortcuts keep running while a menu is open.
 const PAD: i32 = 6;
-// Keep the hit rectangles fixed. The surface and the three bands of
-// content run on the same short curve, including cascades opening left.
-fn enter(ms: f32, delay: f32) -> f32 {
-    if ms >= 112. + delay {
-        1.
-    } else if ms <= delay {
-        0.
-    } else {
-        crate::argus::theme::bezier(0.18, 0.86, 0.24, 1., (ms - delay) / 112.)
-    }
-}
+// Keep type and hit targets stationary. Only the compositor animates opacity.
 struct Layer {
     birth: Option<Instant>,
-    direction: i32,
     hwnd: HWND,
     image: Box<Canvas>,
     items: Vec<Item>,
@@ -453,41 +495,23 @@ impl Layer {
     }
     fn advance(&mut self) {
         if let Some(at) = self.birth {
-            if at.elapsed() >= Duration::from_millis(140) {
+            let progress = (at.elapsed().as_secs_f32() / 0.105).min(1.);
+            let alpha = (255. - 134. * (1. - progress).powi(3)).round() as u8;
+            unsafe {
+                SetLayeredWindowAttributes(self.hwnd, 0, alpha, LWA_ALPHA);
+            }
+            if progress >= 1. {
                 self.birth = None;
             }
-            self.draw();
         }
     }
     fn draw(&self) {
-        let ms = self
-            .birth
-            .map_or(140., |at| at.elapsed().as_secs_f32() * 1000.);
-        if self.birth.is_some() || self.direction != 0 {
-            unsafe {
-                SetLayeredWindowAttributes(
-                    self.hwnd,
-                    0,
-                    (90. + 165. * enter(ms * 1.35, 0.)).round() as u8,
-                    LWA_ALPHA,
-                );
-            }
-        }
         let c = &self.image;
         c.rect(R(0, 0, self.width + 1, self.height + 1), c.p.flyout);
-        let shifts = [0., 14., 28.].map(|delay| ((1. - enter(ms, delay)) * 11.).round() as i32);
         let mut y = PAD - self.scroll;
         for (i, item) in self.items.iter().enumerate() {
             if y + item.height() > 0 && y < self.height {
-                let d = shifts[(y.max(0) * 3 / self.height.max(1)).min(2) as usize];
-                item.paint(
-                    c,
-                    3 + self.direction * d,
-                    y + d / 2,
-                    self.width - 6,
-                    item.height(),
-                    self.hot == Some(i),
-                )
+                item.paint(c, 3, y, self.width - 6, item.height(), self.hot == Some(i))
             }
             y += item.height();
         }
@@ -604,15 +628,8 @@ impl Popup {
             if SetWindowRgn(hwnd, region, 0) == 0 {
                 DeleteObject(region);
             }
-            let layer = Layer {
+            let mut layer = Layer {
                 birth: self.motion.then(Instant::now),
-                direction: if !self.motion {
-                    0
-                } else if left.is_some_and(|l| x >= l) {
-                    -1
-                } else {
-                    1
-                },
                 hwnd,
                 image,
                 items,
@@ -623,6 +640,7 @@ impl Popup {
                 hot: None,
                 scroll: 0,
             };
+            layer.advance();
             layer.draw();
             if IsWindowVisible(self.owner) != 0 {
                 SetWindowPos(hwnd, HWND_TOP, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);

@@ -11,7 +11,7 @@ struct Frame {
     UINT width, height, pitch, depth, transfer, wide;
     UINT w, h;
     int mx, my, buttons, wheel, tx, ty;
-    UINT gain;
+    UINT gain,dpi,aa,large,quality;
 };
 
 struct Engine {
@@ -23,6 +23,7 @@ struct Engine {
     ComPtr<ID3D11RenderTargetView> rtv;
     ComPtr<ID3D11ComputeShader> convert;
     ComPtr<ID3D11Buffer> params;
+    UINT dpi=1000,aa=0,large=0,quality=0;
     UINT width=0, height=0, depth=0, w=0, h=0, gain=0;
     bool imgui=false;
     ULONGLONG last=0;
@@ -111,6 +112,14 @@ struct Engine {
     }
     bool render(const Frame& f, const void* pixels, unsigned char* dst) {
         if(!resize(f) || !source(f,pixels)) return false;
+        if(dpi!=f.dpi || large!=f.large){
+            dpi=f.dpi; large=f.large;
+            ApplyUiScale(std::clamp(dpi/1000.f,1.f,4.f),large!=0);
+            g_controlsRescale=true;
+        }
+        // Only reset the manual Controls overrides on an actual preset change.
+        if(aa!=f.aa){aa=f.aa;g_set.renderSupersample=aa==2?2:1;}
+        if(quality!=f.quality){quality=f.quality;g_set.qualityDownsample=quality/100.f;}
         if(gain!=f.gain){
             const float values[]={1,2.8f,.42f};
             float k=values[f.gain]/values[gain];
@@ -126,8 +135,7 @@ struct Engine {
         io.AddMousePosEvent((float)f.mx,(float)f.my);
         for(int i=0;i<3;i++) io.AddMouseButtonEvent(i,(f.buttons&(1<<i))!=0);
         if(f.wheel) io.AddMouseWheelEvent(0,(float)f.wheel/120);
-        float alpha=(f.mx>=0 && f.my>=0 && f.mx<(int)w && f.my<(int)h) ? 1.0f:.52f;
-        g_ctrlAlpha+=(alpha-g_ctrlAlpha)*std::min(1.0f,io.DeltaTime*10);
+        g_ctrlAlpha=1.f;
         ScopeInput input;
         input.rawSRV=input.srcSRV=view.Get();
         input.cropW=input.srcW=width; input.cropH=input.srcH=height;
@@ -146,7 +154,7 @@ struct Engine {
 #include "panels.inl"
         ImGui::Render();
         for(int i=0;i<count;++i) if(!g_panels[i].Scope() || !g_panels[i].Scope()->Result()) return false;
-        const float clear[4]={.01f,.01f,.01f,1};
+        const float clear[4]={.0065f,.008f,.012f,1};
         dc->OMSetRenderTargets(1,rtv.GetAddressOf(),nullptr);
         dc->ClearRenderTargetView(rtv.Get(),clear);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
@@ -161,7 +169,7 @@ struct Engine {
 }
 
 // The Rust worker serializes calls and owns the module for the session.
-extern "C" __declspec(dllexport) int pv_scopes_v1(const Frame* f,const void* pixels,unsigned char* dst) noexcept {
+extern "C" __declspec(dllexport) int pv_scopes_v2(const Frame* f,const void* pixels,unsigned char* dst) noexcept {
     static std::unique_ptr<Engine> engine;
     try {
         if(!f){engine.reset(); return 0;}

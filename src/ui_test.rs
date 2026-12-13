@@ -233,6 +233,21 @@ fn review_tools(app: &mut App, dir: &std::path::Path) {
     wait_for(app, |a| {
         a.compare.as_ref().is_some_and(|c| c.overlap && c.synced)
     });
+    app.session.begin_drag();
+    app.v.drag = Seek;
+    for frame in [13., 14., 15., 12.] {
+        app.v.seek = frame / app.session.st.fps;
+        wait_for(app, |a| {
+            a.compare.as_ref().is_some_and(|c| {
+                (c.b.st.time() - a.v.seek).abs() * c.b.st.fps < 0.5
+                    && (a.session.st.time() - a.v.seek).abs() * a.session.st.fps < 0.5
+            })
+        });
+    }
+    app.session.finish_drag(Some(app.v.seek));
+    app.v.drag = Blank;
+    wait_for(app, |a| a.compare.as_ref().is_some_and(|c| c.synced));
+    eprintln!("PAIRED scrub 13 14 15 12 <0.5 frames");
     app.action(CompareMode(compare::Mode::Wipe));
     app.tick();
     assert!(app.v.wipe.is_some());
@@ -455,6 +470,22 @@ fn realtime(app: &mut App, path: PathBuf) {
     app.action(ScopeHold);
     wait_for(app, |a| a.session.scopes.trace_hash() != frame);
     app.key(120, false);
+    let before = (app.session.st.drops, app.session.st.decoder_drops);
+    app.action(ColorStrip);
+    let start = Instant::now();
+    let t = app.session.st.pos;
+    wait_for(app, |a| a.session.st.pos > t + 3.);
+    let count = app.session.strip.colors.iter().flatten().count();
+    let st = &app.session.st;
+    eprintln!(
+        "CAMERA_STRIP samples={count}/{} elapsed={:.3} vo_delta={} decoder_delta={}",
+        app.session.strip.colors.len(),
+        start.elapsed().as_secs_f64(),
+        st.drops - before.0,
+        st.decoder_drops - before.1
+    );
+    assert!(count >= 12 && st.decoder_drops == before.1 && st.drops - before.0 <= 5);
+    app.action(ColorStrip);
 }
 
 #[test]
@@ -590,12 +621,22 @@ fn run_hidden(reference: Option<PathBuf>) {
             let dialog = FindWindowExW(null_mut(), null_mut(), cls.as_ptr(), null());
             assert!(!dialog.is_null());
             assert_eq!(GetWindow(dialog, GW_OWNER), hwnd);
+            let original_theme = skin::current().dark;
+            if fkey == 116 {
+                SendMessageW(dialog, WM_KEYDOWN, 9, 0);
+                // Force the opposite of the system theme without applying.
+                for _ in 0..if original_theme { 1 } else { 2 } {
+                    SendMessageW(dialog, WM_KEYDOWN, 39, 0);
+                }
+                assert_ne!(skin::current().dark, original_theme);
+            }
             SendMessageW(dialog, WM_KEYDOWN, 40, 0);
             SendMessageW(dialog, WM_KEYDOWN, 9, 0);
             SendMessageW(dialog, WM_KEYDOWN, 32, 0);
             SendMessageW(dialog, WM_KEYDOWN, 27, 0);
             wait_for(&mut app, |_| IsWindowEnabled(hwnd) != 0);
             assert_eq!(app.prefs, prefs::Prefs::default());
+            assert_eq!(skin::current().dark, original_theme);
         }
         app.key(117, false);
         assert!(app.v.panel == Panel::Queue);
@@ -609,6 +650,14 @@ fn run_hidden(reference: Option<PathBuf>) {
             app.event(WM_LBUTTONDOWN, 0, l);
             app.event(WM_LBUTTONUP, 0, l);
         };
+        let initial = app.prefs;
+        for k in 1..=6 {
+            app.apply_prefs(initial.exercise(k), false);
+            wait_for(&mut app, |a| a.session.m.sets_waiting() == 0);
+        }
+        app.apply_prefs(initial, false);
+        wait_for(&mut app, |a| a.session.m.sets_waiting() == 0);
+        assert_eq!(app.session.m.setting_errors(), 0);
         do_click(&mut app, Info);
         assert!(app.v.panel == Panel::Media);
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("samples");
@@ -644,14 +693,39 @@ fn run_hidden(reference: Option<PathBuf>) {
         wait_for(&mut app, |a| a.session.st.pause);
         do_click(&mut app, Seek);
         wait_for(&mut app, |a| (a.session.st.pos - 1.5).abs() < 0.07);
-        app.key(190, false);
+        app.key(70, false);
         wait_for(&mut app, |a| a.session.st.pos > 1.53 && a.session.st.pause);
-        app.key(188, false);
+        app.key(68, false);
         wait_for(&mut app, |a| a.session.st.pos < 1.52 && a.session.st.pause);
-        app.key(71, false);
+        app.shortcut(71, false, false, true, false);
         assert_eq!(app.session.back, Backdrop::Black);
-        app.key(76, false);
+        app.key(117, false);
         render(&mut app, "queue");
+        let mut files = wide(dir.join("h264-aac.mp4"));
+        files.push(0);
+        let handle = GlobalAlloc(GMEM_MOVEABLE, n + files.len() * 2);
+        let header = GlobalLock(handle).cast::<DROPFILES>();
+        assert!(!header.is_null());
+        header.write(DROPFILES {
+            pFiles: n as u32,
+            pt: POINT {
+                x: ((app.v.w - 10) as f32 * app.v.scale) as i32,
+                y: (160. * app.v.scale) as i32,
+            },
+            fWide: 1,
+            ..Default::default()
+        });
+        header
+            .add(1)
+            .cast::<u16>()
+            .copy_from_nonoverlapping(files.as_ptr(), files.len());
+        GlobalUnlock(handle);
+        app.event(WM_DROPFILES, handle as usize, 0);
+        assert!(app.compare.is_none());
+        assert_eq!(app.session.queue.len(), 3);
+        assert_eq!(app.session.title, "alpha-4444.mov");
+        assert_eq!(app.session.queue.cursor(), 0);
+        eprintln!("PLAYLIST drop at right edge appended without switching");
         do_click(&mut app, Pick(1));
         wait_for(&mut app, |a| {
             a.session.ready && a.session.queue.cursor() == 1 && a.session.st.pos > 0.05
@@ -667,6 +741,14 @@ fn run_hidden(reference: Option<PathBuf>) {
         app.action(Hide);
         app.action(Full);
         assert!(app.v.full);
+        wait_for(&mut app, |a| a.session.st.w > 0);
+        app.last_move = Instant::now() - Duration::from_millis(2500);
+        app.tick();
+        assert!(!app.v.hidden);
+        app.last_move = Instant::now() - Duration::from_millis(3100);
+        wait_for(&mut app, |a| a.v.hidden);
+        app.event(WM_MOUSEMOVE, 0, 200 | (150 << 16));
+        wait_for(&mut app, |a| !a.v.hidden && a.v.slide == 0.);
         app.key(27, false);
         assert!(!app.v.full);
         assert_eq!((app.v.w, app.v.h), orig);
@@ -677,6 +759,73 @@ fn run_hidden(reference: Option<PathBuf>) {
         });
         assert!(!app.session.st.has_alpha());
         let original_hw = app.session.st.hw.clone();
+        app.action(ColorStrip);
+        let clock = Instant::now();
+        wait_for(&mut app, |a| {
+            a.session.strip.colors.iter().flatten().count() >= 10
+        });
+        assert!(!app.session.st.pause && !app.session.st.eof);
+        eprintln!(
+            "STRIP playing 10/{} in {:?} rates {} {} {}",
+            app.session.strip.colors.len(),
+            clock.elapsed(),
+            app.session.st.bitrate(0),
+            app.session.st.bitrate(1),
+            app.session.st.bitrate(2)
+        );
+        assert_ne!(app.session.st.bitrate(2), "—");
+        app.action(ColorStrip);
+        app.session.backdrop(Backdrop::Green);
+        app.session.m.get(
+            881,
+            "background-color",
+            pvplayer::mpv::sys::MPV_FORMAT_STRING,
+        );
+        let deadline = Instant::now();
+        loop {
+            if let Some(pvplayer::mpv::Event::Property { id: 881, value }) =
+                app.session.m.next_event()
+            {
+                let color = value.string().unwrap();
+                eprintln!("OPAQUE background={color}");
+                assert!(matches!(color, "#000000" | "#FF000000"));
+                break;
+            }
+            assert!(deadline.elapsed() < Duration::from_secs(1));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // Read both sides of the actual letterbox, including the VO background.
+        let [_, _, left, top, ..] = app.session.st.osd;
+        assert!(left > 4 || top > 4);
+        let presented = Instant::now();
+        wait_for(&mut app, |_| {
+            presented.elapsed() > Duration::from_millis(110)
+        });
+        app.session
+            .m
+            .command(882, &["screenshot-raw", "window", "rgba"]);
+        let deadline = Instant::now();
+        loop {
+            if let Some(pvplayer::mpv::Event::CommandReply {
+                id: 882, result, ..
+            }) = app.session.m.next_event()
+            {
+                let out = inspect::Pixels::read(result).unwrap();
+                let margins = if left > 4 {
+                    [out.at(2, out.h / 2), out.at(out.w - 3, out.h / 2)]
+                } else {
+                    [out.at(out.w / 2, 2), out.at(out.w / 2, out.h - 3)]
+                };
+                eprintln!("OPAQUE margins={margins:?}");
+                for p in margins {
+                    assert!(p[..3].iter().all(|v| *v <= 2));
+                }
+                break;
+            }
+            assert!(deadline.elapsed() < Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        app.session.backdrop(Backdrop::Black);
         // Simulate a captured slider moving rapidly across the track. Only the last target matters.
         render(&mut app, "playing");
         let track = app.v.hits.iter().find(|e| e.1 == Seek).unwrap().0;

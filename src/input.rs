@@ -19,13 +19,16 @@ impl Drop for Input {
     }
 }
 pub fn choose(win: HWND, export: bool) -> Option<PathBuf> {
+    if export {
+        file_dialog(win, true, "UTF-8 CSV\0*.csv\0", "csv")
+    } else {
+        file_dialog(win, false, "Adobe CUBE LUT\0*.cube\0", "cube")
+    }
+}
+pub fn file_dialog(win: HWND, export: bool, spec: &str, suffix: &str) -> Option<PathBuf> {
     unsafe {
-        let filter = wide(if export {
-            "UTF-8 CSV\0*.csv\0"
-        } else {
-            "Adobe CUBE LUT\0*.cube\0"
-        });
-        let ext = wide(if export { "csv" } else { "cube" });
+        let filter = wide(spec);
+        let ext = wide(suffix);
         let mut buf = vec![0u16; 32768];
         let mut ofn = OPENFILENAMEW {
             lStructSize: size_of::<OPENFILENAMEW>() as u32,

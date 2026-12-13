@@ -30,6 +30,7 @@ pub struct Compare {
     last_seek: Option<Instant>,
     last_target: Option<f64>,
     running: bool,
+    dragging: bool,
     speed: f64,
 }
 impl Compare {
@@ -79,6 +80,7 @@ impl Compare {
             last_seek: None,
             last_target: None,
             running: false,
+            dragging: false,
             speed: 1.,
         })
     }
@@ -106,14 +108,50 @@ impl Compare {
             .zip(u.timeline())
             .and_then(|(tc, other)| tc.offset_to(other));
         self.matched = offset.is_some();
-        let target = t.time() + offset.unwrap_or_default() + self.offset as f64 / u.fps;
+        let released = self.dragging && !a.scrubbing;
+        self.dragging = a.scrubbing;
+        let aiming = a.scrubbing || released || !a.settled();
+        let base = if a.scrubbing || released {
+            a.drag_target().unwrap_or_else(|| t.time())
+        } else {
+            t.time()
+        };
+        let target = base + offset.unwrap_or_default() + self.offset as f64 / u.fps;
+        if a.scrubbing || released {
+            self.overlap = target >= -0.00001 && target < u.dur - 0.00001;
+            if self.running {
+                self.b.m.set("pause", &Value::Flag(true));
+                self.running = false;
+            }
+            if self.overlap
+                && (released
+                    || self
+                        .last_target
+                        .is_none_or(|v| (v - target).abs() * u.fps > 0.4))
+            {
+                let pos = u.snap(target);
+                if released {
+                    self.b.seek(pos);
+                } else {
+                    self.b.drag_seek(pos);
+                }
+                self.last_target = Some(target);
+                self.last_seek = Some(Instant::now());
+            }
+            self.synced = false;
+            return;
+        }
+        if !a.settled() && self.last_target.is_some() {
+            return;
+        }
         self.overlap = target >= -0.00001 && target < u.dur - 0.00001;
         let run = self.overlap && a.ready && !t.pause && !t.eof && !a.scrubbing;
         let drift = (target - u.time()).abs() * u.fps;
         let changed = self
             .last_target
             .is_none_or(|v| (v - target).abs() * u.fps > 0.4);
-        let can_seek = self.b.settled()
+        let can_seek = !aiming
+            && self.b.settled()
             && self
                 .last_seek
                 .is_none_or(|t| t.elapsed() >= Duration::from_millis(if run { 450 } else { 55 }));
@@ -229,25 +267,40 @@ impl App {
                 "加载 B…"
             } else if !b.overlap {
                 "无重合 · 仅 A"
-            } else if !b.synced {
+            } else if s.scrubbing {
+                "逐帧定位"
+            } else if !b.synced && (s.st.pause || s.st.eof) {
                 "对齐中"
             } else if b.matched {
                 "源时码对齐"
             } else {
                 "按片内时间"
             };
-            self.v.banner = Some(format!(
-                "{mode}     A  {}       B  {}     {:+} 帧      {status}    ·    {}    {}",
-                s.st.tc_label(s.st.time()),
-                u.tc_label(u.time()),
-                b.offset,
-                if (s.st.fps - u.fps).abs() > 0.001 {
-                    "异帧率"
-                } else {
-                    ""
-                },
-                b.b.title
-            ));
+            let ta = if s.scrubbing {
+                s.drag_target().unwrap_or(self.v.seek)
+            } else {
+                s.st.time()
+            };
+            let tb = if s.scrubbing {
+                b.last_target.unwrap_or_else(|| u.time())
+            } else {
+                u.time()
+            };
+            self.v.banner = Some([
+                format!("A  {}", s.st.tc_label(ta)),
+                s.title.clone(),
+                format!("B  {}", u.tc_label(tb)),
+                b.b.title.clone(),
+                format!(
+                    "{mode}   {:+} 帧   {status}{}",
+                    b.offset,
+                    if (s.st.fps - u.fps).abs() > 0.001 {
+                        " · 异帧率"
+                    } else {
+                        ""
+                    }
+                ),
+            ]);
         }
     }
 }

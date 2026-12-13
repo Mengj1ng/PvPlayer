@@ -148,6 +148,7 @@ pub struct Mpv {
 
 #[derive(Default)]
 struct Sets {
+    errors: usize,
     next: u64,
     names: std::collections::HashMap<u64, String>,
 }
@@ -262,11 +263,16 @@ impl Mpv {
         if code < 0 {
             eprintln!("mpv set {name}: {}", self.error_string(code));
             self.set_answered(id);
+            if let Ok(mut state) = self.sets.lock() {
+                state.errors += 1;
+            }
         }
     }
 
+    pub fn setting_errors(&self) -> usize {
+        self.sets.lock().map_or(0, |s| s.errors)
+    }
     /// Properties set and not answered yet.
-    #[cfg(test)]
     pub fn sets_waiting(&self) -> usize {
         self.sets.lock().map_or(0, |sets| sets.names.len())
     }
@@ -345,6 +351,9 @@ impl Mpv {
             sys::MPV_EVENT_SET_PROPERTY_REPLY => {
                 let name = self.set_answered(event.reply_userdata);
                 if let Some(e) = &error {
+                    if let Ok(mut state) = self.sets.lock() {
+                        state.errors += 1;
+                    }
                     eprintln!("mpv set {}: {e}", name.as_deref().unwrap_or("?"));
                 }
                 Event::Other(event.event_id)

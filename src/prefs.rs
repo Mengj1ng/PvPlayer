@@ -39,13 +39,14 @@ macro_rules! settings{
 }
 settings! {
     adaptive,10,"智能预览调度","掉帧或缓存紧张时复用缩略图",&[],1;
-    strip,10,"镜头色带","暂停且空闲时在后台采样",&[],0;
+    strip,10,"镜头色带","播放时自动采样，暂停后加速",&[],0;
+    density,10,"色带采样上限","短片最多采到每个原始帧",&["384","768","1536"],1;
     remember,10,"保存帧批注","仅保存到本地，关闭后停止读写",&[],0;
     appearance,0,"外观","默认跟随 Windows 应用颜色",&["系统","浅色","深色"],0;
     motion,0,"界面动画","遵循 Windows 减少动态效果设置",&[],1;
     pin,0,"窗口置顶","在其他窗口上方播放",&[],0;
     tips,0,"显示按钮提示","悬停时显示操作和快捷键",&[],1;
-    hide,3,"全屏自动隐藏控制栏","鼠标停止移动约 2 秒后隐藏",&[],1;
+    hide,3,"全屏自动隐藏控制栏","停止操作后以动画收起控制栏",&[],1;
     click,1,"单击画面播放或暂停","关闭后仍可使用空格键",&[],1;
     double,1,"双击画面切换全屏","也可使用 Enter 键",&[],1;
     wheel,1,"鼠标滚轮","时间线上始终逐帧定位",&["音量","跳转","关闭"],0;
@@ -75,6 +76,42 @@ settings! {
     contrast,9,"对比度","调整明暗对比",&["−10","−5","0","+5","+10"],2;
     saturation,9,"饱和度","调整色彩浓度",&["−10","−5","0","+5","+10"],2;
     gamma,9,"伽马","调整中间调",&["−10","−5","0","+5","+10"],2;
+    idle_delay,3,"全屏隐藏延时","鼠标静止后自动收起播放器控件",&["2 秒","3 秒","5 秒","8 秒"],1;
+    precision,3,"拖动精度","按住 Shift 可逐帧微调",&["每像素 1 帧","2 像素","4 像素"],0;
+    thumb,3,"缩略图精度","悬停立即精确或停稳后精确",&["自适应","精确帧"],0;
+    prefetch,3,"预读时长","调整文件解复用预读目标",&["1.5 秒","3 秒","6 秒","10 秒"],0;
+    deinterlace,5,"反交错","按素材场序处理隔行画面",&["关","自动","开"],0;
+    sync_mode,5,"音画同步","一般使用音频时钟，校片可选显示同步",&["音频","重采样","调速","丢帧"],0;
+    interpolation,5,"时间插值","仅在显示同步下有效，逐帧审片建议关闭",&[],0;
+    upsample,5,"放大算法","高阶滤镜需要更多 GPU 资源",&["Lanczos","双线性","双三次","样条","EWA"],0;
+    downsample,5,"缩小算法","缩小高分辨率素材时使用",&["Hermite","双线性","双三次","Lanczos"],0;
+    chroma,5,"色度重建","控制 4:2:0 和 4:2:2 的色度放大",&["默认","双线性","双三次","EWA"],0;
+    cache,5,"前向缓存","解复用缓存大小上限",&["160 MB","320 MB","640 MB"],0;
+    reverse_cache,5,"后向缓存","用于回看与定位",&["80 MB","160 MB","320 MB"],0;
+    tone,6,"HDR 色调映射","输出动态范围低于素材时生效",&["自动","BT.2390","BT.2446","Reinhard","Hable","Spline"],0;
+    gamut,6,"色域映射","处理目标色域外的颜色",&["感知","相对","饱和度","裁切"],0;
+    peak_detect,6,"HDR 动态峰值检测","开启可能增加 GPU 开销",&["自动","开","关"],0;
+    bits,6,"抖动目标位深","按显示链路选择输出位深",&["自动","8 bit","10 bit","关闭"],0;
+    hdr_white,6,"HDR10 峰值亮度","仅适用于 HDR10 输出，单位 nit",&["1000","400","600","1500","2000","4000"],0;
+    video_zoom,6,"画面缩放","只改变显示比例，可能裁切画面",&["100%","125%","150%","200%"],0;
+    pan_fit,6,"填满画面","保持比例，按需裁掉画面边缘",&[],0;
+    video_range,6,"显示输出范围","桌面通常使用全范围 RGB",&["自动","全范围","有限"],0;
+    channels,7,"输出声道","保留布局或强制混音，重开音轨生效",&["自动","立体声","5.1","7.1"],0;
+    sample_rate,7,"输出采样率","单位 kHz，实际取决于音频设备",&["自动","44.1","48","96","192"],0;
+    audio_format,7,"音频采样格式","重启播放器后按设备能力协商",&["自动","16 bit","32 bit","浮点"],0;
+    exclusive,7,"WASAPI 独占输出","可能阻止其他程序发声，重开设备后生效",&[],0;
+    normalize_mix,7,"混音防削波","降低多声道合并为立体声时的溢出风险",&[],1;
+    replay_gain,7,"回放增益","基于文件内的 ReplayGain 标签",&["关闭","按曲目","按专辑"],0;
+    audio_buffer,7,"音频缓冲","单位毫秒，低缓冲适合定位",&["200","50","100","400"],0;
+    gapless,7,"无缝音频衔接","仅对兼容音频参数的连续播放有效",&["弱","开启","关闭"],0;
+    sub_delay,4,"字幕同步","单位毫秒，负值提前显示",&["−500","−250","0","+250","+500"],2;
+    sub_align,4,"字幕水平对齐","适用于文本字幕",&["居中","居左","居右"],0;
+    sub_outline,4,"字幕描边","ASS 内嵌样式可能优先生效",&["原样","无","细","粗"],0;
+    sub_blur,4,"字幕柔化","轻微柔化文字边缘",&["关","轻微","中等"],0;
+    scope_rate,10,"示波器刷新上限","根据播放负载自适应降频",&["15 Hz","24 Hz","30 Hz"],2;
+    scope_quality,10,"示波器回读","高精度优先使用 16 位，暂停始终优先 16 位",&["自适应","16 位","8 位"],0;
+    scope_aa,10,"示波器平滑","播放时抗锯齿质量，暂停使用高质量",&["性能","均衡","精细"],1;
+    scope_light,10,"示波器文字大小","按屏幕 DPI 原生绘制",&["标准","较大"],0;
     pitch,7,"变速保持音调","改变播放速度时修正音调",&[],1;
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -96,6 +133,13 @@ impl std::ops::IndexMut<Key> for Prefs {
     }
 }
 impl Prefs {
+    #[cfg(test)]
+    pub fn exercise(mut self, step: usize) -> Self {
+        for (k, f) in FIELDS.iter().enumerate().skip(prefetch as usize) {
+            self.0[k] = step % f.options.len().max(2);
+        }
+        self
+    }
     pub fn flag(self, k: Key) -> bool {
         self[k] != 0
     }
@@ -253,6 +297,119 @@ impl App {
             s.profile = Profile::ALL[cfg[color]];
             s.profile.apply(m);
         }
+        // Keep the normal playback path identical until a field is changed.
+        for (field, name, values) in [
+            (
+                prefetch,
+                "demuxer-readahead-secs",
+                &["1.5", "3", "6", "10"][..],
+            ),
+            (cache, "demuxer-max-bytes", &["160MiB", "320MiB", "640MiB"]),
+            (
+                reverse_cache,
+                "demuxer-max-back-bytes",
+                &["80MiB", "160MiB", "320MiB"],
+            ),
+            (deinterlace, "deinterlace", &["no", "auto", "yes"]),
+            (
+                sync_mode,
+                "video-sync",
+                &[
+                    "audio",
+                    "display-resample",
+                    "display-tempo",
+                    "display-vdrop",
+                ],
+            ),
+            (
+                upsample,
+                "scale",
+                &["lanczos", "bilinear", "bicubic", "spline36", "ewa_lanczos"],
+            ),
+            (
+                downsample,
+                "dscale",
+                &["hermite", "bilinear", "bicubic", "lanczos"],
+            ),
+            (
+                chroma,
+                "cscale",
+                &["", "bilinear", "bicubic", "ewa_lanczos"],
+            ),
+            (
+                tone,
+                "tone-mapping",
+                &["auto", "bt.2390", "bt.2446a", "reinhard", "hable", "spline"],
+            ),
+            (
+                gamut,
+                "gamut-mapping-mode",
+                &["perceptual", "relative", "saturation", "clip"],
+            ),
+            (peak_detect, "hdr-compute-peak", &["auto", "yes", "no"]),
+            (bits, "dither-depth", &["auto", "8", "10", "no"]),
+            (
+                video_range,
+                "video-output-levels",
+                &["auto", "full", "limited"],
+            ),
+            (
+                channels,
+                "audio-channels",
+                &["auto-safe", "stereo", "5.1", "7.1"],
+            ),
+            (
+                sample_rate,
+                "audio-samplerate",
+                &["0", "44100", "48000", "96000", "192000"],
+            ),
+            (audio_buffer, "audio-buffer", &["0.2", "0.05", "0.1", "0.4"]),
+            (replay_gain, "replaygain", &["no", "track", "album"]),
+            (gapless, "gapless-audio", &["weak", "yes", "no"]),
+            (sub_align, "sub-align-x", &["center", "left", "right"]),
+            (sub_outline, "sub-outline-size", &["1.65", "0", "1", "4"]),
+            (sub_blur, "sub-blur", &["0", "0.5", "1"]),
+            (
+                sub_delay,
+                "sub-delay",
+                &["-0.5", "-0.25", "0", "0.25", "0.5"],
+            ),
+            (
+                video_zoom,
+                "video-zoom",
+                &["0", "0.321928", "0.584963", "1"],
+            ),
+            (pan_fit, "panscan", &["0", "1"]),
+        ] {
+            if changed(field) {
+                m.set(name, &Value::Str(values[cfg[field]].into()));
+            }
+        }
+        if s.profile == Profile::Hdr && (changed(color) || changed(hdr_white)) {
+            m.set(
+                "target-peak",
+                &Value::Str(["1000", "400", "600", "1500", "2000", "4000"][cfg[hdr_white]].into()),
+            );
+        }
+        for (field, name) in [
+            (exclusive, "audio-exclusive"),
+            (normalize_mix, "audio-normalize-downmix"),
+            (interpolation, "interpolation"),
+        ] {
+            if changed(field) {
+                m.set(name, &Value::Flag(cfg.flag(field)));
+            }
+        }
+        // libmpv reports "no" for the native format but rejects that value
+        // on a live handle. Leave the fresh handle untouched for automatic.
+        if first && cfg[audio_format] != 0 {
+            m.set(
+                "audio-format",
+                &Value::Str(["", "s16", "s32", "float"][cfg[audio_format]].into()),
+            );
+        } else if !first && changed(audio_format) {
+            s.notice = Some("采样格式将在重启 PvPlayer 后生效".into());
+        }
         if changed(alpha) {
             s.backdrop(Backdrop::ALL[cfg[alpha]]);
         }
@@ -265,6 +422,7 @@ impl App {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Hit {
     Page(usize),
+    Turn(i32),
     Fold(usize),
     Select(usize, usize),
     Reset,
@@ -273,6 +431,7 @@ enum Hit {
     Apply,
 }
 struct Editor {
+    part: usize,
     page: usize,
     draft: Prefs,
     applied: Prefs,
@@ -292,6 +451,7 @@ impl Editor {
         Self {
             draft,
             applied: draft,
+            part: 0,
             page,
             folded: [false; 2],
             pressed: None,
@@ -305,9 +465,24 @@ impl Editor {
             scale,
         }
     }
+    fn pages(&self) -> usize {
+        FIELDS
+            .iter()
+            .filter(|f| f.page == self.page)
+            .count()
+            .div_ceil(4)
+            .max(1)
+    }
     fn select(&mut self, cmd: Hit) -> bool {
         match cmd {
+            Hit::Turn(d) => {
+                self.part = (self.part as i32 + d).rem_euclid(self.pages() as i32) as usize;
+                self.focus = None;
+                self.change = None;
+                self.start = Instant::now();
+            }
             Hit::Page(i) => {
+                self.part = 0;
                 self.page = i;
                 self.focus = None;
                 self.start = Instant::now();
@@ -320,6 +495,7 @@ impl Editor {
                 self.folded[i] = !self.folded[i];
                 if self.folded[i] && self.page == i * 2 + 1 {
                     self.page = i * 2;
+                    self.part = 0;
                     self.focus = None;
                 }
             }
@@ -366,6 +542,7 @@ impl Editor {
         match k {
             27 => return true,
             13 => return self.select(Hit::Ok),
+            33 | 34 => return self.select(Hit::Turn(if k == 33 { -1 } else { 1 })),
             9 if n > 0 => {
                 self.focus = match self.focus {
                     None => Some(list[0]),
@@ -394,6 +571,9 @@ impl Editor {
                 }
             }
             _ => {}
+        }
+        if let Some(i) = self.focus.and_then(|k| list.iter().position(|v| *v == k)) {
+            self.part = i / 4;
         }
         false
     }
@@ -487,6 +667,30 @@ impl Editor {
             c.p.ink,
             false,
         );
+        let pages = self.pages();
+        if pages > 1 {
+            for (x, dir, glyph) in [(590, -1, "‹"), (688, 1, "›")] {
+                let r = R(x, 66, 32, 32);
+                self.hits.push((r, Hit::Turn(dir)));
+                c.round(
+                    r,
+                    9,
+                    if r.hit(self.mouse) {
+                        c.p.active
+                    } else {
+                        c.p.layer
+                    },
+                );
+                c.text(r, glyph, -20, c.p.ink, true);
+            }
+            c.mono(
+                R(622, 66, 66, 32),
+                &format!("{} / {}", self.part + 1, pages),
+                12,
+                c.p.dim,
+                true,
+            );
+        }
         if self.page == 8 {
             for (i, (label, key)) in [
                 ("打开文件 / 关闭播放", "F3   /   F4"),
@@ -494,12 +698,18 @@ impl Editor {
                 ("播放或暂停 / 全屏", "Space   /   Enter"),
                 ("后退一帧 / 前进一帧", "D   /   F"),
                 ("上一项 / 下一项", "PgUp   /   PgDn"),
-                ("时间码 / 跳至时间码", "C   /   Ctrl + G"),
-                ("播放信息 / 透明背景", "Tab   /   G"),
-                ("色彩管理 / 字幕 / 音轨", "H   /   S   /   A"),
-                ("审片 / 监看 / 对比 / 瞬切", "F8 / F9 / Ctrl+B / V"),
-                ("取样 / 监看 LUT", "X   /   U"),
-                ("帧批注 / 镜头色带", "N   /   K"),
+                ("减速 / 恢复 / 加速", "X  /  Z  /  C"),
+                ("定位 / 时间显示 / 透明底", "G  /  Shift+T  /  Shift+G"),
+                ("字幕 / 音轨 / 视频轨", "L  /  A  /  V"),
+                (
+                    "审片 / 监看 / 对比 / 瞬切",
+                    "F8  /  F9  /  Shift+B  /  Shift+V",
+                ),
+                (
+                    "取样 / 监看 LUT / 色带",
+                    "Ctrl+Shift+X  /  Shift+U  /  Shift+K",
+                ),
+                ("起止点 / 区段循环 / 截图", "[   ]   /  B  /  K"),
             ]
             .iter()
             .enumerate()
@@ -514,6 +724,8 @@ impl Editor {
             .iter()
             .enumerate()
             .filter(|(_, f)| f.page == self.page)
+            .skip(self.part * 4)
+            .take(4)
             .enumerate()
         {
             let stagger = (row.min(3) as f32) * 0.065;
@@ -701,10 +913,24 @@ pub fn open(owner: HWND, draft: Prefs, page: usize) {
         SetTimer(win, 1, 16, None);
     }
 }
+fn preview_theme(theme: usize, owner: HWND, dialog: HWND) {
+    skin::select(theme);
+    skin::frame(dialog, false);
+    skin::frame(owner, false);
+    unsafe {
+        InvalidateRect(owner, null(), 0);
+        InvalidateRect(dialog, null(), 0);
+    }
+}
 unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isize {
     unsafe {
         if msg == WM_CLOSE {
             let owner = GetWindow(win, GW_OWNER);
+            EDITOR.with(|cell| {
+                if let Some(e) = cell.borrow().as_ref() {
+                    preview_theme(e.applied[appearance], owner, win);
+                }
+            });
             EnableWindow(owner, 1);
             DestroyWindow(win);
             if !cfg!(test) {
@@ -716,6 +942,7 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
         let state = EDITOR.with(|cell| {
             let mut editor = cell.try_borrow_mut().ok()?;
             let e = editor.as_mut()?;
+            let old_theme = e.draft[appearance];
             let mut close = false;
             match msg {
                 WM_ERASEBKGND => return Some(1),
@@ -744,7 +971,7 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                     return Some(0);
                 }
                 WM_THEMECHANGED | WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
-                    skin::select(e.applied[appearance]);
+                    skin::select(e.draft[appearance]);
                     skin::frame(win, false);
                 }
                 WM_TIMER => {
@@ -754,6 +981,12 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                                 .is_none_or(|(_, _, at)| at.elapsed().as_millis() > 180))
                     {
                         KillTimer(win, 1);
+                    }
+                }
+                WM_MOUSEWHEEL => {
+                    if e.pages() > 1 {
+                        e.select(Hit::Turn(if (w >> 16) as i16 > 0 { -1 } else { 1 }));
+                        SetTimer(win, 1, 16, None);
                     }
                 }
                 WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {
@@ -783,6 +1016,9 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                 }
                 _ => return None,
             }
+            if old_theme != e.draft[appearance] {
+                preview_theme(e.draft[appearance], GetWindow(win, GW_OWNER), win);
+            }
             if close {
                 PostMessageW(win, WM_CLOSE, 0, 0);
             } else {
@@ -799,23 +1035,38 @@ pub(super) fn validate_layout(dc: HDC, folder: Option<&std::ffi::OsStr>) {
     editor.anim = false;
     for page in 0..PAGES.len() {
         editor.page = page;
+        editor.part = 0;
         let c = Canvas::new(dc, (WIDTH, HEIGHT), 1.);
         editor.paint(&c);
-        for (i, field) in FIELDS.iter().enumerate().filter(|(_, f)| f.page == page) {
-            assert!(
-                editor
-                    .hits
-                    .iter()
-                    .any(|(_, h)| matches!(h,Hit::Select(k,_) if *k==i)),
-                "{}",
-                field.key
-            );
+        for part in 0..editor.pages() {
+            editor.part = part;
+            editor.paint(&c);
+            for (i, field) in FIELDS
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| f.page == page)
+                .skip(4 * part)
+                .take(4)
+            {
+                assert!(
+                    editor
+                        .hits
+                        .iter()
+                        .any(|(_, h)| matches!(h,Hit::Select(k,_) if *k==i)),
+                    "{}",
+                    field.key
+                );
+            }
         }
+        editor.part = 0;
+        editor.paint(&c);
         if let Some(path) = folder
-            && matches!(page, 0 | 6 | 10)
+            && matches!(page, 0 | 6 | 7 | 10)
         {
             c.save_frame(PathBuf::from(path).join(if page == 0 {
                 "appearance.bgr"
+            } else if page == 7 {
+                "audio.bgr"
             } else if page == 10 {
                 "studio.bgr"
             } else {

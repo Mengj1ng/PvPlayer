@@ -43,6 +43,18 @@ pub struct PlayQueue {
 }
 
 impl PlayQueue {
+    /// Preserve playback order and the current cursor when adding a new batch.
+    pub fn append(&mut self, incoming: Self) -> usize {
+        let mut seen: HashSet<_> = self.items.iter().map(|p| dedup_key(p)).collect();
+        let before = self.items.len();
+        self.items.extend(
+            incoming
+                .items
+                .into_iter()
+                .filter(|p| seen.insert(dedup_key(p))),
+        );
+        self.items.len() - before
+    }
     pub fn select(&mut self, index: usize) -> bool {
         if index >= self.len() {
             return false;

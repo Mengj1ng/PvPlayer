@@ -337,15 +337,21 @@ impl App {
                 Channel::Rgb => "原色 RGB",
                 _ => "合成",
             };
-            self.v.banner = Some(format!(
-                "{ch}     {}     ·     监看 LUT   {}",
-                s.monitor.interpretation.label(&s.st.alpha),
-                if s.monitor.channel == Channel::AlphaOnly {
-                    "自动旁路".into()
-                } else {
-                    s.monitor.name()
-                }
-            ));
+            self.v.banner = Some([
+                format!(
+                    "{ch}     {}     ·     监看 LUT   {}",
+                    s.monitor.interpretation.label(&s.st.alpha),
+                    if s.monitor.channel == Channel::AlphaOnly {
+                        "自动旁路".into()
+                    } else {
+                        s.monitor.name()
+                    }
+                ),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+            ]);
         }
         if s.monitor.probing && s.st.pause && s.settled() && !s.scrubbing {
             if s.monitor

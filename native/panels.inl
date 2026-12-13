@@ -15,7 +15,7 @@
         const float u = UiScale();
         // Reserve a small strip at the very top so the "10k" nit label isn't clipped.
         const bool compact = count > 1 && area1.x-area0.x < 850*u;
-        ImVec2 scopeArea0 = ImVec2(area0.x, area0.y + (compact?32.f:5.f) * u);
+        ImVec2 scopeArea0 = ImVec2(area0.x, area0.y + (compact?32.f:39.f) * u);
 
         // Quad layout: when one column holds only fixed-aspect scopes
         // (vectorscope/CIE) and the other only stretchy ones, shift the
@@ -47,19 +47,20 @@
         }
         ImVec2 r0[4], r1[4]; LayoutRects(scopeArea0, area1, count, stacked, split, r0, r1);
         for (int i = 0; i < count; ++i)
-            g_panels[i].Draw(i, r0[i], r1[i], input, g_set, g_sdrWhiteNits, probe, uiB);
+        {
+            ImVec2 top=r0[i];
+            if(count>1 && r1[i].y-top.y>110*u) top.y+=30*u;
+            g_panels[i].Draw(i, top, r1[i], input, g_set, g_sdrWhiteNits, probe, uiB);
+        }
 
         // Panel borders.
         ImDrawList* dl = ImGui::GetWindowDrawList();
         for (int i = 0; i < count; ++i)
-            dl->AddRect(r0[i], r1[i], IM_COL32(60, 60, 60, 255));
+            dl->AddRect(r0[i], r1[i], IM_COL32(6, 7, 10, 255));
 
         // Per-panel combos sit right of each scope's left label margin (30px
         // for the waveform nit labels) so they never cover the numbers.
-        auto panelComboX = [&](int i) {
-            float ml = g_panels[i].Scope() ? g_panels[i].Scope()->GetMargins(g_set).l : 0.0f;
-            return (ml + 8.0f) * u;
-        };
+        auto panelComboX = [&](int) {return 7.f*u;};
 
         // Top-right strip geometry (the readout needs it to dodge the buttons).
         const float comboW = ScopeComboWidth(g_set.panelScope[0]);
@@ -92,12 +93,12 @@
         // Opaque widget backgrounds for the floating top strips (so they read
         // clearly over the scope graphs instead of being semi-transparent).
         auto pushOpaqueWidgets = [] {
-            ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.20f, 0.42f, 0.78f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.30f, 0.54f, 0.92f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0.16f, 0.36f, 0.70f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_FrameBg,        ImVec4(0.16f, 0.30f, 0.55f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.24f, 0.42f, 0.72f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_FrameBgActive,  ImVec4(0.28f, 0.48f, 0.80f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(.028f,.035f,.05f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(.018f,.119f,.105f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(.003f,.21f,.15f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_FrameBg,        ImVec4(.023f,.029f,.042f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(.041f,.055f,.073f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_FrameBgActive,  ImVec4(.013f,.126f,.09f, 1.0f));
         };
 
         // Top-right strip: (single layout) [scope combo] [Zoom] [1][2][4][Controls].
@@ -116,14 +117,23 @@
         ImGui::SameLine();
         }
         // Right-clicking 2 or 4 flips the stacked option (same as Controls > Layout).
-        if (ImGui::Button("1")) g_set.layout = LayoutMode::Single; ImGui::SameLine();
-        if (ImGui::Button("2")) g_set.layout = LayoutMode::SideBySide;
-        if (UiResetClicked()) g_set.layoutStacked = !g_set.layoutStacked;
-        UiTip("Right-click to flip between side-by-side and stacked (applies to the 2- and 4-panel layouts)."); ImGui::SameLine();
-        if (ImGui::Button("4")) g_set.layout = LayoutMode::Quad;
-        if (UiResetClicked()) g_set.layoutStacked = !g_set.layoutStacked;
-        UiTip("Right-click to flip between side-by-side and stacked (applies to the 2- and 4-panel layouts)."); ImGui::SameLine();
-        float ctrlBtnX = ImGui::GetCursorScreenPos().x;
+        ImGui::SetCursorScreenPos(ImVec2(area1.x-157*u,stripY));
+        if(count==1) ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(.002f,.158f,.125f,1));
+        if(ImGui::Button("1",ImVec2(20*u,21*u))) g_set.layout=LayoutMode::Single;
+        if(count==1) ImGui::PopStyleColor();
+
+        ImGui::SetCursorScreenPos(ImVec2(area1.x-134*u,stripY));
+        if(count==2) ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(.002f,.158f,.125f,1));
+        if(ImGui::Button("2",ImVec2(20*u,21*u))) g_set.layout=LayoutMode::SideBySide;
+        if(count==2) ImGui::PopStyleColor();
+        if(UiResetClicked()) g_set.layoutStacked=!g_set.layoutStacked;
+        ImGui::SetCursorScreenPos(ImVec2(area1.x-111*u,stripY));
+        if(count==4) ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(.002f,.158f,.125f,1));
+        if(ImGui::Button("4",ImVec2(20*u,21*u))) g_set.layout=LayoutMode::Quad;
+        if(count==4) ImGui::PopStyleColor();
+        if(UiResetClicked()) g_set.layoutStacked=!g_set.layoutStacked;
+        ImGui::SetCursorScreenPos(ImVec2(area1.x-85*u,stripY));
+        float ctrlBtnX=ImGui::GetCursorScreenPos().x;
         if (ImGui::Button("Controls")) g_showControls = !g_showControls;
         ImGui::PopStyleColor(6);
 

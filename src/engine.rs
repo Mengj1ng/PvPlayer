@@ -21,23 +21,34 @@ impl Backdrop {
         }
     }
     pub fn apply(self, mpv: &Mpv) {
+        let tiles = self == Self::Tiles;
         let color = match self {
             Self::White => "#ffffff",
             Self::Green => "#00ff00",
             _ => "#000000",
         };
-        mpv.set("background-color", &Value::Str(color.into()));
-        mpv.set(
-            "background",
-            &Value::Str(
-                if self == Self::Tiles {
+        for (key, v) in [
+            (
+                "background-tile-color-0",
+                if tiles { "#555860" } else { "#000000" },
+            ),
+            (
+                "background-tile-color-1",
+                if tiles { "#858894" } else { "#000000" },
+            ),
+            (
+                "border-background",
+                if matches!(self, Self::White | Self::Green) {
                     "tiles"
                 } else {
                     "color"
-                }
-                .into(),
+                },
             ),
-        );
+            ("background-color", color),
+            ("background", if tiles { "tiles" } else { "color" }),
+        ] {
+            mpv.set(key, &Value::Str(v.into()));
+        }
     }
 }
 fn player_options(id: &str, test: bool) -> Vec<(&'static str, &str)> {
@@ -75,6 +86,8 @@ fn player_options(id: &str, test: bool) -> Vec<(&'static str, &str)> {
         ("volume-max", "100"),
         ("osd-level", "1"),
         ("background", "tiles"),
+        ("border-background", "color"),
+        ("background-color", "#000000"),
         ("background-tile-size", "16"),
         ("background-tile-color-0", "#555860"),
         ("background-tile-color-1", "#858894"),

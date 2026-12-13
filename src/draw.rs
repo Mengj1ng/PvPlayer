@@ -388,13 +388,7 @@ impl Canvas {
         let scale = width as f32 / 1000.;
         let origin = (x as f32 - width as f32 * 0.5, y as f32 - width as f32 * 0.5);
         self.curves(origin, scale, &[MARK_0_0], self.p.bright);
-        self.curves(origin, scale, &[MARK_1_0, MARK_1_1, MARK_1_2], self.p.logo);
-        self.curves(
-            origin,
-            scale,
-            &[MARK_2_0, MARK_2_1],
-            if self.p.dark { 0xb3e868 } else { 0x83c841 },
-        );
+        self.curves(origin, scale, &[MARK_1_0], self.p.logo);
     }
     pub fn matches(&self, size: (i32, i32), scale: f32) -> bool {
         self.size == size && self.scale == scale && self.p == skin::current()

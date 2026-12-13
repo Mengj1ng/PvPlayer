@@ -18,6 +18,19 @@ pub(super) struct Display {
     pub mouse: Mouse,
     pub gain: usize,
     pub legacy: bool,
+    pub dpi: i32,
+    pub large: bool,
+    pub period: u64,
+    pub precision: usize,
+    pub aa: usize,
+}
+impl Display {
+    fn px(self, v: i32) -> i32 {
+        (v as f32 * self.dpi.max(1000) as f32 / 1000.).round() as i32
+    }
+    pub fn pixels(self) -> (i32, i32) {
+        (self.px(self.area.2), self.px(self.area.3))
+    }
 }
 
 type Render = unsafe extern "C" fn(*const i32, *const u8, *mut u8) -> i32;
@@ -48,7 +61,7 @@ impl Gpu {
             if module.is_null() {
                 return None;
             }
-            let Some(addr) = GetProcAddress(module, c"pv_scopes_v1".as_ptr().cast()) else {
+            let Some(addr) = GetProcAddress(module, c"pv_scopes_v2".as_ptr().cast()) else {
                 FreeLibrary(module);
                 return None;
             };
@@ -62,12 +75,13 @@ impl Gpu {
     pub fn draw(&mut self, pixels: &[u8], size: [usize; 3], s: Input) -> Option<(Vec<u8>, i32)> {
         let [width, height, pitch] = size;
         let Display {
-            area: R(x, y, w, h),
+            area: R(x, y, ..),
             video,
             mouse,
             gain,
             ..
         } = s.display;
+        let (w, h) = s.display.pixels();
         let row = width * if s.depth { 8 } else { 4 };
         if !(240..=4096).contains(&w)
             || !(120..=4096).contains(&h)
@@ -106,16 +120,33 @@ impl Gpu {
             s.wide as i32,
             w,
             h,
-            mx - x,
-            my - y,
+            s.display.px(mx - x),
+            s.display.px(my - y),
             mouse.down,
             mouse.wheel,
             probe.0,
             probe.1,
             gain as i32,
+            s.display.dpi,
+            if s.full || s.display.aa == 2 || (s.display.aa == 1 && w * h < 240000) {
+                2
+            } else {
+                1
+            },
+            s.display.large as i32,
+            if s.full || s.display.aa == 2 {
+                100
+            } else if s.display.aa == 0 {
+                200
+            } else {
+                ((width * height) as f64 / 1200000.)
+                    .sqrt()
+                    .clamp(1., 4.)
+                    .mul_add(100., 0.) as i32
+            },
         ];
         let mut buf = vec![0u8; 4 * w as usize * h as usize];
-        // SAFETY: 15 consecutive 32-bit fields, validated input stride and
+        // SAFETY: 19 consecutive 32-bit fields, validated input stride and
         // tightly packed output. Pointers are borrowed until the call returns.
         let count = unsafe { (self.render)(args.as_ptr(), pixels.as_ptr(), buf.as_mut_ptr()) };
         matches!(count, 1 | 2 | 4).then_some((buf, count))

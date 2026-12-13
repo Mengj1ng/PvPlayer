@@ -16,11 +16,9 @@ function New-CurvePath([string]$Data) {
     }
     return $path
 }
-$tile=New-CurvePath 'M 500 18 C 897 18 982 103 982 500 C 982 897 897 982 500 982 C 103 982 18 897 18 500 C 18 103 103 18 500 18 Z'
-$mint=New-CurvePath $svg.svg.path[0].d
-$wave=New-CurvePath $svg.svg.path[1].d
-$star=New-CurvePath $svg.svg.path[2].d
-$colors=@('#FFF8E6','#FFAC32','#009F86','#83C841') | ForEach-Object { [Drawing.SolidBrush]::new([Drawing.ColorTranslator]::FromHtml($_)) }
+$tile=New-CurvePath $svg.svg.path[0].d
+$play=New-CurvePath $svg.svg.path[1].d
+$colors=@($svg.svg.path[0].fill,$svg.svg.path[1].fill) | ForEach-Object { [Drawing.SolidBrush]::new([Drawing.ColorTranslator]::FromHtml($_)) }
 $sizes=16,20,24,32,40,48,64,96,128,256
 $streams=@()
 foreach ($n in $sizes) {
@@ -31,9 +29,7 @@ foreach ($n in $sizes) {
     $g.SmoothingMode='AntiAlias'
     $g.ScaleTransform(($high/1000.0),($high/1000.0))
     $g.FillPath($colors[0],$tile)
-    $g.FillPath($colors[1],$mint)
-    $g.FillPath($colors[2],$wave)
-    $g.FillPath($colors[3],$star)
+    $g.FillPath($colors[1],$play)
     $g.Dispose()
     $bitmap=[Drawing.Bitmap]::new($n,$n)
     $g=[Drawing.Graphics]::FromImage($bitmap)
@@ -65,4 +61,4 @@ try {
         $pos+=$streams[$i].Length
     }
     foreach($s in $streams){$writer.Write($s.ToArray());$s.Dispose()}
-}finally{$writer.Dispose();$tile.Dispose();$mint.Dispose();$wave.Dispose();$star.Dispose();foreach($brush in $colors){$brush.Dispose()}}
+}finally{$writer.Dispose();$tile.Dispose();$play.Dispose();foreach($brush in $colors){$brush.Dispose()}}

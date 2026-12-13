@@ -40,7 +40,7 @@ struct Worker {
     rx: mpsc::Receiver<Option<Chart>>,
 }
 impl Worker {
-    fn new() -> Self {
+    fn new(wake: usize) -> Self {
         let (tx, job) = mpsc::sync_channel::<Job>(1);
         let (done, rx) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
@@ -48,6 +48,11 @@ impl Worker {
             while let Ok((frame, input)) = job.recv() {
                 if done.send(analyze(frame, input, &mut gpu)).is_err() {
                     break;
+                }
+                if wake != 0 {
+                    unsafe {
+                        PostMessageW(wake as HWND, WAKE, 0, 0);
+                    }
                 }
             }
         });
@@ -57,6 +62,7 @@ impl Worker {
 #[derive(Default)]
 pub struct Scopes {
     pub legacy: bool,
+    wake: usize,
     area: R,
     mouse: Mouse,
     down: i32,
@@ -73,7 +79,7 @@ pub struct Scopes {
     computing: bool,
     pub gain: usize,
     pub revision: u64,
-    sent: Option<Instant>,
+    next_due: Option<Instant>,
     refresh: Option<Instant>,
     fallback: bool,
     failed: bool,
@@ -127,12 +133,13 @@ impl Scopes {
         self.pos = None;
         self.failed = false;
         self.refresh = None;
-        self.sent = None;
+        self.next_due = None;
     }
     pub fn invalidate(&mut self) {
         if self.active && !self.frozen {
             self.epoch += 1;
             self.pos = None;
+            self.next_due = None;
             self.refresh = Some(Instant::now());
         }
     }
@@ -149,7 +156,7 @@ impl Scopes {
             self.pos = None;
             return;
         }
-        let worker = self.worker.get_or_insert_with(Worker::new);
+        let worker = self.worker.get_or_insert_with(|| Worker::new(self.wake));
         self.computing = worker.tx.try_send((result, input)).is_ok();
         if !self.computing {
             self.worker = None;
@@ -203,26 +210,28 @@ impl Scopes {
             return false;
         }
         let ms = if self.failed {
-            1800
+            1_800_000
         } else if paused {
-            20
+            20_000
         } else if self.slow {
-            180
+            180_000
         } else if high {
-            80
+            display.period.max(66_667)
         } else {
-            32
+            display.period
         };
-        if self
-            .sent
-            .is_some_and(|t| t.elapsed() < Duration::from_millis(ms))
+        let now = Instant::now();
+        if self.next_due.is_some_and(|t| now < t)
             || self
                 .refresh
                 .is_some_and(|t| t.elapsed() < Duration::from_millis(85))
         {
             return false;
         }
-        let depth = !self.fallback && (paused || (!high && w * h < 800000));
+        let depth = !self.fallback
+            && (paused
+                || display.precision == 1
+                || (display.precision == 0 && !high && w * h < 800000));
         self.pending = Some(Input {
             display,
             wide: st.out_prim == "bt.2020",
@@ -242,7 +251,11 @@ impl Scopes {
                 _ => "≈2.4",
             },
         });
-        self.sent = Some(Instant::now());
+        // Deadline pacing keeps a late Windows timer tick from slowing every
+        // subsequent frame. Skip missed work instead of accumulating jobs.
+        let period = Duration::from_micros(ms);
+        let base = self.next_due.unwrap_or(now).max(now - period / 3);
+        self.next_due = Some(base + period);
         self.pos = Some(st.time());
         m.command(
             REPLY,
@@ -332,6 +345,7 @@ impl App {
             && unsafe { IsIconic(self.win) == 0 };
         let settled = s.settled() && !s.scrubbing;
         let scope = &mut s.scopes;
+        scope.wake = self.win as usize;
         if scope.active != show {
             scope.reset();
             scope.active = show;
@@ -363,6 +377,11 @@ impl App {
                 mouse: scope.events.front().copied().unwrap_or(mouse),
                 gain: scope.gain,
                 legacy: scope.legacy,
+                dpi: (self.v.scale * 1000.).round() as i32,
+                large: self.prefs.flag(prefs::scope_light),
+                period: [66_667, 41_667, 33_333][self.prefs[prefs::scope_rate]],
+                precision: self.prefs[prefs::scope_quality],
+                aa: self.prefs[prefs::scope_aa],
             };
             if scope.request(&s.m, &s.st, display) {
                 scope.events.pop_front();
@@ -706,9 +725,9 @@ impl View {
             );
         }
         if native && let Some(data) = &state.current {
-            let a = data.sample.display.area;
+            let (pw, ph) = data.sample.display.pixels();
             c.rect(R(x, y + 42, w, h - 78), 0x191919);
-            c.bitmap(R(x + d, y + 42, w, h - 78), a.2, a.3, &data.image[0]);
+            c.bitmap(R(x + d, y + 42, w, h - 78), pw, ph, &data.image[0]);
             let label = format!(
                 "A   {}   {}   ·   {}   ·   {}",
                 if data.sample.wide { "2020" } else { "709" },

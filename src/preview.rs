@@ -120,7 +120,12 @@ impl Preview {
         }
     }
     pub fn request(&mut self, path: &Path, seconds: f64, duration: f64) {
-        if self.entered.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(75) {
+        self.preview_at(path, seconds, duration, false);
+    }
+    pub fn preview_at(&mut self, path: &Path, seconds: f64, duration: f64, drag: bool) {
+        if !drag
+            && self.entered.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(65)
+        {
             return;
         }
         if !self.active || (self.at - seconds).abs() > 0.0001 {
@@ -131,9 +136,10 @@ impl Preview {
         let period = (duration / 1800.).clamp(0.125, 2.);
         let bucket = (seconds / period).floor() as u64;
         let exact = !self.limited
-            && self
-                .settled
-                .is_some_and(|x| x.elapsed() >= Duration::from_millis(380));
+            && (drag
+                || self
+                    .settled
+                    .is_some_and(|x| x.elapsed() >= Duration::from_millis(110)));
         let key = (
             self.generation,
             if exact {
@@ -219,6 +225,9 @@ pub(crate) fn wait(m: &mut Mpv, shot: bool) -> Option<Value> {
     None
 }
 fn make(path: &Path) -> Option<Mpv> {
+    make_scaled(path, false)
+}
+fn make_scaled(path: &Path, strip: bool) -> Option<Mpv> {
     if !path.is_file() {
         return None;
     }
@@ -234,15 +243,19 @@ fn make(path: &Path) -> Option<Mpv> {
             ("sub-auto", "no"),
             ("pause", "yes"),
             ("keep-open", "yes"),
-            ("vd-lavc-threads", "4"),
-            ("vd-lavc-skiploopfilter", "all"),
+            ("vd-lavc-threads", if strip { "2" } else { "4" }),
+            ("vd-lavc-skiploopfilter", if strip { "none" } else { "all" }),
             ("hwdec", "no"),
             ("demuxer-max-bytes", "12MiB"),
             ("demuxer-readahead-secs", "0.15"),
             ("demuxer-max-back-bytes", "2MiB"),
             (
                 "vf",
-                "lavfi=[scale=224:126:force_original_aspect_ratio=decrease:flags=fast_bilinear]",
+                if strip {
+                    "lavfi=[scale=96:54:force_original_aspect_ratio=decrease:flags=area]"
+                } else {
+                    "lavfi=[scale=224:126:force_original_aspect_ratio=decrease:flags=fast_bilinear]"
+                },
             ),
         ],
     )
@@ -297,84 +310,195 @@ fn get_frame(m: &mut Mpv, t: f64, exact: bool) -> Option<Image> {
     })
 }
 
-// A separate, bounded queue. Only request a single idle frame at a time.
-// The cache contains colors, never full-sized source frames.
-const BINS: usize = 96;
+// Build a sparse whole-clip overview first, then refine at frame-centre
+// timestamps. A bounded channel decouples decoder throughput from WM_TIMER.
+#[derive(Default)]
 pub struct Strip {
-    worker: Option<Worker>,
-    pub colors: [Option<u32>; BINS],
-    next: usize,
-    busy: bool,
+    pub colors: Vec<Option<u32>>,
+    pub raster: Vec<u8>,
     generation: u64,
+    receiver: Option<Receiver<(usize, Option<u32>)>>,
+    throttle: Arc<std::sync::atomic::AtomicU8>,
+    pub done: usize,
+    resolution: usize,
 }
-impl Default for Strip {
-    fn default() -> Self {
-        Self {
-            worker: None,
-            colors: [None; BINS],
-            next: 0,
-            busy: false,
-            generation: 0,
+fn order(n: usize) -> Vec<usize> {
+    let mut seen = vec![false; n];
+    let mut samples = Vec::with_capacity(n);
+    let mut level = 24.min(n);
+    while level > 0 {
+        for i in 0..level {
+            let j = (2 * i + 1) * n / (2 * level);
+            if !seen[j] {
+                seen[j] = true;
+                samples.push(j);
+            }
         }
+        if level == n {
+            break;
+        }
+        level = (level * 2).min(n);
+    }
+    samples
+}
+fn stripe(image: Image) -> u32 {
+    let mut sum = [0u64; 3];
+    for p in image.pixels.as_chunks::<4>().0 {
+        for k in 0..3 {
+            sum[k] += p[2 - k] as u64;
+        }
+    }
+    let n = (image.pixels.len() / 4).max(1) as u64;
+    sum.into_iter()
+        .fold(0, |col, c| (col << 8) | ((c + n / 2) / n) as u32)
+}
+impl Drop for Strip {
+    fn drop(&mut self) {
+        self.throttle
+            .store(255, std::sync::atomic::Ordering::Release);
     }
 }
 impl Strip {
-    pub fn tick(&mut self, id: u64, path: Option<&Path>, duration: f64, idle: bool) -> bool {
-        if id != self.generation {
-            *self = Self {
-                generation: id,
-                ..Default::default()
-            };
+    pub fn busy(&self) -> bool {
+        self.receiver.is_some()
+    }
+    pub fn tick(
+        &mut self,
+        id: u64,
+        path: Option<&Path>,
+        dur: f64,
+        fps: f64,
+        resolution: usize,
+        pace: u8,
+    ) -> bool {
+        use std::sync::atomic::Ordering;
+        if id != self.generation || self.resolution != resolution {
+            *self = Self::default();
+            self.generation = id;
+            self.resolution = resolution;
         }
-        let mut dirty = false;
-        if let Some(w) = &self.worker
-            && let Ok(f) = w.rx.try_recv()
-        {
-            self.busy = false;
-            if let Some(image) = f.image {
-                let mut rgb = [0u64; 3];
-                let mut n = 0;
-                for px in image.pixels.as_chunks::<4>().0.iter().step_by(7) {
-                    for k in 0..3 {
-                        rgb[k] += px[2 - k] as u64;
-                    }
-                    n += 1;
-                }
-                if let Some(n) = std::num::NonZeroU64::new(n) {
-                    self.colors[f.key.1 as usize] =
-                        Some(((rgb[0] / n) << 16 | (rgb[1] / n) << 8 | (rgb[2] / n)) as u32);
-                }
-                dirty = true;
-            }
-        }
-        if self.next >= BINS && !self.busy {
-            self.worker = None;
-            return dirty;
-        }
-        if !self.busy
-            && idle
-            && duration > 0.
+        self.throttle.store(pace, Ordering::Release);
+        if self.colors.is_empty()
+            && dur > 0.
+            && pace < 254
             && let Some(path) = path
         {
-            let w = self.worker.get_or_insert_with(Worker::spawn);
-            let i = self.next;
-            *w.latest.lock().unwrap() = Some(Request {
-                key: (id, i as u64, true),
-                path: path.into(),
-                t: duration * (i as f64 + 0.5) / BINS as f64,
+            let n = resolution.min(if fps > 0. {
+                (dur * fps).round().max(1.) as usize
+            } else {
+                resolution
             });
-            self.busy = w.signal.try_send(()).is_ok();
-            if self.busy {
-                self.next += 1;
+            self.colors.resize(n, None);
+            let (tx, rx) = mpsc::sync_channel(24);
+            self.receiver = Some(rx);
+            let gate = self.throttle.clone();
+            let file = path.to_owned();
+            std::thread::spawn(move || {
+                let mut decoder = None;
+                for j in order(n) {
+                    loop {
+                        let pause = gate.load(Ordering::Acquire);
+                        if pause == 255 {
+                            return;
+                        }
+                        if pause != 254 {
+                            if pause > 0 {
+                                std::thread::sleep(Duration::from_millis(pause as u64));
+                            }
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(32));
+                    }
+                    let t = (j as f64 + 0.5) * dur / n as f64;
+                    let at = if fps >= 1. {
+                        (t * fps).floor().min((dur * fps).round() - 1.).max(0.) / fps
+                    } else {
+                        t
+                    };
+                    if decoder.is_none() {
+                        decoder = make_scaled(&file, true);
+                    }
+                    let color = decoder
+                        .as_mut()
+                        .and_then(|m| get_frame(m, at, true))
+                        .map(stripe);
+                    if color.is_none() {
+                        decoder = None;
+                    }
+                    if tx.send((j, color)).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+        let before = self.done;
+        if let Some(rx) = &self.receiver {
+            loop {
+                match rx.try_recv() {
+                    Ok((i, c)) => {
+                        self.colors[i] = c;
+                        self.done += 1;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.receiver = None;
+                        break;
+                    }
+                }
+            }
+            if self.done == self.colors.len() {
+                self.receiver = None;
             }
         }
-        dirty
+        if self.done == before {
+            return false;
+        }
+        // Fill to the nearest measured column, never blend across a hard cut.
+        self.raster.clear();
+        let mut right = self
+            .colors
+            .iter()
+            .enumerate()
+            .filter_map(|(j, c)| c.map(|v| (j, v)))
+            .peekable();
+        let mut left = None;
+        for i in 0..self.colors.len() {
+            if right.peek().is_some_and(|(j, _)| *j == i) {
+                left = right.next();
+            }
+            let color = match (left, right.peek().copied()) {
+                (Some((a, c)), Some((b, d))) => {
+                    if i - a <= b - i {
+                        c
+                    } else {
+                        d
+                    }
+                }
+                (Some((_, c)), _) | (_, Some((_, c))) => c,
+                _ => return true,
+            };
+            self.raster.extend(color.to_le_bytes());
+        }
+        true
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn strip_covers_all_frames_without_duplicate_decodes() {
+        for n in [0, 1, 23, 24, 25, 72, 383, 384, 519, 768, 1536] {
+            let mut indices = order(n);
+            if n >= 24 {
+                for (i, col) in indices[..24].iter().enumerate() {
+                    assert!((*col * 24).abs_diff(i * n + n / 2) <= 24);
+                }
+            }
+            indices.sort_unstable();
+            assert_eq!(indices, (0..n).collect::<Vec<_>>());
+        }
+    }
     #[test]
     #[ignore = "needs libmpv and fixtures"]
     fn lazy_and_cached() {

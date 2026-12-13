@@ -47,9 +47,9 @@ bool          g_showControls = false;
 float         g_sdrWhiteNits = 200.0f;    // captured monitor (scope math)
 float         g_ctrlAlpha = 1.0f;         // floating-controls fade (1 = fully visible)
 bool g_controlsRescale=true;
-static void ApplyUiScale(float s) {
+static void ApplyUiScale(float s,bool large=false) {
     UiScale() = s;
-    BuildUiFonts(ImGui::GetIO(), s);
+    BuildUiFonts(ImGui::GetIO(), s,large?16.f:14.f);
     ImGui_ImplDX11_InvalidateDeviceObjects();  // font atlas re-uploads next frame
 
     // Fresh style then scale: ScaleAllSizes compounds, so never rescale in place.
@@ -60,6 +60,12 @@ static void ApplyUiScale(float s) {
     st.HoverFlagsForTooltipMouse = ImGuiHoveredFlags_Stationary | ImGuiHoveredFlags_DelayNormal;
     st.HoverDelayNormal = 0.55f;
     st.HoverStationaryDelay = 0.25f;
+    st.FrameRounding=5.f; st.PopupRounding=6.f; st.WindowRounding=8.f;
+    st.Colors[ImGuiCol_Text]=ImVec4(.89f,.92f,.94f,1);
+    st.Colors[ImGuiCol_CheckMark]=ImVec4(.33f,.89f,.77f,1);
+    st.Colors[ImGuiCol_Header]=ImVec4(.09f,.34f,.31f,1);
+    st.Colors[ImGuiCol_HeaderHovered]=ImVec4(.12f,.45f,.4f,1);
+    st.Colors[ImGuiCol_SliderGrab]=ImVec4(.33f,.89f,.77f,1);
     st.ScaleAllSizes(s);
     ImGui::GetStyle() = st;
     g_controlsRescale = true;  // ImGuiCond_FirstUseEver won't re-size it, so we do
