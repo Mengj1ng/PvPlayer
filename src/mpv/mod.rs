@@ -177,9 +177,9 @@ impl Mpv {
             let (n, v) = (cstring(name), cstring(value));
             let code = unsafe { (api.mpv_set_option_string)(handle, n.as_ptr(), v.as_ptr()) };
             if code == sys::MPV_ERROR_OPTION_NOT_FOUND {
-                log::info!("mpv option {name} is not known to this build");
+                eprintln!("mpv option {name} is not known to this build");
             } else if code < 0 {
-                log::warn!("mpv option {name}={value}: {}", mpv.error_string(code));
+                eprintln!("mpv option {name}={value}: {}", mpv.error_string(code));
             }
         }
         let code = unsafe { (api.mpv_initialize)(handle) };
@@ -215,7 +215,7 @@ impl Mpv {
         ptrs.push(std::ptr::null());
         let code = unsafe { (self.api.mpv_command_async)(self.handle, id, ptrs.as_mut_ptr()) };
         if code < 0 {
-            log::warn!("mpv command {args:?}: {}", self.error_string(code));
+            eprintln!("mpv command {args:?}: {}", self.error_string(code));
         }
     }
 
@@ -260,7 +260,7 @@ impl Mpv {
             }
         };
         if code < 0 {
-            log::warn!("mpv set {name}: {}", self.error_string(code));
+            eprintln!("mpv set {name}: {}", self.error_string(code));
             self.set_answered(id);
         }
     }
@@ -295,7 +295,7 @@ impl Mpv {
         let n = cstring(name);
         let code = unsafe { (self.api.mpv_observe_property)(self.handle, id, n.as_ptr(), format) };
         if code < 0 {
-            log::warn!("mpv observe {name}: {}", self.error_string(code));
+            eprintln!("mpv observe {name}: {}", self.error_string(code));
         }
     }
 
@@ -345,7 +345,7 @@ impl Mpv {
             sys::MPV_EVENT_SET_PROPERTY_REPLY => {
                 let name = self.set_answered(event.reply_userdata);
                 if let Some(e) = &error {
-                    log::warn!("mpv set {}: {e}", name.as_deref().unwrap_or("?"));
+                    eprintln!("mpv set {}: {e}", name.as_deref().unwrap_or("?"));
                 }
                 Event::Other(event.event_id)
             }
@@ -495,7 +495,7 @@ impl RenderContext {
         let flags = unsafe { (self.api.mpv_render_context_update)(self.ctx) };
         let unknown = flags & !sys::MPV_RENDER_UPDATE_FRAME;
         if unknown != 0 && !UNKNOWN_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            log::debug!("mpv_render_context_update: unknown bits {unknown:#x}");
+            eprintln!("mpv_render_context_update: unknown bits {unknown:#x}");
         }
         flags & sys::MPV_RENDER_UPDATE_FRAME != 0
     }
@@ -529,7 +529,7 @@ impl RenderContext {
         ];
         let code = unsafe { (self.api.mpv_render_context_render)(self.ctx, params.as_mut_ptr()) };
         if code < 0 {
-            log::warn!(
+            eprintln!(
                 "mpv_render_context_render: {}",
                 error_string(self.api, code)
             );
@@ -558,7 +558,7 @@ impl RenderContext {
         ];
         let code = unsafe { (self.api.mpv_render_context_render)(self.ctx, params.as_mut_ptr()) };
         if code < 0 {
-            log::warn!(
+            eprintln!(
                 "mpv_render_context_render (skipped): {}",
                 error_string(self.api, code)
             );
