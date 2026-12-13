@@ -1,6 +1,6 @@
 # 第三方代码与运行组件
 
-此工作区中的构建用于本地开发与验证。PvPlayer 0.5.0 含 Argus 改编代码，Rust 主程序按 GNU Affero General Public License 第 3 版或更高版本提供，不提供担保。上游组件保留原有许可。用户可在该许可条款下复制、修改及再分发组合应用。许可全文随附，便携目录的 source 包含对应播放器源码与构建材料。
+此工作区中的构建用于本地开发与验证。PvPlayer 0.6.0 含 Argus 改编代码，Rust 主程序按 GNU Affero General Public License 第 3 版或更高版本提供，不提供担保。上游组件保留原有许可。用户可在该许可条款下复制、修改及再分发组合应用。许可全文随附，便携目录的 source 包含对应播放器源码与构建材料。
 
 |组件|来源及改动|声明|
 |---|---|---|
@@ -9,7 +9,7 @@
 |MetalMPV|[525084e](https://github.com/Fan4Metal/metalmpv/tree/525084ec5af2020199518a8ed234e035e0a7862d/src/mpv)，src/mpv 目录。日志宏改为标准错误输出，接入本地宽字符串转换。|[MIT](notices/MetalMPV-MIT.txt)|
 |FastPlay|[964553f](https://github.com/CalvinSturm/FastPlay/tree/964553f6e25f0a2c769b9a723a48fb37caae7eb2/src/app)，src/app 中的 play_queue 和 media_ext。扩展选择索引、媒体与字幕格式及测试。|[MIT](notices/FastPlay-MIT.txt)|
 |windows-sys 0.61.2、windows-link 0.2.1|[Microsoft windows-rs](https://github.com/microsoft/windows-rs)，版本和哈希见 Cargo.lock。|[MIT](notices/windows-rs-MIT.txt)|
-|Shadetail / HDRScopes|[v1.0.7](https://github.com/Shadetail/HDRScopes/tree/v1.0.7)，2026-12-14 接入原版 D3D11 计算、探针、绘图与控件。保留独立的 PvScopes.dll。移除桌面采集、更新检查和独立窗口，接入视频输入，调整小尺寸采样和布局。详见仓库 native/README.md。|[GPLv3](notices/HDRScopes-GPL-3.0.txt)|
+|Shadetail / HDRScopes|[v1.0.7](https://github.com/Shadetail/HDRScopes/tree/v1.0.7)，2026-12-14 接入原版 D3D11 计算、探针、绘图与控件。保留独立的 PvScopes.dll。移除桌面采集、更新检查和独立窗口，接入视频输入，调整小尺寸采样、布局与 DPI 字体，运行时使用 Windows 系统字体。详见仓库 native/README.md。|[GPLv3](notices/HDRScopes-GPL-3.0.txt)|
 |Dear ImGui、SKIV|随 HDRScopes 的 ImGui 1.90.6 和 imstb 文件，SKIV 颜色转换归属保留在 shaders/colorspaces.hlsli。|[ImGui MIT](notices/ImGui-MIT.txt) · [上游声明](notices/HDRScopes.md)|
 |COOLJAPAN OU / OxiMedia|[oximedia-scopes](https://github.com/cool-japan/oximedia/tree/main/crates/oximedia-scopes) 的 overlay、preview_downsample 片段用于 Rust 基础视图。src/oxi.rs 给出 blob ID 和改动。|[Apache 2.0](notices/OxiMedia-Apache-2.0.txt)|
 |LLVM 工具链|[llvm-mingw 20261202](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261202) 构建 C++ 模块，链接静态 C++ 运行库。|[LLVM 许可](notices/LLVM.txt)|
