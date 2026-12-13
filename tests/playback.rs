@@ -174,3 +174,77 @@ fn desktop_playback() {
         DestroyWindow(host);
     }
 }
+
+fn test_host(w:i32,h:i32)->*mut std::ffi::c_void{
+    let host=unsafe {CreateWindowExW(0,wide("STATIC").as_ptr(),null_mut(),WS_POPUP|WS_CLIPCHILDREN,0,0,w,h,null_mut(),null_mut(),null_mut(),null_mut())};
+    assert!(!host.is_null());host
+}
+fn wait_frame(m:&mut Mpv){
+    pump(m,|e|matches!(e,Event::PlaybackRestart));
+}
+#[test]
+#[ignore="set LUMA_BENCH=1 with stress fixtures available"]
+fn stress(){
+    if std::env::var_os("LUMA_BENCH").is_none(){return;}
+    let host=test_host(1920,1080);
+    for file in ["4k60.mov","8k24.mp4","4k-alpha.mov"]{
+        let path=Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/stress").join(file);
+        assert!(path.exists());
+        let mut times=vec![];
+        let mut jumps=vec![];
+        let mut quick=vec![];
+        for run in 0..3 {
+            let start=Instant::now();
+            let mut m=engine::player(host as isize,true).unwrap();
+            engine::load(&m,&path,50);
+            wait_frame(&mut m);
+            times.push(start.elapsed().as_millis());
+            if run<2{continue}
+            let props=["width","height","container-fps","hwdec-current","video-params/pixelformat","video-params/primaries","video-params/gamma","video-target-params/gamma","video-out-params/gamma","time-pos","current-vo"].map(|key|prop(&mut m,key));
+            eprintln!("META {file} {props:?}");
+            let drops=|m:&mut Mpv|["frame-drop-count","decoder-frame-drop-count"].map(|key|prop(m,key).parse::<i64>().unwrap_or(0));
+            let before=drops(&mut m);let now=Instant::now();
+            m.set("pause",&Value::Flag(false));
+            while now.elapsed()<Duration::from_secs(6){let _=prop(&mut m,"time-pos");std::thread::sleep(Duration::from_millis(33));}
+            m.set("pause",&Value::Flag(true));
+            let play=prop(&mut m,"time-pos");
+            let wall=now.elapsed().as_secs_f64();
+            let after=drops(&mut m);
+            eprintln!("PLAY {file} wall={wall:.3}s media={play}s vo_drop={} decoder_drop={}",after[0]-before[0],after[1]-before[1]);
+            for mode in ["absolute+keyframes","absolute+exact"]{
+                for target in [17.24,1.80,29.50,8.35,35.72,3.22,13.82,21.5,32.37]{
+                    let start=Instant::now();
+                    m.command(60,&["seek",&target.to_string(),mode]);wait_frame(&mut m);
+                    let elapsed=start.elapsed().as_millis();
+                    if mode=="absolute+exact"{
+                        jumps.push(elapsed);
+                        let real=prop(&mut m,"time-pos").parse::<f64>().unwrap();
+                        assert!((real-target).abs()<0.06,"{real} vs {target}");
+                    }else{quick.push(elapsed);}
+                }
+            }
+        }
+        times.sort();jumps.sort();quick.sort();
+        eprintln!("RESULT {file} first={times:?} key={quick:?} exact={jumps:?}");
+    }
+    unsafe{DestroyWindow(host);}
+}
+#[test]
+#[ignore="set LUMA_EXTRA=1 with scripts/extra-fixtures.ps1"]
+fn formats(){
+    if std::env::var_os("LUMA_EXTRA").is_none(){return;}
+    let host=test_host(640,360);
+    let mut m=engine::player(host as isize,true).unwrap();
+    for file in ["prores422.mov","dnxhr.mxf","cineform.mov","ffv1.mkv","h264.ts","mpeg2.mpg","mjpeg.avi","wmv2.wmv","hlg10.mkv","hdr10.mp4"]{
+        let path=Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/extra").join(file);
+        engine::load(&m,&path,52);wait_frame(&mut m);
+        let props=["video-format","video-params/pixelformat","video-params/primaries","video-params/gamma","video-params/colormatrix","video-params/colorlevels","video-target-params/gamma","video-params/max-luma","video-params/max-cll","metadata/by-key/timecode","video-frame-info/timecode","current-tracks/video/tags/timecode","video-params/hw-pixelformat"].map(|key|prop(&mut m,key));
+        eprintln!("extra {file} {props:?}");
+        assert!(!props[0].is_empty());
+        m.command(90,&["seek","0.8","absolute+exact"]); wait_frame(&mut m);
+        m.set("pause",&Value::Flag(false));std::thread::sleep(Duration::from_millis(260));
+        assert!(prop(&mut m,"time-pos").parse::<f64>().unwrap()>0.88);
+        m.set("pause",&Value::Flag(true));
+    }
+    drop(m);unsafe{DestroyWindow(host);}
+}
