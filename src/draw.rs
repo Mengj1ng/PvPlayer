@@ -1,6 +1,6 @@
 //! Double-buffered Win32 drawing. Coordinates are 96 dpi logical pixels.
 use lumaplayer::win::wide;
-use std::ptr::null_mut;
+use std::{cell::RefCell, collections::HashMap, ptr::null_mut};
 use windows_sys::Win32::{
     Foundation::RECT,
     Graphics::{Gdi::*, GdiPlus::*},
@@ -8,10 +8,10 @@ use windows_sys::Win32::{
 
 pub const INK: u32 = 0xf2f5ff;
 pub const DIM: u32 = 0x9199ad;
-pub const ACCENT: u32 = 0x9faaff;
-pub const MINT: u32 = 0x6be3d0;
-pub const BAR: u32 = 0x171a23;
-pub const HOT: u32 = 0x2a3040;
+pub const ACCENT: u32 = 0x71e5bf;
+pub const MINT: u32 = 0x72dfc0;
+pub const BAR: u32 = 0x17191f;
+pub const HOT: u32 = 0x2a2e35;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct R(pub i32, pub i32, pub i32, pub i32);
@@ -30,6 +30,7 @@ pub struct Canvas {
     g: *mut GpGraphics,
     scale: f32,
     size: (i32, i32),
+    fonts: RefCell<HashMap<(i32, bool), HFONT>>,
 }
 impl Canvas {
     pub fn new(target: HDC, size: (i32, i32), scale: f32) -> Self {
@@ -49,6 +50,7 @@ impl Canvas {
                 g,
                 scale,
                 size,
+                fonts: RefCell::default(),
             }
         }
     }
@@ -163,27 +165,33 @@ impl Canvas {
                 right: f(x + w),
                 bottom: f(y + h),
             };
-            let font = CreateFontW(
-                -f(size.abs()),
-                0,
-                0,
-                0,
-                if size < 0 { 600 } else { 400 },
-                0,
-                0,
-                0,
-                1,
-                0,
-                0,
-                5,
-                0,
-                wide(if text.is_ascii() {
-                    "Segoe UI"
-                } else {
-                    "Microsoft YaHei UI"
-                })
-                .as_ptr(),
-            );
+            let font = *self
+                .fonts
+                .borrow_mut()
+                .entry((size, text.is_ascii()))
+                .or_insert_with(|| {
+                    CreateFontW(
+                        -f(size.abs()),
+                        0,
+                        0,
+                        0,
+                        if size < 0 { 600 } else { 400 },
+                        0,
+                        0,
+                        0,
+                        1,
+                        0,
+                        0,
+                        5,
+                        0,
+                        wide(if text.is_ascii() {
+                            "Segoe UI"
+                        } else {
+                            "Microsoft YaHei UI"
+                        })
+                        .as_ptr(),
+                    )
+                });
             let old = SelectObject(self.dc, font);
             SetTextColor(self.dc, ((c & 255) << 16) | (c & 0xff00) | (c >> 16));
             DrawTextW(
@@ -198,7 +206,6 @@ impl Canvas {
                     | if center { DT_CENTER } else { 0 },
             );
             SelectObject(self.dc, old);
-            DeleteObject(font);
         }
     }
     pub fn logo(&self, x: i32, y: i32, k: i32) {
@@ -211,50 +218,59 @@ impl Canvas {
             )
         };
         pts(&[(-10, -12), (11, 0), (3, 4), (-10, -3)], 0x70e5d3);
-        pts(&[(-10, -12), (-3, -8), (-3, 8), (-10, 12)], 0x889dff);
-        pts(&[(-10, 12), (-10, 4), (4, -4), (11, 0)], 0xb29aff);
+        pts(&[(-10, -12), (-3, -8), (-3, 8), (-10, 12)], 0x51b6b0);
+        pts(&[(-10, 12), (-10, 4), (4, -4), (11, 0)], 0x93f4c6);
     }
-    pub fn waves(&self, R(x, y, w, h): R) {
-        self.rect(R(x, y, w, h), 0x0e111a);
-        for sign in [-1., 1.] {
-            for line in 0..46 {
-                let v = line as f32 / 45.;
-                let pts = (0..=100)
-                    .map(|i| {
-                        let t = i as f32 / 100.;
-                        let xx = x as f32 + w as f32 * (0.5 + sign * (0.5 - t * 0.48));
-                        let yy = y as f32
-                            + h as f32
-                                * (0.69 + 0.15 * sign * (6. * t + v * 2.7).sin() + 0.16 * v
-                                    - 0.15 * (1. - t));
-                        PointF { X: xx, Y: yy }
-                    })
-                    .collect::<Vec<_>>();
-                let alpha = ((1. - v).powi(2) * 64. + 5.) as u32;
-                self.path(
-                    &pts,
-                    0.85,
-                    (alpha << 24) | if sign < 0. { 0x519ed1 } else { 0x9571ed },
-                );
-            }
+    pub fn matches(&self, size: (i32, i32), scale: f32) -> bool {
+        self.size == size && self.scale == scale
+    }
+    pub fn image(&self, img: &crate::preview::Image) {
+        let (w, h) = (img.width, img.height);
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let f = |v| (v as f32 * self.scale).round() as i32;
+        unsafe {
+            GdipFlush(self.g, FlushIntentionSync);
+            StretchDIBits(
+                self.dc,
+                f(118 - w / 2),
+                f(69 - h / 2),
+                f(w),
+                f(h),
+                0,
+                0,
+                w,
+                h,
+                img.pixels.as_ptr().cast(),
+                &info,
+                DIB_RGB_COLORS,
+                SRCCOPY,
+            );
         }
-        // Fade the lines toward the central playback mark.
-        for i in 0..110 {
-            let a = ((i as f32 / 80.).min(1.) * 255.) as u32;
-            let mut brush = null_mut();
-            unsafe {
-                GdipCreateSolidFill(a << 24 | 0x0e111a, &mut brush);
-                for u in [i, 219 - i] {
-                    GdipFillRectangle(
-                        self.g,
-                        brush.cast(),
-                        (x + w / 4) as f32 + u as f32 * w as f32 / 440.,
-                        y as f32,
-                        w as f32 / 440. + 0.6,
-                        h as f32,
+    }
+    pub fn welcome(&self, r: R) {
+        let (cx, cy) = r.mid();
+        self.rect(r, 0x101215);
+        // A restrained field of dots around the mark, independent of window area.
+        for i in -17i32..=17 {
+            for j in -6i32..=6 {
+                let d = i * i + j * j * 3;
+                if d > 25 && d < 290 && j < 3 && r.hit((cx + i * 13, cy + j * 13)) {
+                    let strength = (32 - d / 10).max(1) as u32;
+                    self.rect(
+                        R(cx + i * 13, cy + j * 13, 1, 1),
+                        0x14191d + strength * 0x010201,
                     );
                 }
-                GdipDeleteBrush(brush.cast());
             }
         }
     }
@@ -262,6 +278,9 @@ impl Canvas {
 impl Drop for Canvas {
     fn drop(&mut self) {
         unsafe {
+            for (_, font) in self.fonts.get_mut().drain() {
+                DeleteObject(font);
+            }
             GdipDeleteGraphics(self.g);
             SelectObject(self.dc, self.old);
             DeleteObject(self.bmp);

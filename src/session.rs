@@ -6,7 +6,11 @@ use lumaplayer::{
     engine::{self, Backdrop},
     mpv::{EndReason, Event, Mpv, Value, sys::*},
 };
-use std::path::PathBuf;
+use lumaplayer::{color::Profile, timecode::Timeline};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 pub const RATES: [f64; 9] = [0.25, 0.5, 0.75, 1., 1.25, 1.5, 2., 3., 4.];
 const OBS: &[(&str, i32)] = &[
@@ -31,6 +35,20 @@ const OBS: &[(&str, i32)] = &[
     ("audio-params/samplerate", MPV_FORMAT_INT64),
     ("file-format", MPV_FORMAT_STRING),
     ("frame-drop-count", MPV_FORMAT_INT64),
+    ("video-params/primaries", MPV_FORMAT_STRING),
+    ("video-params/gamma", MPV_FORMAT_STRING),
+    ("video-params/colormatrix", MPV_FORMAT_STRING),
+    ("video-params/colorlevels", MPV_FORMAT_STRING),
+    ("video-params/hw-pixelformat", MPV_FORMAT_STRING),
+    ("video-target-params/gamma", MPV_FORMAT_STRING),
+    ("video-target-params/primaries", MPV_FORMAT_STRING),
+    ("video-params/max-cll", MPV_FORMAT_DOUBLE),
+    ("video-params/max-luma", MPV_FORMAT_DOUBLE),
+    ("metadata/by-key/timecode", MPV_FORMAT_STRING),
+    ("video-pts", MPV_FORMAT_DOUBLE),
+    ("decoder-frame-drop-count", MPV_FORMAT_INT64),
+    ("file-size", MPV_FORMAT_INT64),
+    ("estimated-vf-fps", MPV_FORMAT_DOUBLE),
 ];
 #[derive(Default)]
 pub struct Status {
@@ -55,8 +73,51 @@ pub struct Status {
     pub hz: i64,
     pub container: String,
     pub drops: i64,
+    pub prim: String,
+    pub gamma: String,
+    pub matrix: String,
+    pub range: String,
+    pub surface: String,
+    pub out_gamma: String,
+    pub out_prim: String,
+    pub cll: f64,
+    pub peak: f64,
+    pub tc: String,
+    pub pts: Option<f64>,
+    pub decoder_drops: i64,
+    pub bytes: i64,
+    pub measured: f64,
 }
 impl Status {
+    pub fn timeline(&self) -> Option<Timeline> {
+        let tag = self
+            .tracks
+            .iter()
+            .find(|t| {
+                t.get("type").and_then(Value::string) == Some("video")
+                    && t.get("selected").is_some_and(Value::flag)
+            })
+            .and_then(|t| t.get("metadata"))
+            .and_then(|v| v.get("timecode").or_else(|| v.get("TIMECODE")))
+            .and_then(Value::string)
+            .unwrap_or(&self.tc);
+        Timeline::new(self.fps, tag)
+    }
+    pub fn hdr(&self) -> &'static str {
+        match self.gamma.as_str() {
+            "pq" => "HDR · PQ",
+            "hlg" => "HDR · HLG",
+            "" => "—",
+            _ => "SDR",
+        }
+    }
+    pub fn time(&self) -> f64 {
+        self.pts.unwrap_or(self.pos)
+    }
+    pub fn tc_label(&self, time: f64) -> String {
+        self.timeline()
+            .map_or_else(|| engine::clock(time), |tc| tc.format(time))
+    }
     pub fn has_alpha(&self) -> bool {
         engine::alpha_format(&self.pix)
             || matches!(self.alpha.as_str(), "straight" | "premul" | "premultiplied")
@@ -86,12 +147,32 @@ impl Status {
             18 => self.hz = n as i64,
             19 => self.container = s(),
             20 => self.drops = n as i64,
+            21 => self.prim = s(),
+            22 => self.gamma = s(),
+            23 => self.matrix = s(),
+            24 => self.range = s(),
+            25 => self.surface = s(),
+            26 => self.out_gamma = s(),
+            27 => self.out_prim = s(),
+            28 => self.cll = n,
+            29 => self.peak = n,
+            30 => self.tc = s(),
+            31 => self.pts = v.double(),
+            32 => self.decoder_drops = n as i64,
+            33 => self.bytes = n as i64,
+            34 => self.measured = n,
             _ => {}
         }
     }
 }
 pub struct Session {
     pub m: Mpv,
+    pub profile: Profile,
+    pub generation: u64,
+    pub scrubbing: bool,
+    resume_after_drag: bool,
+    last_jump: Option<(Instant, f64)>,
+    in_flight: bool,
     pub st: Status,
     pub queue: PlayQueue,
     pub back: Backdrop,
@@ -103,6 +184,8 @@ pub struct Session {
     pending: Option<usize>,
     pending_sub: Vec<PathBuf>,
     pub notice: Option<String>,
+    #[cfg(test)]
+    pub seek_phase: u8,
 }
 impl Session {
     pub fn new(m: Mpv) -> Self {
@@ -111,6 +194,12 @@ impl Session {
         }
         Self {
             m,
+            profile: Profile::Auto,
+            generation: 0,
+            scrubbing: false,
+            resume_after_drag: false,
+            last_jump: None,
+            in_flight: false,
             st: Status {
                 vol: 75.,
                 rate: 1.,
@@ -126,16 +215,57 @@ impl Session {
             pending: None,
             pending_sub: vec![],
             notice: None,
+            #[cfg(test)]
+            seek_phase: 0,
         }
     }
     pub fn volume(&self, n: f64) {
         self.m.set("volume", &Value::Double(n.clamp(0., 100.)));
         self.m.set("mute", &Value::Flag(false));
     }
+    pub fn begin_drag(&mut self) {
+        if self.ready && self.st.dur > 0. {
+            self.scrubbing = true;
+            self.resume_after_drag = !self.st.pause && !self.st.eof;
+            self.in_flight = false;
+            self.last_jump = None;
+            if self.resume_after_drag {
+                self.m.set("pause", &Value::Flag(true));
+            }
+        }
+    }
+    pub fn scrub(&mut self, t: f64) {
+        if !self.scrubbing {
+            return;
+        }
+        if let Some((last, prev)) = self.last_jump
+            && ((t - prev).abs() < 0.04
+                || last.elapsed() < Duration::from_millis(if self.in_flight { 360 } else { 65 }))
+        {
+            return;
+        }
+        self.last_jump = Some((Instant::now(), t));
+        self.in_flight = true;
+        self.m
+            .command(61, &["seek", &t.to_string(), "absolute+keyframes"]);
+    }
+    pub fn finish_drag(&mut self, t: Option<f64>) {
+        if !self.scrubbing {
+            return;
+        }
+        self.scrubbing = false;
+        self.in_flight = false;
+        if let Some(t) = t {
+            self.seek(t);
+        }
+        if self.resume_after_drag {
+            self.m.set("pause", &Value::Flag(false));
+        }
+    }
     pub fn seek(&self, t: f64) {
         if self.ready {
             self.m.command(
-                1,
+                62,
                 &[
                     "seek",
                     &t.clamp(0., self.st.dur.max(0.)).to_string(),
@@ -199,6 +329,9 @@ impl Session {
             return;
         }
         self.queue.select(index);
+        self.generation += 1;
+        self.scrubbing = false;
+        self.st.pts = None;
         self.loading = true;
         self.ready = false;
         self.st.eof = false;
@@ -234,6 +367,19 @@ impl Session {
             changed = true;
             match e {
                 Event::Property { id, value } => self.st.update(id, value),
+                #[cfg(test)]
+                Event::CommandReply {
+                    id: 62,
+                    error: None,
+                    ..
+                } => self.seek_phase = 1,
+                Event::PlaybackRestart => {
+                    self.in_flight = false;
+                    #[cfg(test)]
+                    if self.seek_phase == 1 {
+                        self.seek_phase = 2;
+                    }
+                }
                 Event::FileLoaded => {
                     self.ready = true;
                     self.loading = false;
@@ -280,7 +426,11 @@ impl Session {
         if !self.loading {
             if let Some(n) = self.pending.take() {
                 self.start(n)
-            } else if self.ready && self.st.eof && !self.repeat && self.queue.next_path().is_some()
+            } else if self.ready
+                && !self.scrubbing
+                && self.st.eof
+                && !self.repeat
+                && self.queue.next_path().is_some()
             {
                 self.start(self.queue.cursor() + 1);
             }

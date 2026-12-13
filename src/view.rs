@@ -23,6 +23,8 @@ pub enum Action {
     Speed,
     Alpha,
     Full,
+    Color,
+    Time,
     Pick(usize),
     Hide,
     BackFrame,
@@ -40,6 +42,15 @@ pub enum Panel {
 #[derive(Default)]
 pub struct View {
     pub w: i32,
+    pub tc_mode: bool,
+    pub entry: Option<String>,
+    pub info_scroll: usize,
+    pub tab: f32,
+    pub seek_hover: f32,
+    pub motion: bool,
+    pub hover: Option<Instant>,
+    pub reveal: f32,
+    pub motion_at: Option<Instant>,
     pub h: i32,
     pub scale: f32,
     pub full: bool,
@@ -54,12 +65,20 @@ pub struct View {
     pub hits: Vec<(R, Action)>,
     pub toast: Option<(String, Instant)>,
 }
+fn blend(a: u32, b: u32, t: f32) -> u32 {
+    let channel = |shift: u32| {
+        let start = ((a >> shift) & 255) as f32;
+        let end = ((b >> shift) & 255) as f32;
+        ((start + (end - start) * t).round() as u32) << shift
+    };
+    channel(16) | channel(8) | channel(0)
+}
 impl View {
     pub fn side(&self) -> i32 {
         if self.panel == Panel::None || self.hidden {
             0
         } else {
-            280.min(self.w / 2)
+            304.min(self.w / 2)
         }
     }
     pub fn viewport(&self) -> R {
@@ -103,11 +122,11 @@ impl View {
                 r,
                 7,
                 if a == Close {
-                    0xc84459
+                    blend(BAR, 0xc84459, self.reveal)
                 } else if active {
-                    0x313753
+                    0x223d35
                 } else {
-                    HOT
+                    blend(BAR, HOT, self.reveal)
                 },
             );
         }
@@ -119,6 +138,40 @@ impl View {
             0xc1c8d9
         }
     }
+    pub fn animate(&mut self) -> bool {
+        let target = if self.panel == Panel::Media {
+            1.0f32
+        } else {
+            0.
+        };
+        let h = self.hit();
+        let target_seek = if h == Seek || self.drag == Seek {
+            1.
+        } else {
+            0.
+        };
+        let now = Instant::now();
+        let dt = self
+            .motion_at
+            .replace(now)
+            .map_or(0.016, |t| now.duration_since(t).as_secs_f32().min(0.032));
+        let mut dirty = false;
+        for (value, end) in [
+            (&mut self.tab, target),
+            (&mut self.seek_hover, target_seek),
+            (&mut self.reveal, 1.),
+        ] {
+            if (*value - end).abs() > 0.001 {
+                dirty = true;
+                if self.motion && (*value - end).abs() > 0.02 {
+                    *value += (end - *value) * (1. - (-dt / 0.039).exp())
+                } else {
+                    *value = end
+                }
+            }
+        }
+        dirty
+    }
     pub fn paint(&mut self, c: &Canvas, s: &Session) {
         self.hits.clear();
         let (w, h) = (self.w, self.h);
@@ -127,54 +180,61 @@ impl View {
         let (cx, cy) = area.mid();
         self.hits.push((area, Screen));
         if !s.ready || s.st.w == 0 {
-            c.waves(area);
-            let small = vh < 340;
-            let logo_y = cy - if small { 47 } else { 64 };
-            c.logo(cx + 3, logo_y, if small { 55 } else { 84 });
-            if s.ready || s.loading {
-                c.text(R(20, cy, vw - 40, 36), &s.title, -18, INK, true);
-                c.text(
-                    R(20, cy + 37, vw - 40, 26),
-                    if s.ready {
-                        "音频播放"
-                    } else {
-                        "正在打开…"
-                    },
-                    13,
-                    DIM,
-                    true,
-                );
+            c.welcome(area);
+            let compact = vh < 330;
+            let y = cy - if compact { 70 } else { 91 };
+            if s.loading {
+                c.circle(cx, cy - 22, 23, 0x1f3432);
+                c.logo(cx + 2, cy - 22, 23);
+                c.text(R(20, cy + 14, vw - 40, 26), &s.title, 14, INK, true);
             } else {
-                let r = R(cx - 88, cy + 9, 176, 44);
-                self.hits.push((r, Open));
+                let r = if compact { 28 } else { 40 };
+                c.round(R(cx - r - 6, y - r + 7, r * 2, r * 2), r / 3, 0x18302f);
+                c.round(R(cx - r + 2, y - r, r * 2, r * 2), r / 3, 0x254341);
                 c.round(
-                    r,
-                    11,
-                    if r.hit(self.mouse) {
-                        0xc3c9ff
-                    } else {
-                        0xa7b1ff
-                    },
+                    R(cx - r + 3, y - r + 1, r * 2 - 2, r * 2 - 2),
+                    r / 3,
+                    0x192c2b,
                 );
-                folder(c, cx - 53, cy + 31, 0x171936);
-                c.text(
-                    R(cx - 34, cy + 9, 112, 44),
-                    "打开媒体文件",
-                    -15,
-                    0x151936,
-                    true,
-                );
-                c.text(
-                    R(12, cy + 64, vw - 24, 25),
-                    if s.error.is_empty() {
-                        "拖入视频、音频或文件夹     ·     Ctrl + O"
-                    } else {
-                        &s.error
-                    },
-                    13,
-                    if s.error.is_empty() { DIM } else { 0xff989d },
-                    true,
-                );
+                c.logo(cx + 5, y, r * 5 / 4);
+                let label = if s.ready { &s.title } else { "Luma Player" };
+                c.text(R(18, y + r + 12, vw - 36, 35), label, -24, INK, true);
+                if !s.ready {
+                    let btn = R(cx - 89, cy + 22, 178, 42);
+                    self.hits.push((btn, Open));
+                    c.round(
+                        btn,
+                        10,
+                        if btn.hit(self.mouse) {
+                            blend(ACCENT, 0xa1f8d7, self.reveal)
+                        } else {
+                            ACCENT
+                        },
+                    );
+                    folder(c, cx - 62, cy + 43, 0x112720);
+                    c.text(R(cx - 49, cy + 22, 78, 42), "打开文件", -15, 0x102623, true);
+                    c.round(R(cx + 31, cy + 32, 46, 22), 5, 0x57c49f);
+                    c.text(R(cx + 31, cy + 32, 46, 22), "Ctrl+O", -12, 0x17332c, true);
+                    c.text(
+                        R(12, cy + 75, vw - 24, 24),
+                        if s.error.is_empty() {
+                            "也可以将视频、音频或文件夹拖到这里"
+                        } else {
+                            &s.error
+                        },
+                        13,
+                        if s.error.is_empty() { DIM } else { 0xff989d },
+                        true,
+                    );
+                } else {
+                    c.text(
+                        R(20, cy + 32, vw - 40, 26),
+                        &format!("{}    ·    {} Hz", s.st.audio.to_uppercase(), s.st.hz),
+                        14,
+                        MINT,
+                        true,
+                    );
+                }
             }
         }
         if self.hidden {
@@ -190,7 +250,31 @@ impl View {
             }
             let color = self.button(c, R(150, 7, 34, 32), Open, false);
             folder(c, 167, 23, color);
-            c.text(R(194, 0, w - 388, 46), &s.title, 13, 0xb8bfd3, true);
+            c.rect(R(0, 45, w, 1), 0x262a31);
+            let mut end = w - 183;
+            if w >= 810 {
+                let tag = if s.ready {
+                    format!("{}  ·  {}", s.st.hdr(), s.profile.label())
+                } else {
+                    "色彩管理".into()
+                };
+                let cw = if s.ready { 178 } else { 98 };
+                let r = R(end - cw, 8, cw, 30);
+                self.hits.push((r, Color));
+                c.round(
+                    r,
+                    7,
+                    if r.hit(self.mouse) {
+                        0x30544a
+                    } else {
+                        0x212f2c
+                    },
+                );
+                c.circle(r.0 + 14, 23, 3, ACCENT);
+                c.text(R(r.0 + 23, 8, cw - 27, 30), &tag, 12, 0x98e9cd, false);
+                end -= cw + 10;
+            }
+            c.text(R(205, 0, end - 212, 46), &s.title, 13, 0xd9dce4, true);
             for (i, a) in [Close, Max, Min, Pin].into_iter().enumerate() {
                 let x = w - 25 - 43 * i as i32;
                 let color = self.button(c, R(x - 20, 6, 40, 34), a, a == Pin && self.pinned);
@@ -232,18 +316,35 @@ impl View {
         }
         if self.side() > 0 {
             let sw = self.side();
-            c.rect(R(vw, top, sw, vh), 0x191c27);
-            c.rect(R(vw, top, 1, vh), 0x303444);
-            c.text(
-                R(vw + 18, top, sw - 72, 50),
-                &if self.panel == Panel::Media {
-                    "媒体信息".into()
-                } else {
-                    format!("播放列表   {}", s.queue.len())
-                },
-                -15,
-                INK,
-                false,
+            c.rect(R(vw, top, sw, vh), 0x191b21);
+            c.rect(R(vw, top, 1, vh), 0x2d3036);
+            let tw = (sw - 62) / 2;
+            for (i, act) in [List, Info].into_iter().enumerate() {
+                let r = R(vw + 10 + tw * i as i32, top + 4, tw, 40);
+                self.hits.push((r, act));
+                let sel = (i == 0) == (self.panel == Panel::Queue);
+                c.text(
+                    r,
+                    &if i == 0 {
+                        format!("播放列表  {}", s.queue.len())
+                    } else {
+                        "媒体信息".into()
+                    },
+                    -13,
+                    if sel || r.hit(self.mouse) { INK } else { DIM },
+                    true,
+                );
+            }
+            c.rect(R(vw + 13, top + 46, sw - 26, 1), 0x30333a);
+            c.round(
+                R(
+                    vw + 22 + (self.tab * tw as f32) as i32,
+                    top + 44,
+                    tw - 24,
+                    3,
+                ),
+                2,
+                MINT,
             );
             let color = self.button(c, R(w - 42, top + 9, 32, 32), Hide, false);
             c.stroke(&[(w - 31, top + 20), (w - 21, top + 30)], 1.5, color);
@@ -281,60 +382,148 @@ impl View {
                 }
             } else {
                 let t = &s.st;
-                let lines = [
-                    (
-                        "容器",
-                        s.queue
-                            .current()
-                            .and_then(|p| p.extension())
-                            .map(|e| e.to_string_lossy().to_ascii_uppercase())
-                            .unwrap_or_else(|| t.container.clone()),
-                    ),
-                    ("画面尺寸", format!("{} × {}", t.w, t.h)),
-                    ("视频编码", t.codec.clone()),
-                    ("像素格式", t.pix.clone()),
-                    (
-                        "Alpha",
-                        if t.has_alpha() {
-                            "含 Alpha 分量".into()
-                        } else {
-                            "未检测到".into()
-                        },
-                    ),
-                    ("帧率", format!("{:.3} fps", t.fps)),
-                    (
-                        "视频解码",
-                        if t.hw == "no" {
-                            "软件解码".into()
-                        } else {
-                            t.hw.clone()
-                        },
-                    ),
-                    ("丢帧", t.drops.to_string()),
-                    ("音频编码", t.audio.clone()),
-                    (
-                        "采样率",
-                        if t.hz == 0 {
-                            String::new()
-                        } else {
-                            format!("{} Hz", t.hz)
-                        },
-                    ),
-                    ("透明背景", s.back.label().to_string()),
-                ];
-                let step = ((vh - 58) / 11).clamp(17, 39);
                 if s.ready {
-                    for (i, (label, value)) in lines.iter().enumerate() {
-                        let y = top + 50 + i as i32 * step;
-                        c.text(R(vw + 18, y, 78, step), label, 13, DIM, false);
+                    let ext = s
+                        .queue
+                        .current()
+                        .and_then(|p| p.extension())
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_ascii_uppercase();
+                    let tc = t.timeline();
+                    let timebase = tc.map_or_else(
+                        || "—".into(),
+                        |tc| {
+                            format!(
+                                "{} · {}",
+                                if tc.sourced { "源时码" } else { "相对" },
+                                if tc.drop_frame() { "DF" } else { "NDF" }
+                            )
+                        },
+                    );
+                    let lines = [
+                        (
+                            "文件",
+                            format!("{}  ·  {:.1} MB", ext, t.bytes as f64 / 1e6),
+                        ),
+                        (
+                            "画面",
+                            format!("{} × {}   {}", t.w, t.h, t.codec.to_uppercase()),
+                        ),
+                        (
+                            "解码",
+                            format!(
+                                "{}   {}",
+                                if t.hw == "no" { "CPU" } else { &t.hw },
+                                if t.surface.is_empty() {
+                                    &t.pix
+                                } else {
+                                    &t.surface
+                                }
+                            ),
+                        ),
+                        ("帧率", format!("{:.3} fps", t.fps)),
+                        ("时间码", timebase),
+                        (
+                            "帧序号",
+                            tc.map_or_else(
+                                || "—".into(),
+                                |tc| format!("#{}   /   {}", tc.frame(t.time()), tc.frame(t.dur)),
+                            ),
+                        ),
+                        (
+                            "丢帧",
+                            format!("显示 {}    解码 {}", t.drops, t.decoder_drops),
+                        ),
+                        (
+                            "Alpha",
+                            if t.has_alpha() {
+                                format!("有   ·   {}背景", s.back.label())
+                            } else {
+                                "未检测到".into()
+                            },
+                        ),
+                        (
+                            "音频",
+                            if t.hz > 0 {
+                                format!("{}   ·   {} Hz", t.audio.to_uppercase(), t.hz)
+                            } else {
+                                "—".into()
+                            },
+                        ),
+                        ("源信号", format!("{}   {}", t.prim, t.gamma)),
+                        ("矩阵", format!("{}   {}", t.matrix, t.range)),
+                        (
+                            "亮度",
+                            if t.peak > 0. {
+                                format!(
+                                    "{:.0} nit   ·   CLL {}",
+                                    t.peak,
+                                    if t.cll > 0. {
+                                        format!("{:.0}", t.cll)
+                                    } else {
+                                        "—".into()
+                                    }
+                                )
+                            } else {
+                                "—".into()
+                            },
+                        ),
+                        ("渲染目标", format!("{}   {}", t.out_prim, t.out_gamma)),
+                    ];
+                    let step = ((vh - 112) / 13).clamp(19, 34);
+                    let page = ((vh - 108) / step).clamp(1, 13) as usize;
+                    self.info_scroll = self.info_scroll.min(lines.len() - page);
+                    for (i, (label, value)) in
+                        lines.iter().skip(self.info_scroll).take(page).enumerate()
+                    {
+                        let y = top + 54 + i as i32 * step;
+                        c.text(R(vw + 18, y, 73, step), label, 13, DIM, false);
                         c.text(
-                            R(vw + 98, y, sw - 110, step),
-                            if value.is_empty() { "—" } else { value },
+                            R(vw + 96, y, sw - 107, step),
+                            value,
                             13,
-                            if i == 4 && t.has_alpha() { MINT } else { INK },
+                            if *label == "源信号"
+                                || *label == "渲染目标"
+                                || (*label == "Alpha" && t.has_alpha())
+                            {
+                                MINT
+                            } else {
+                                INK
+                            },
                             false,
+                        )
+                    }
+                    if page < lines.len() {
+                        c.round(
+                            R(
+                                w - 6,
+                                top + 54 + self.info_scroll as i32 * (vh - 115) / 13,
+                                3,
+                                page as i32 * (vh - 115) / 13,
+                            ),
+                            2,
+                            DIM,
                         );
                     }
+                    let r = R(vw + 14, top + vh - 46, sw - 28, 34);
+                    self.hits.push((r, Color));
+                    c.round(
+                        r,
+                        7,
+                        if r.hit(self.mouse) {
+                            0x30544a
+                        } else {
+                            0x213730
+                        },
+                    );
+                    c.text(
+                        r,
+                        &format!("色彩管理    ·    {}     ›", s.profile.label()),
+                        -13,
+                        MINT,
+                        true,
+                    );
                 } else {
                     c.text(R(vw, cy - 20, sw, 40), "请先打开文件", 14, DIM, true)
                 }
@@ -344,21 +533,63 @@ impl View {
         let y = h - 75;
         let mid = w / 2;
         let t = &s.st;
-        let time = if self.drag == Seek { self.seek } else { t.pos };
+        let time = if self.drag == Seek {
+            self.seek
+        } else {
+            t.time()
+        };
         let pct = if t.dur > 0. {
             (time / t.dur).clamp(0., 1.)
         } else {
             0.
         };
-        let pad = if t.dur >= 3600. { 92 } else { 76 };
+        let show_tc = self.tc_mode && t.timeline().is_some();
+        let pad = if show_tc {
+            if t.dur >= 3600. { 156 } else { 120 }
+        } else if t.dur >= 3600. {
+            92
+        } else {
+            76
+        };
         let len = w - 2 * pad;
         let dx = (pct * len as f64) as i32;
-        c.text(R(0, y - 13, pad, 26), &clock(time), -13, INK, true);
-        c.text(R(w - pad, y - 13, pad, 26), &clock(t.dur), 13, DIM, true);
+        let counter = R(8, y - 14, pad - 16, 28);
+        self.hits.push((counter, Time));
+        if counter.hit(self.mouse) || show_tc {
+            c.round(counter, 6, 0x232c2c);
+        }
+        let at = time;
+        c.text(
+            counter,
+            &if show_tc { t.tc_label(at) } else { clock(time) },
+            -13,
+            if show_tc { MINT } else { INK },
+            true,
+        );
+        let total = if show_tc {
+            format!(
+                "{}   ·   #{}",
+                clock(t.dur),
+                t.timeline().unwrap().frame(at)
+            )
+        } else {
+            clock(t.dur)
+        };
+        c.text(
+            R(w - pad, y - 13, pad, 26),
+            &total,
+            if show_tc { 12 } else { 13 },
+            DIM,
+            true,
+        );
         let seek_area = R(pad, y - 11, len, 22);
         self.hits.push((seek_area, Seek));
-        c.round(R(pad, y - 2, len, 4), 2, 0x3a4051);
-        c.round(R(pad, y - 2, dx, 4), 2, ACCENT);
+        let half = 2 + (self.seek_hover * 2.).round() as i32;
+        c.round(R(pad, y - half, len, 2 * half), half, 0x383d47);
+        c.round(R(pad, y - half, dx, 2 * half), half, ACCENT);
+        if seek_area.hit(self.mouse) {
+            c.rect(R(self.mouse.0 - 1, y - 6, 2, 12), INK);
+        }
         for p in [t.a, t.b].into_iter().flatten() {
             if t.dur > 0. {
                 c.rect(R(pad + (p / t.dur * len as f64) as i32, y - 5, 2, 10), MINT)
@@ -367,11 +598,7 @@ impl View {
         c.circle(
             pad + dx,
             y,
-            if self.drag == Seek || seek_area.hit(self.mouse) {
-                7
-            } else {
-                5
-            },
+            5 + (self.seek_hover * 3.).round() as i32,
             ACCENT,
         );
         let y = h - 33;
@@ -429,7 +656,11 @@ impl View {
             mid,
             y,
             22,
-            if r.hit(self.mouse) { 0xcbd1ff } else { ACCENT },
+            if r.hit(self.mouse) {
+                blend(ACCENT, 0xa1f8d7, self.reveal)
+            } else {
+                ACCENT
+            },
         );
         if s.ready && !t.pause && !t.eof {
             for off in [-6, 2] {
@@ -532,6 +763,7 @@ impl View {
             }
         }
         let tip = match self.hit() {
+            Time => "切换时间码  C",
             Alpha => "透明背景  G",
             Speed => "播放速度",
             List => "播放列表  L",
@@ -546,21 +778,25 @@ impl View {
             Play => "播放 / 暂停  Space",
             _ => "",
         };
-        if let Some((s, _)) = &self.toast {
-            c.round(R(mid - 185, h - 93, 370, 34), 8, HOT);
-            c.text(R(mid - 179, h - 93, 358, 34), s, 13, INK, true);
-        } else if !tip.is_empty() {
-            let x = (self.mouse.0 - 69).clamp(pad, (w - 138 - pad).max(pad));
-            c.round(R(x, h - 93, 138, 30), 7, HOT);
-            c.text(R(x, h - 93, 138, 30), tip, 12, INK, true);
-        } else if seek_area.hit(self.mouse) && t.dur > 0. {
+        if let Some(digits) = &self.entry {
+            c.round(R(mid - 206, h - 93, 412, 34), 8, 0x284039);
             c.text(
-                R(self.mouse.0 - 40, h - 96, 80, 16),
-                &clock(self.fraction(Seek) * t.dur),
-                12,
+                R(mid - 201, h - 93, 402, 34),
+                &format!("输入时码    {:_<8}    ·    Enter 跳转    Esc 取消", digits),
+                13,
                 MINT,
                 true,
             );
+        } else if let Some((s, _)) = &self.toast {
+            c.round(R(mid - 185, h - 93, 370, 34), 8, HOT);
+            c.text(R(mid - 179, h - 93, 358, 34), s, 13, INK, true);
+        } else if !tip.is_empty()
+            && self.drag == Blank
+            && self.hover.is_some_and(|at| at.elapsed().as_millis() > 380)
+        {
+            let x = (self.mouse.0 - 68).clamp(pad, (w - 136 - pad).max(pad));
+            c.round(R(x, h - 93, 136, 30), 7, HOT);
+            c.text(R(x, h - 93, 136, 30), tip, 12, INK, true)
         }
     }
 }
