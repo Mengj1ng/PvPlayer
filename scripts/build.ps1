@@ -32,6 +32,15 @@ try {
             New-Item -ItemType Directory -Force $to | Out-Null
             Copy-Item "$dir/*" $to -Force
         }
+        # Include the exact application sources being built. Do not copy media, local settings or Git data.
+        $source = Join-Path $OutDir 'source'
+        New-Item -ItemType Directory -Force $source | Out-Null
+        Copy-Item 'Cargo.toml','Cargo.lock','build.rs','README.md','CHANGELOG.md','THIRD_PARTY.md','.gitignore','.gitattributes' $source -Force
+        foreach ($dir in 'src','tests','scripts','notices','docs') {
+            $to = Join-Path $source $dir
+            New-Item -ItemType Directory -Force $to | Out-Null
+            Copy-Item "$dir/*" $to -Recurse -Force
+        }
         if (Test-Path 'samples/alpha-4444.mov') { Copy-Item 'samples/alpha-4444.mov' $OutDir -Force }
         Get-ChildItem -Path $OutDir -File | Where-Object Extension -in '.exe','.dll','.mov' |
             ForEach-Object { (Get-FileHash -LiteralPath $_.FullName).Hash + '  ' + $_.Name } |

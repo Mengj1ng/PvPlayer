@@ -1,9 +1,10 @@
 # 第三方代码与运行组件
 
-此工作区中的构建用于本地开发与验证。主项目未选定对外发布许可证。上游代码保留原有许可。
+此工作区中的构建用于本地开发与验证。Luma Player 0.2.0 含 Argus 改编代码，组合应用按 GNU Affero General Public License 第 3 版或更高版本提供，不提供担保。上游组件保留原有许可。用户可在该许可条款下复制、修改及再分发组合应用。许可全文随附，便携目录的 source 包含对应播放器源码与构建材料。
 
 |组件|来源及改动|声明|
 |---|---|---|
+|Argus contributors|[acddf326](https://github.com/Ray-lea/Argus/tree/acddf326d76863180b2b4ccaf1eb55c910cc7e91)，2026-12-14 提取 Rust 图标动作与缓动函数和测试，移除 GPUI 状态及 RTL 依赖，读取原始主题文件。详见 [移植记录](docs/reuse.md)。|[AGPL-3.0-or-later](notices/Argus-AGPL-3.0.txt)|
 |MetalMPV|[525084e](https://github.com/Fan4Metal/metalmpv/tree/525084ec5af2020199518a8ed234e035e0a7862d/src/mpv)，src/mpv 目录。日志宏改为标准错误输出，接入本地宽字符串转换。|[MIT](notices/MetalMPV-MIT.txt)|
 |FastPlay|[964553f](https://github.com/CalvinSturm/FastPlay/tree/964553f6e25f0a2c769b9a723a48fb37caae7eb2/src/app)，src/app 中的 play_queue 和 media_ext。扩展选择索引、媒体与字幕格式及测试。|[MIT](notices/FastPlay-MIT.txt)|
 |windows-sys 0.61.2、windows-link 0.2.1|[Microsoft windows-rs](https://github.com/microsoft/windows-rs)，版本和哈希见 Cargo.lock。|[MIT](notices/windows-rs-MIT.txt)|
