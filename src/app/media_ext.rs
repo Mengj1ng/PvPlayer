@@ -32,11 +32,7 @@ pub fn is_supported_media(path: &Path) -> bool {
 
 /// Whether `path`'s extension is a subtitle sidecar (case-insensitive).
 ///
-/// Not called from non-test code: the sidecar loader (`SubtitleTrack::load_sidecar`)
-/// derives its own path rather than classifying one. Kept as the tested
-/// counterpart to [`is_supported_media`] — together they are what documents and
-/// enforces "a subtitle is browsable but never a queue entry".
-#[allow(dead_code)]
+/// Sidecars attach to the current or first selected file.
 pub fn is_subtitle(path: &Path) -> bool {
     extension_matches(path, SUBTITLE_EXTENSIONS)
 }
@@ -90,8 +86,7 @@ mod tests {
 
     #[test]
     fn dialog_filter_includes_editing_formats() {
-        // Must stay byte-identical to the string previously hardcoded in
-        // `open_dialog.rs` so the dialog's file-type filter is unchanged.
+        // Keep the picker and playlist extension list aligned.
         assert_eq!(
             media_dialog_filter_spec(),
             "*.mp4;*.mkv;*.avi;*.mov;*.webm;*.wmv;*.flv;*.m4v;*.ts;*.mpg;*.mpeg;*.mp3;\
