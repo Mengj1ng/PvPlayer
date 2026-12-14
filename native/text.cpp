@@ -20,6 +20,8 @@ public:
     Text(){
         if(FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory),
                  reinterpret_cast<IUnknown**>(factory.GetAddressOf()))))return;
+        // Preserve the shared system font cache after the bootstrap thread exits.
+        static const ComPtr<IDWriteFactory> shared = factory;
         factory->GetGdiInterop(&interop);
         factory->CreateRenderingParams(&params);
     }
@@ -44,10 +46,10 @@ public:
     }
     HRESULT STDMETHODCALLTYPE DrawUnderline(void*,FLOAT,FLOAT,const DWRITE_UNDERLINE*,IUnknown*) override{return S_OK;}
     HRESULT STDMETHODCALLTYPE DrawStrikethrough(void*,FLOAT,FLOAT,const DWRITE_STRIKETHROUGH*,IUnknown*) override{return S_OK;}
-    bool paint(HDC dc,const RECT& r,const wchar_t* face,const wchar_t* text,int size,int weight,int center,unsigned color){
+    int paint(HDC dc,const RECT& r,const wchar_t* face,const wchar_t* text,int size,int weight,int center,unsigned color){
         const int w=r.right-r.left,h=r.bottom-r.top;
         if(!params||!interop||w<=0||h<=0||w>16384||h>1024||size<1)return false;
-        if(!target||width<w||height<h){
+        if(center < 3 && (!target||width<w||height<h)){
             target.Reset();width=(w+127)&~127;height=(h+31)&~31;
             if(FAILED(interop->CreateBitmapRenderTarget(dc,width,height,&target)))return false;
             target->SetPixelsPerDip(1);
@@ -67,7 +69,13 @@ public:
         }
         ComPtr<IDWriteTextLayout> layout;
         if(FAILED(factory->CreateTextLayout(text,lstrlenW(text),fmt.Get(),w,h,&layout)))return false;
-        if(center)layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        if(center==1)layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        if(center==2||center==4) layout->SetWordWrapping(DWRITE_WORD_WRAPPING_CHARACTER);
+        if(center>=3){
+            DWRITE_TEXT_METRICS metrics{};
+            if(FAILED(layout->GetMetrics(&metrics)))return 0;
+            return static_cast<int>((center==3?metrics.widthIncludingTrailingWhitespace:metrics.height)+0.999f);
+        }
         HDC bg=target->GetMemoryDC();
         if(!BitBlt(bg,0,0,w,h,dc,r.left,r.top,SRCCOPY))return false;
         ink=RGB((color>>16)&255,(color>>8)&255,color&255);

@@ -18,6 +18,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+mod layers;
 mod locale;
 mod preview;
 mod sequence;
@@ -145,6 +146,7 @@ struct App {
     last_move: Instant,
     pointer: Option<(i32, i32)>,
     restore: RECT,
+    panel_growth: Option<(i32, i32, i32)>,
     last_monitor_paint: Option<Instant>,
     clip: Option<(i32, i32)>,
     host: Option<(R, bool)>,
@@ -254,6 +256,7 @@ fn select_folder(owner: HWND) -> Vec<PathBuf> {
 
 impl App {
     fn create(win: HWND) -> Result<Self, String> {
+        draw::prepare_text();
         let video = unsafe {
             CreateWindowExW(
                 0,
@@ -311,6 +314,7 @@ impl App {
             last_move: Instant::now(),
             pointer: None,
             restore: RECT::default(),
+            panel_growth: None,
             last_monitor_paint: None,
             clip: None,
             host: None,
@@ -345,12 +349,19 @@ impl App {
                 px(y + h).min(rect.bottom) - px(y),
             );
             // A fixed video surface avoids a swapchain resize on every frame of the transition.
-            let clip = ((self.v.full || self.v.frameless)
+            let overlay = self.v.panel == Panel::Queue
                 && self.compare.is_none()
-                && self.v.panel == Panel::None
-                && self.v.sample.is_none()
-                && !self.v.hidden)
-                .then_some((r.2, r.3.max(1)));
+                && (self.panel_growth.is_none() || self.v.full || self.v.maximized);
+            let clip = if overlay {
+                Some((r.2, r.3.max(1)))
+            } else {
+                ((self.v.full || self.v.frameless)
+                    && self.compare.is_none()
+                    && self.v.panel == Panel::None
+                    && self.v.sample.is_none()
+                    && !self.v.hidden)
+                    .then_some((r.2, r.3.max(1)))
+            };
             if self.clip != clip {
                 let region = clip.map_or(null_mut(), |(w, h)| CreateRectRgn(0, 0, w, h));
                 if SetWindowRgn(self.video, region, 1) != 0 {
@@ -359,7 +370,9 @@ impl App {
                     DeleteObject(region);
                 }
             }
-            let r = if clip.is_some() {
+            let r = if overlay {
+                R(0, r.1, rect.right, r.3)
+            } else if clip.is_some() {
                 R(0, r.1, r.2, rect.bottom - r.1)
             } else {
                 r
@@ -599,6 +612,7 @@ impl App {
         self.preview.reset(self.session.generation);
         let s = &mut self.session;
         let pace = if !s.ready
+            || s.seq.as_ref().is_some_and(|q| q.layers.is_some())
             || !s.strip_enabled
             || s.st.w == 0
             || s.scrubbing
@@ -661,7 +675,8 @@ impl App {
                 );
             }
         }
-        let hide = self.input.is_none()
+        let hide = self.v.panel == Panel::None
+            && self.input.is_none()
             && self.v.sample.is_none()
             && self.popup.is_none()
             && self.prefs.flag(prefs::hide)
@@ -736,6 +751,72 @@ impl App {
                 self.last_monitor_paint = Some(Instant::now());
             }
             self.refresh()
+        }
+    }
+    fn expand_panel(&mut self, open: bool) {
+        unsafe {
+            let mut r = RECT::default();
+            GetWindowRect(self.win, &mut r);
+            let work = monitor(self.win).rcWork;
+            let width = r.right - r.left;
+            let scale = self.v.scale;
+            if open {
+                if self.v.full || IsZoomed(self.win) != 0 || self.panel_growth.is_some() {
+                    return;
+                }
+                let available = (work.right - work.left - width).max(0);
+                let extra = available.min((384. * scale).round() as i32);
+                if extra < (256. * scale).round() as i32 {
+                    return;
+                }
+                let left = r.left.min(work.right - width - extra).max(work.left);
+                self.v.panel_width = ((width + extra) as f32 / scale).ceil() as i32
+                    - (width as f32 / scale).ceil() as i32;
+                if SetWindowPos(
+                    self.win,
+                    null_mut(),
+                    left,
+                    r.top,
+                    width + extra,
+                    r.bottom - r.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                ) != 0
+                {
+                    self.panel_growth = Some((extra, r.left, left));
+                } else {
+                    self.v.panel_width = 0;
+                }
+            } else if let Some((extra, old_x, shifted)) = self.panel_growth.take() {
+                self.v.panel_width = 0;
+                if self.v.full {
+                    self.restore.right -= extra;
+                    if self.restore.left == shifted {
+                        self.restore.left = old_x;
+                        self.restore.right += old_x - shifted;
+                    }
+                } else if IsZoomed(self.win) != 0 {
+                    let mut wp = WINDOWPLACEMENT {
+                        length: size_of::<WINDOWPLACEMENT>() as u32,
+                        ..Default::default()
+                    };
+                    if GetWindowPlacement(self.win, &mut wp) != 0 {
+                        wp.rcNormalPosition.right -= extra;
+                        SetWindowPlacement(self.win, &wp);
+                    }
+                } else {
+                    let target = (width - extra).max((640. * scale) as i32);
+                    let x = if r.left == shifted { old_x } else { r.left };
+                    SetWindowPos(
+                        self.win,
+                        null_mut(),
+                        x,
+                        r.top,
+                        target,
+                        r.bottom - r.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            }
         }
     }
     fn fullscreen(&mut self) {
@@ -953,6 +1034,11 @@ impl App {
                 s.scopes.invalidate();
             }
             ScopeSelect(k) => s.scopes.single = k,
+            PassMenu => {
+                let items = menu::passes(s);
+                self.show_menu(items)
+            }
+            SelectPass(n) => s.select_pass(n),
             Review => self.show_menu(menu::review(self)),
             CompareOpen => {
                 if let Some(file) = select_files(self.win).into_iter().next() {
@@ -1217,6 +1303,7 @@ impl App {
                     panel
                 };
                 self.v.focus_row(s);
+                self.expand_panel(self.v.panel != Panel::None);
             }
             Repeat => {
                 s.repeat = !s.repeat;
@@ -1265,7 +1352,9 @@ impl App {
                 8 => {
                     digits.pop();
                 }
-                48..=57 | 96..=105 if digits.len() < 8 => {
+                48..=57 | 96..=105
+                    if digits.len() < 9 && (digits.len() < 8 || self.session.st.fps >= 100.) =>
+                {
                     digits.push((b'0' + (key % 48) as u8) as char)
                 }
                 13 => {
@@ -1751,11 +1840,12 @@ impl App {
                     let paths = dropped(w as HDROP);
                     let scale = self.v.scale;
                     let point = ((pt.x as f32 / scale) as i32, (pt.y as f32 / scale) as i32);
-                    let R(_, top, video_w, height) = self.v.viewport();
+                    let R(_, top, video_w, _) = self.v.viewport();
                     let queue = client
                         && self.v.panel == Panel::Queue
                         && point.0 >= video_w
-                        && (top..top + height).contains(&point.1);
+                        && (top..self.v.h - if video_w < 560 { 84 + self.v.deck } else { 0 })
+                            .contains(&point.1);
                     let edge = client
                         && self.v.viewport().hit(point)
                         && self.session.ready
@@ -1766,7 +1856,8 @@ impl App {
                     if queue {
                         let added = self.session.enqueue(paths);
                         if added > 0 {
-                            self.v.offset = self.session.queue.len().saturating_sub(self.v.rows());
+                            self.v.offset = self.session.queue.len().saturating_sub(1);
+                            self.v.reveal_current = true;
                         }
                     } else if edge {
                         self.compare_file(paths[0].clone())
@@ -1878,7 +1969,19 @@ impl App {
                     } else if self.v.panel == Panel::Queue
                         && self.v.mouse.0 >= self.v.w - self.v.side()
                     {
-                        self.v.offset = (self.v.offset as i32 - d.signum() * 3).max(0) as usize;
+                        self.v.reveal_current = false;
+                        let step = self.v.rows().clamp(1, 3);
+                        self.v.offset = if d > 0 {
+                            self.v.offset.saturating_sub(step)
+                        } else {
+                            (self.v.offset + step).min(
+                                self.session
+                                    .queue
+                                    .len()
+                                    .saturating_sub(self.v.rows())
+                                    .max(self.v.offset),
+                            )
+                        };
                         self.refresh()
                     } else {
                         match self.prefs[prefs::wheel] {

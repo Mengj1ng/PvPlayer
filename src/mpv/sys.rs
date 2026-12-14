@@ -208,6 +208,7 @@ api! {
     mpv_error_string: fn(c_int) -> *const c_char;
     mpv_create: fn() -> *mut mpv_handle;
     mpv_initialize: fn(*mut mpv_handle) -> c_int;
+    mpv_stream_cb_add_ro: fn(*mut mpv_handle,*const c_char,*mut c_void,super::frames::Open) -> c_int;
     mpv_terminate_destroy: fn(*mut mpv_handle);
     mpv_set_option_string: fn(*mut mpv_handle, *const c_char, *const c_char) -> c_int;
     mpv_command_async: fn(*mut mpv_handle, u64, *mut *const c_char) -> c_int;

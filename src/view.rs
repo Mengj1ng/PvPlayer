@@ -12,6 +12,8 @@ use kit::{CAPTION, LG, MD, MONO, SM, TEXT, TITLE, XL, XS, XXL, XXS};
 pub enum Action {
     #[default]
     Blank,
+    PassMenu,
+    SelectPass(usize),
     ChannelView(crate::inspect::Channel),
     Interpret(crate::inspect::Interpretation),
     Pixel,
@@ -105,6 +107,9 @@ pub enum Panel {
 #[derive(Default)]
 pub struct View {
     pub deck: i32,
+    pub panel_width: i32,
+    pub rows_visible: usize,
+    pub reveal_current: bool,
     pub banner: Option<[String; 5]>,
     pub sample: Option<String>,
     pub wipe: Option<f64>,
@@ -172,7 +177,13 @@ impl View {
     pub fn side(&self) -> i32 {
         match self.panel {
             Panel::None => 0,
-            Panel::Queue | Panel::Media => 304.min(self.w / 2),
+            Panel::Queue | Panel::Media => {
+                if self.panel_width > 0 {
+                    self.panel_width.min(self.w / 2)
+                } else {
+                    384.min(self.w / 2)
+                }
+            }
         }
     }
     pub fn controls(&mut self, hide: bool) -> bool {
@@ -210,14 +221,11 @@ impl View {
         )
     }
     pub fn rows(&self) -> usize {
-        ((self.viewport().3 - 59) / 42).max(1) as usize
+        self.rows_visible.max(1)
     }
     pub fn focus_row(&mut self, s: &Session) {
-        self.offset = s
-            .queue
-            .cursor()
-            .saturating_sub(self.rows() / 2)
-            .min(s.queue.len().saturating_sub(self.rows()));
+        self.offset = s.queue.cursor();
+        self.reveal_current = true;
     }
     pub fn hit(&self) -> Action {
         self.hits
@@ -364,7 +372,40 @@ impl View {
         if let Some(line) = &self.banner {
             c.rect(R(0, top - 32, w, 32), c.p.layer);
             if line[2].is_empty() {
-                c.text(R(18, top - 32, w - 36, 32), &line[0], 13, c.p.ink, false);
+                let layers = s.seq.as_ref().and_then(|q| q.layers.as_ref());
+                let width = if layers.is_some() {
+                    (w / 3).min(260)
+                } else {
+                    0
+                };
+                c.text(
+                    R(18, top - 32, w - 36 - width, 32),
+                    &line[0],
+                    13,
+                    c.p.ink,
+                    false,
+                );
+                if let Some(layers) = layers {
+                    let r = R(w - width - SM, top - 28, width, XL);
+                    self.hits.push((r, PassMenu));
+                    c.round(
+                        r,
+                        SM,
+                        if r.hit(self.mouse) {
+                            c.p.hot
+                        } else {
+                            c.p.active
+                        },
+                    );
+                    c.raw_text(
+                        R(r.0 + MD, r.1, r.2 - XXL, XL),
+                        &layers.list[layers.selected].name,
+                        MONO,
+                        c.p.accent,
+                        false,
+                    );
+                    c.glyph(icons::DOWN, w - XL, top - LG, MD, c.p.accent);
+                }
             } else {
                 let center = (w / 4).clamp(130, 250);
                 let side = (w - center) / 2;
@@ -500,7 +541,7 @@ impl View {
             let mut end = w - 160;
             // A compact tool cluster. Keep the file name readable at small widths.
             if w >= 680 {
-                let labels = w >= 1020;
+                let labels = w >= 1020 && c.text_width(&s.title, MONO, false) <= w - 716;
                 for (act, title, glyph, active) in [
                     (
                         Color,
@@ -536,12 +577,18 @@ impl View {
                 }
             }
             let left = (1. - theme::ease_enter(self.entry_progress())).max(0.);
-            c.raw_text(
-                R(157 + (left * 13.) as i32, 0, end - 162, 46),
+            let start = 157 + (left * 13.) as i32;
+            let title_area = R(start, 2, end - start - SM, 42);
+            let size = if c.name_height(title_area.2, &s.title, MONO) > 42 {
+                CAPTION
+            } else {
+                MONO
+            };
+            c.name(
+                title_area,
                 &s.title,
-                13,
-                blend(c.p.dim, c.p.bar, left * 0.7),
-                false,
+                size,
+                blend(c.p.icon, c.p.bar, left * 0.7),
             );
             for (i, a) in [Close, Max, Min, Pin].into_iter().enumerate() {
                 let x = w - XL - (XXL + XS) * i as i32;
@@ -564,6 +611,11 @@ impl View {
         }
         if self.side() > 0 {
             let sw = self.side();
+            let vh = if self.panel == Panel::Queue && vw >= 560 {
+                h - top
+            } else {
+                vh
+            };
             c.rect(R(vw, top, sw, vh), c.p.floor);
             let dy = if self.motion {
                 self.motion_at.map_or(0, |at| {
@@ -620,32 +672,57 @@ impl View {
                         true,
                     );
                 }
-                self.offset = self.offset.min(s.queue.len().saturating_sub(self.rows()));
-                for (i, p) in s
-                    .queue
-                    .items()
-                    .iter()
-                    .enumerate()
-                    .skip(self.offset)
-                    .take(self.rows())
-                {
-                    let y = top + 50 + (i - self.offset) as i32 * 42;
+                let items = s.queue.items();
+                let text_w = sw - 72;
+                let available = (vh - 58).max(1);
+                let row_h = |i: usize| {
+                    let name = items[i].file_name().unwrap_or_default().to_string_lossy();
+                    (c.name_height(text_w, &name, MONO) + LG).clamp(40, available.max(40))
+                };
+                self.offset = self.offset.min(items.len().saturating_sub(1));
+                if self.reveal_current && !items.is_empty() {
+                    self.reveal_current = false;
+                    let mut used = row_h(self.offset);
+                    while self.offset > 0 && used < available / 2 {
+                        let more = row_h(self.offset - 1);
+                        if used + more > available {
+                            break;
+                        }
+                        used += more;
+                        self.offset -= 1;
+                    }
+                }
+                let mut y = top + 52;
+                let mut visible = 0;
+                for (i, p) in items.iter().enumerate().skip(self.offset) {
+                    let height = row_h(i);
+                    if y + height > top + vh - XS {
+                        break;
+                    }
                     let active = i == s.queue.cursor();
-                    let col = self.button(c, R(vw + 9, y, sw - 18, 38), Pick(i), active);
-                    c.text(
-                        R(vw + 11, y, 39, 38),
+                    let col = self.button(c, R(vw + SM, y, sw - LG, height - XXS), Pick(i), active);
+                    c.mono(
+                        R(vw + SM, y, 40, height - XXS),
                         &format!("{:02}", i + 1),
-                        12,
-                        if active { c.p.mint } else { c.p.dim },
+                        CAPTION,
+                        if active { c.p.accent } else { c.p.dim },
                         true,
                     );
-                    c.raw_text(
-                        R(vw + 54, y, sw - 74, 38),
+                    c.name(
+                        R(vw + 52, y + XS, text_w, height - 2 * XS - XXS),
                         &p.file_name().unwrap_or_default().to_string_lossy(),
-                        13,
+                        MONO,
                         col,
-                        false,
                     );
+                    y += height;
+                    visible += 1;
+                }
+                self.rows_visible = visible;
+                if visible < items.len() {
+                    let grip = (available * visible as i32 / items.len() as i32).max(XL);
+                    let offset = ((available - grip) as i64 * self.offset as i64
+                        / (items.len() - visible) as i64) as i32;
+                    c.pill(R(w - 6, top + 52 + offset, 3, grip), c.p.faint);
                 }
             } else {
                 let t = &s.st;
@@ -884,6 +961,11 @@ impl View {
         if self.hidden {
             return;
         }
+        let w = if self.panel == Panel::Queue && vw >= 560 {
+            vw
+        } else {
+            w
+        };
         let h = h + self.offset();
         if self.deck > 0 {
             s.studio.paint(self, c, s, h - 84);
@@ -1008,8 +1090,7 @@ impl View {
         }
         let tx = if wide { 268 } else { 160 };
         let vx = w - if wide { 254 } else { 220 };
-        let counter = R(tx, y - 17, vx - tx - 24, 34);
-        self.hits.push((counter, Time));
+        let space = (vx - tx - XL).max(0);
         let tag = if show_tc {
             if self.tc_mode == 1 && t.timeline().is_some_and(|tc| tc.sourced) {
                 "源时码"
@@ -1027,76 +1108,59 @@ impl View {
             },
             time,
         );
-        let tag_w = if show_tc { 50 } else { 36 };
-        if counter.hit(self.mouse) {
-            c.round(counter, 10, c.p.hot);
-        }
-        let narrow = counter.2 < 155;
-        let top = if narrow { y - 15 } else { y - 17 };
-        let line = if narrow { 19 } else { 34 };
-        c.text(
-            R(
-                tx + 5,
-                if narrow { y - 20 } else { top },
-                tag_w,
-                if narrow { 16 } else { line },
-            ),
-            tag,
-            12,
-            c.p.dim,
-            false,
-        );
-        c.mono(
-            R(
-                tx + 5 + if narrow { 0 } else { tag_w },
-                if narrow { y - 3 } else { top },
-                if narrow {
-                    counter.2 - 4
-                } else {
-                    counter.2 - tag_w - 4
-                },
-                line,
-            ),
-            &label,
-            MONO,
-            if show_tc { c.p.accent } else { c.p.ink },
-            false,
-        );
-        let off = if show_tc {
-            168
-        } else if t.dur >= 3600. {
-            125
-        } else {
-            98
-        };
-        if !show_tc && counter.2 >= off + 66 {
-            c.mono(
-                R(tx + off, y - 17, counter.2 - off, 34),
-                &format!("/  {}", clock(t.dur)),
-                13,
-                c.p.dim,
-                false,
-            );
-        }
+        // Measure the actual font at this DPI. All numeric runs share a
+        // typeface, size and baseline. Reserve digits so the hit box is stable.
+        let tag = crate::locale::tr(tag);
+        let tag_w = c.text_width(&tag, MONO, false) + XXS;
+        let main_w = c.text_width(&label, MONO, true) + XXS;
+        let mut fields = vec![(label, main_w, if show_tc { c.p.accent } else { c.p.ink })];
         if show_tc && let Some(tc) = t.timeline() {
-            if counter.2 >= off + 65 {
-                c.mono(
-                    R(tx + off, y - 17, counter.2 - off, 34),
-                    &format!("#{}", tc.frame(t.clamp(time))),
-                    13,
-                    c.p.dim,
-                    false,
-                );
+            let max = tc.frame(t.dur).max(tc.frame(t.clamp(time)));
+            let width = c.text_width(&format!("#{max}"), MONO, true) + XXS;
+            fields.push((format!("#{}", tc.frame(t.clamp(time))), width, c.p.dim));
+        }
+        let elapsed = if show_tc {
+            format!("{} / {}", clock(time), clock(t.dur))
+        } else {
+            format!("/ {}", clock(t.dur))
+        };
+        fields.push((
+            elapsed.clone(),
+            c.text_width(&elapsed, MONO, true) + XXS,
+            c.p.dim,
+        ));
+        let mut width = SM * 2 + main_w;
+        let with_tag = width + tag_w + SM <= space;
+        if with_tag {
+            width += tag_w + SM
+        }
+        let mut count = 1;
+        for (_, size, _) in &fields[1..] {
+            if width + SM + size > space {
+                break;
             }
-            if counter.2 >= off + 185 {
-                c.mono(
-                    R(tx + off + 80, y - 17, counter.2 - off - 80, 34),
-                    &format!("{} / {}", clock(time), clock(t.dur)),
-                    12,
-                    c.p.dim,
-                    false,
-                );
-            }
+            width += SM + size;
+            count += 1;
+        }
+        let counter = R(tx, y - 14, width.min(space), 28);
+        self.hits.push((counter, Time));
+        if counter.hit(self.mouse) {
+            c.round(counter, SM, c.p.hot)
+        }
+        let mut x = tx + SM;
+        if with_tag {
+            c.raw_text(R(x, counter.1, tag_w, counter.3), &tag, MONO, c.p.dim, true);
+            x += tag_w + SM;
+        }
+        for (text, width, tint) in fields.iter().take(count) {
+            c.mono(
+                R(x, counter.1, (*width).min((vx - LG - x).max(0)), counter.3),
+                text,
+                MONO,
+                *tint,
+                true,
+            );
+            x += width + SM;
         }
         let col = self.button(c, R(vx - 16, y - 17, 32, 34), Mute, t.mute);
         c.icon(vx, y, self.pose(Mute), |_| {
@@ -1172,13 +1236,14 @@ impl View {
             c.text(
                 R(mid - 201, h - 93, 402, 34),
                 &format!(
-                    "{}    {:_<8}    ·    Enter 跳转    Esc 取消",
+                    "{}    {:_<width$}    ·    Enter 跳转    Esc 取消",
                     if self.tc_mode == 2 || !t.timeline().is_some_and(|tc| tc.sourced) {
                         "片内帧"
                     } else {
                         "源时码"
                     },
-                    digits
+                    digits,
+                    width = if t.fps >= 100. { 9 } else { 8 }
                 ),
                 13,
                 c.p.mint,

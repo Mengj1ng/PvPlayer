@@ -56,7 +56,7 @@ try {
         $source = Join-Path $OutDir 'source'
         New-Item -ItemType Directory -Force $source | Out-Null
         Copy-Item 'Cargo.toml','Cargo.lock','skills-lock.json','build.rs','README.md','CHANGELOG.md','THIRD_PARTY.md','.gitignore','.gitattributes' $source -Force
-        foreach ($dir in 'src','assets','examples','native','tests','scripts','notices','docs') {
+        foreach ($dir in 'src','assets','examples','native','tests','proptest-regressions','scripts','notices','docs') {
             $to = Join-Path $source $dir
             New-Item -ItemType Directory -Force $to | Out-Null
             Copy-Item "$dir/*" $to -Recurse -Force

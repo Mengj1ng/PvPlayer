@@ -9,3 +9,4 @@
 .idea/
 Thumbs.db
 .DS_Store
+/native/HDRScopes/third_party/imgui/

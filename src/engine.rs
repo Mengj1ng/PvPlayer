@@ -129,6 +129,16 @@ pub fn clock(t: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    proptest::proptest! {
+        #[test]
+        fn adaptive_prores_for_all_windows(id in 1u64..u64::MAX,test in proptest::bool::ANY){
+            let handle=id.to_string();
+            let opts=player_options(&handle,test);
+            proptest::prop_assert!(opts.contains(&("vd-lavc-threads","0")));
+            let codecs=opts.iter().find(|v|v.0=="hwdec-codecs").unwrap().1;
+            proptest::prop_assert!(!codecs.split(',').any(|s|s=="prores"||s=="all"));
+        }
+    }
     #[test]
     fn main_decoder_uses_automatic_threading() {
         for test in [false, true] {

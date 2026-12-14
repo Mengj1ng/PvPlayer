@@ -60,6 +60,7 @@ pub const RATES: [f64; 10] = [
 ];
 pub struct Sequence {
     pub path: PathBuf,
+    pub layers: Option<layers::Layers>,
     pub files: Vec<PathBuf>,
     pub fps: f64,
     pub first: u64,
@@ -154,6 +155,11 @@ fn build(file: PathBuf, c: prefs::Prefs) -> Result<Sequence, String> {
         c[prefs::img_rate],
         ext
     ));
+    let layers = if exr {
+        layers::Layers::detect(&tmp, &files, fps, cache)?
+    } else {
+        None
+    };
     let handle = fs::File::create_new(&tmp).map_err(|e| e.to_string())?;
     let linear = match c[prefs::img_blend] {
         0 => transfer == "linear",
@@ -162,6 +168,7 @@ fn build(file: PathBuf, c: prefs::Prefs) -> Result<Sequence, String> {
     };
     let seq = Sequence {
         path: tmp,
+        layers,
         files,
         fps,
         first,
@@ -255,7 +262,7 @@ impl Sequence {
         let i = self.index(t);
         let no = split(&self.files[i]).map_or(self.first, |(_, n)| n);
         format!(
-            "{}  #{no}  ·  {}/{}   {:.3} fps   {}{}",
+            "{}  #{no}  ·  {}/{}   {:.3} fps   {}{}{}",
             self.ext.to_uppercase(),
             i + 1,
             self.files.len(),
@@ -269,40 +276,49 @@ impl Sequence {
                 format!("   缺 {} 帧", self.gaps)
             } else {
                 String::new()
-            }
+            },
+            self.layers.as_ref().map_or_else(String::new, |l| format!(
+                "    缓存 {}/{}",
+                l.cached(),
+                self.files.len()
+            ))
         )
     }
-    pub fn load(&self, s: &Session) {
+    pub fn load_at(&self, s: &Session, pos: f64) {
         self.composite(s);
         let gamma = if s.audio_cfg[prefs::img_display] == 0 {
             ",target-prim=bt.709,target-trc=srgb,treat-srgb-as-power22=no,sdr-adjust-gamma=no,target-colorspace-hint=no,icc-profile-auto=no"
         } else {
             ""
         };
+        let (url, source) = self.layers.as_ref().map_or_else(
+            || {
+                (
+                    format!("mf://@{}", self.path.display()),
+                    format!("mf-type={},mf-fps={}", self.ext, self.fps),
+                )
+            },
+            |layers| {
+                let (url, opts) = layers.source();
+                (url, format!("{opts},framedrop=no,cache=no"))
+            },
+        );
         let opts = format!(
-            "mf-type={},mf-fps={},hwdec=no,sub-auto=no,demuxer-readahead-secs=3,demuxer-max-bytes={}MiB,demuxer-max-back-bytes={}MiB,vd-lavc-threads=4,vd-queue-enable=yes,vd-queue-max-bytes=192MiB,vd-queue-max-samples=4,vf={}{}",
-            self.ext,
-            self.fps,
+            "{source},start={pos:.9},hwdec=no,sub-auto=no,demuxer-readahead-secs=3,demuxer-max-bytes={}MiB,demuxer-max-back-bytes={}MiB,vd-lavc-threads=4,vd-queue-enable=yes,vd-queue-max-bytes=192MiB,vd-queue-max-samples=4,vf={}{}",
             self.cache,
             self.cache / 2,
             self.filter(Channel::Composite, Interpretation::Auto),
             gamma
         );
-        s.m.command(
-            101,
-            &[
-                "loadfile",
-                &format!("mf://@{}", self.path.display()),
-                "replace",
-                "-1",
-                &opts,
-            ],
-        );
+        s.m.command(101, &["loadfile", &url, "replace", "-1", &opts]);
     }
 }
 pub fn preview(m: &pvplayer::mpv::Mpv, path: &Path) -> bool {
     if path.extension().is_none_or(|e| e != "pvframes") {
         return false;
+    }
+    if layers::preview(m, path) {
+        return true;
     }
     let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
         return false;
@@ -331,6 +347,28 @@ pub fn preview(m: &pvplayer::mpv::Mpv, path: &Path) -> bool {
     true
 }
 impl Session {
+    pub fn select_pass(&mut self, n: usize) {
+        if !self.ready || self.loading {
+            return;
+        }
+        let Some(mut seq) = self.seq.take() else {
+            return;
+        };
+        if let Some(layers) = &mut seq.layers
+            && layers.switch(n)
+        {
+            self.generation += 1;
+            self.monitor.reset_source(&self.m);
+            self.scopes.reset();
+            self.loading = true;
+            self.ready = false;
+            let pos = self.st.time();
+            self.m
+                .set("pause", &Value::Flag(self.st.pause || self.st.eof));
+            seq.load_at(self, pos);
+        }
+        self.seq = Some(seq);
+    }
     pub fn playback_path(&self) -> Option<&Path> {
         self.seq
             .as_ref()
@@ -338,6 +376,15 @@ impl Session {
             .or_else(|| self.queue.current())
     }
     pub fn sequence_poll(&mut self) -> bool {
+        if let Some(error) = self
+            .seq
+            .as_ref()
+            .and_then(|s| s.layers.as_ref())
+            .and_then(|l| l.error())
+        {
+            self.error = error;
+            return true;
+        }
         let Some(scan) = &self.scan else { return false };
         let result = match scan.try_recv() {
             Err(mpsc::TryRecvError::Empty) => return false,
@@ -353,7 +400,7 @@ impl Session {
                 if seq.files.len() == 1 {
                     self.m.set("pause", &Value::Flag(true));
                 }
-                seq.load(self);
+                seq.load_at(self, 0.);
                 self.seq = Some(seq);
             }
             Err(msg) => {
@@ -404,5 +451,26 @@ mod tests {
         .map(PathBuf::from);
         assert_eq!(group(f.clone().into_iter(), true).len(), 4);
         assert_eq!(group(f.into_iter(), false).len(), 6);
+    }
+}
+
+#[cfg(test)]
+proptest::proptest! {
+    #[test]
+    fn frame_scrub_is_idempotent_and_clamped(frames in 1u32..10_000_000,rate_index in 0usize..10,percent in -1000i32..20000) {
+        let fps=RATES[rate_index];
+        let s=session::Status{fps,dur:f64::from(frames)/fps,..Default::default()};
+        let pos=s.snap(s.dur*f64::from(percent)/10000.);
+        proptest::prop_assert!(pos>=0. && pos<s.dur);
+        proptest::prop_assert!((s.snap(pos)-pos).abs()<1e-8);
+        proptest::prop_assert!((pos*fps-(pos*fps).round()).abs()<1e-7);
+        proptest::prop_assert_eq!((s.snap(s.dur)*fps).round() as u32,frames-1);
+    }
+    #[test]
+    fn numbered_layers_are_grouped_once(n in 0u32..9999,count in 1u32..20){
+        let paths=(n..n+count).map(|i|PathBuf::from(format!("场景.图层.{i:05}.exr"))).collect::<Vec<_>>();
+        let grouped=group(paths.clone().into_iter(),true);
+        proptest::prop_assert_eq!(&grouped[..],&paths[..1]);
+        proptest::prop_assert_eq!(group(paths.clone().into_iter(),false),paths);
     }
 }

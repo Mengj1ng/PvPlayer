@@ -9,7 +9,11 @@ $obj="$target/hdrobj"
 New-Item -ItemType Directory -Force $obj|Out-Null
 $base="$root/native/HDRScopes"
 $gui="$base/third_party/imgui"
-$files=Get-ChildItem "$base/src","$gui" -Filter '*.cpp' -File -Recurse
+& "$PSScriptRoot/imgui.ps1"
+$files=@(Get-ChildItem "$base/src" -Filter '*.cpp' -File -Recurse)
+$files+=foreach($line in Get-Content "$PSScriptRoot/imgui.sha256"){
+    if($line.EndsWith('.cpp')){Get-Item -LiteralPath (Join-Path $gui ($line -split '  ',2)[1])}
+}
 $files+=Get-Item "$root/native/adapter.cpp","$root/native/text.cpp"
 $headers=(Get-ChildItem "$root/native" -Recurse -File -Include '*.h','*.inl'|Measure-Object LastWriteTimeUtc -Maximum).Maximum
 $files|ForEach-Object -ThrottleLimit 5 -Parallel {

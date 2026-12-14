@@ -421,10 +421,15 @@ impl Studio {
     pub fn paint(&self, v: &mut View, c: &Canvas, s: &Session, bottom: i32) {
         let cfg = s.audio_cfg;
         let x = 18;
-        let w = v.w - 36;
+        let width = if v.panel == crate::view::Panel::Queue && v.viewport().2 >= 560 {
+            v.viewport().2
+        } else {
+            v.w
+        };
+        let w = width - 36;
         let y = bottom - v.deck;
         let t = if v.drag == Seek { v.seek } else { s.st.time() };
-        c.rect(R(0, y, v.w, v.deck), c.p.bar);
+        c.rect(R(0, y, width, v.deck), c.p.bar);
         if (cfg.flag(prefs::waveform) || cfg.flag(prefs::scenes)) && s.st.dur > 0. && w > 0 {
             let cy = bottom - 14;
             let bars = (100. * s.st.dur) as usize;

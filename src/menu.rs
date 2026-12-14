@@ -165,10 +165,44 @@ pub fn choices(app: &App, a: Action) -> Vec<Item> {
         _ => vec![],
     }
 }
+pub fn passes(s: &Session) -> Vec<Item> {
+    let Some(layers) = s.seq.as_ref().and_then(|q| q.layers.as_ref()) else {
+        return vec![];
+    };
+    let items: Vec<_> = layers
+        .list
+        .iter()
+        .enumerate()
+        .map(|(i, p)| cmd(&p.name, SelectPass(i)).mark(i == layers.selected))
+        .collect();
+    if items.len() <= 14 {
+        return items;
+    }
+    let mut groups = vec![];
+    let mut chunk = vec![];
+    for (i, item) in items.into_iter().enumerate() {
+        chunk.push(item);
+        if chunk.len() == 12 || i + 1 == layers.list.len() {
+            let first = i + 1 - chunk.len();
+            groups.push(
+                group(
+                    &format!("{} – {}   {}", first + 1, i + 1, layers.list[first].name),
+                    std::mem::take(&mut chunk),
+                )
+                .mark((first..=i).contains(&layers.selected)),
+            );
+        }
+    }
+    groups
+}
 fn channel_tools(s: &Session) -> Vec<Item> {
     use inspect::{Channel::*, Interpretation::*};
     let m = &s.monitor;
     let mut v = vec![];
+    if s.seq.as_ref().is_some_and(|q| q.layers.is_some()) {
+        v.push(group("EXR 图层", passes(s)));
+        v.push(sep())
+    }
     for (key, label) in [
         (Composite, "合成"),
         (AlphaOnly, "仅 Alpha · 灰度"),

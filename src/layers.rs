@@ -1,0 +1,636 @@
+//! EXR parts and dot-delimited passes. Decode only the selected part and
+//! largest resolution, retaining scene-linear float samples for libmpv.
+use exr::meta::header::Header;
+use exr::{
+    block::reader::ChunksReader,
+    prelude::{MetaData, SampleType, Vec2, f16},
+};
+use pvplayer::mpv::{Mpv, frames::Ticket};
+use std::{
+    collections::{BTreeMap, HashMap, VecDeque},
+    fs::File,
+    io::{self, BufReader, Read, Seek, SeekFrom, Write},
+    os::windows::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex, Weak},
+};
+
+#[derive(Clone, Debug)]
+pub struct Pass {
+    pub name: String,
+    part: usize,
+    size: Vec2<usize>,
+    // Planar mpv order G B R [A]. Resolve names again on each frame as
+    // renderers can add, remove or reorder unrelated passes during a shot.
+    channels: Vec<String>,
+    priority: u8,
+}
+impl Pass {
+    fn bytes(&self) -> usize {
+        self.size.area() * self.channels.len() * 4
+    }
+    fn options(&self, fps: f64) -> String {
+        let fmt = if self.channels.len() == 4 {
+            "gbrapf32le"
+        } else {
+            "gbrpf32le"
+        };
+        format!(
+            "demuxer=rawvideo,demuxer-rawvideo-w={},demuxer-rawvideo-h={},demuxer-rawvideo-fps={fps},demuxer-rawvideo-mp-format={fmt},demuxer-rawvideo-size={}",
+            self.size.x(),
+            self.size.y(),
+            self.bytes()
+        )
+    }
+}
+fn passes(headers: &[Header]) -> Vec<Pass> {
+    let mut out = vec![];
+    for (part, h) in headers.iter().enumerate() {
+        let size = h.layer_size;
+        if h.deep
+            || size.x() == 0
+            || size.y() == 0
+            || size.x() > 32768
+            || size.y() > 32768
+            || size.area() > 64 * 1024 * 1024
+        {
+            continue;
+        }
+        let part_name = h
+            .own_attributes
+            .layer_name
+            .as_ref()
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        let mut groups = BTreeMap::<String, BTreeMap<String, String>>::new();
+        for c in &h.channels.list {
+            if c.sampling != Vec2(1, 1) {
+                continue;
+            }
+            let name = c.name.to_string();
+            let (prefix, suffix) = name.rsplit_once('.').unwrap_or(("", &name));
+            groups
+                .entry(prefix.into())
+                .or_default()
+                .insert(suffix.to_ascii_uppercase(), name);
+        }
+        for (prefix, map) in groups {
+            let label = match (part_name.is_empty(), prefix.is_empty()) {
+                (true, true) => "RGBA".to_string(),
+                (false, true) => part_name.clone(),
+                (true, false) => prefix.clone(),
+                _ => format!("{part_name}.{prefix}"),
+            };
+            let mut emit = |name: String, channels: Vec<String>, priority: u8| {
+                out.push(Pass {
+                    name,
+                    part,
+                    size,
+                    channels,
+                    priority,
+                });
+            };
+            if let (Some(r), Some(g), Some(b)) = (map.get("R"), map.get("G"), map.get("B")) {
+                let mut channels = vec![g.clone(), b.clone(), r.clone()];
+                channels.extend(map.get("A").cloned());
+                let priority = match label
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "image" | "combined" | "beauty" => 0,
+                    "rgba" | "rgb" | "main" => 1,
+                    _ if prefix.is_empty() => 2,
+                    _ => 3,
+                };
+                emit(label, channels, priority);
+            } else if let (Some(x), Some(y), Some(z)) = (map.get("X"), map.get("Y"), map.get("Z")) {
+                emit(label, vec![y.clone(), z.clone(), x.clone()], 4);
+            } else {
+                for key in map.values() {
+                    let title = if part_name.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{part_name}.{key}")
+                    };
+                    emit(title, vec![key.clone(); 3], 5);
+                }
+            }
+        }
+    }
+    out.sort_by_key(|p| p.priority);
+    out
+}
+fn decode(file: &Path, pass: &Pass) -> io::Result<Vec<u8>> {
+    let reader =
+        exr::block::read(BufReader::new(File::open(file)?), false).map_err(io::Error::other)?;
+    let h = reader
+        .headers()
+        .get(pass.part)
+        .ok_or_else(|| io::Error::other("缺少 EXR Part"))?;
+    if h.deep || h.layer_size != pass.size || h.max_block_byte_size() > 512 * 1024 * 1024 {
+        return Err(io::Error::other("EXR 尺寸变化、深度像素或数据块过大"));
+    }
+    let mut planes = vec![None; h.channels.list.len()];
+    for (plane, key) in pass.channels.iter().enumerate().rev() {
+        let ch = h
+            .channels
+            .list
+            .iter()
+            .position(|c| c.name.to_string() == *key && c.sampling == Vec2(1, 1))
+            .ok_or_else(|| io::Error::other(format!("缺少通道 {key}")))?;
+        planes[ch] = Some((plane, h.channels.list[ch].sample_type));
+    }
+    let mut result = vec![0; pass.bytes()];
+    let pixels = pass.size.area();
+    let reader = reader
+        .filter_chunks(false, |_, tile, index| {
+            index.layer == pass.part && tile.is_largest_resolution_level()
+        })
+        .map_err(io::Error::other)?;
+    let mut done = 0;
+    reader
+        .decompress_parallel(false, |meta, block| {
+            for line in block.lines(&meta.headers[pass.part].channels) {
+                let l = line.location;
+                let Some((plane, ty)) = planes[l.channel] else {
+                    continue;
+                };
+                let start = plane * pixels + l.position.y() * pass.size.x() + l.position.x();
+                let target = &mut result[start * 4..(start + l.sample_count) * 4];
+                match ty {
+                    SampleType::F32 => target.copy_from_slice(line.value),
+                    SampleType::F16 => {
+                        for (dst, src) in target
+                            .as_chunks_mut::<4>()
+                            .0
+                            .iter_mut()
+                            .zip(line.value.as_chunks::<2>().0)
+                        {
+                            dst.copy_from_slice(
+                                &f16::from_le_bytes([src[0], src[1]]).to_f32().to_le_bytes(),
+                            );
+                        }
+                    }
+                    SampleType::U32 => {
+                        for (dst, src) in target
+                            .as_chunks_mut::<4>()
+                            .0
+                            .iter_mut()
+                            .zip(line.value.as_chunks::<4>().0)
+                        {
+                            dst.copy_from_slice(&(u32::from_le_bytes(*src) as f32).to_le_bytes());
+                        }
+                    }
+                }
+                done += l.sample_count;
+            }
+            Ok(())
+        })
+        .map_err(io::Error::other)?;
+    if pass.channels[0] == pass.channels[1] {
+        result.copy_within(..pixels * 4, pixels * 4);
+        result.copy_within(..pixels * 4, pixels * 8);
+        done += pixels * 2;
+    }
+    if done * 4 != result.len() {
+        return Err(io::Error::other("EXR 数据块不完整"));
+    }
+    Ok(result)
+}
+
+// Cold reads are expensive for interleaved DWA passes. Keep a small hot set,
+// then spool non-zero spans to a bounded delete-on-close file for repeat play.
+#[derive(Default)]
+struct Cache {
+    hot: VecDeque<(usize, Arc<Vec<u8>>)>,
+    spool: Option<File>,
+    index: HashMap<usize, (u64, usize)>,
+    end: u64,
+}
+impl Cache {
+    fn save(&mut self, key: usize, bytes: &[u8], stride: usize) {
+        let Some(file) = &mut self.spool else { return };
+        if self.index.contains_key(&key)
+            || self.end + (bytes.len() + 8 * (bytes.len() / stride)) as u64 > 4 << 30
+        {
+            return;
+        }
+        let mut spans = Vec::new();
+        for row in bytes.chunks_exact(stride) {
+            let first = row
+                .as_chunks::<32>()
+                .0
+                .iter()
+                .position(|s| *s != [0u8; 32])
+                .unwrap_or(row.len() / 32)
+                * 32;
+            let end = row
+                .rchunks_exact(32)
+                .position(|s| s != [0u8; 32])
+                .map_or(row.len() % 32, |i| row.len() - i * 32)
+                .max(first);
+            spans.extend_from_slice(&(first as u32).to_le_bytes());
+            spans.extend_from_slice(&((end - first) as u32).to_le_bytes());
+            spans.extend_from_slice(&row[first..end]);
+        }
+        if file
+            .seek(SeekFrom::Start(self.end))
+            .and_then(|_| file.write_all(&spans))
+            .is_ok()
+        {
+            self.index.insert(key, (self.end, spans.len()));
+            self.end += spans.len() as u64;
+        } else {
+            self.spool = None;
+            self.index.clear();
+        }
+    }
+    fn restore(&mut self, key: usize, len: usize, stride: usize) -> Option<Vec<u8>> {
+        let (pos, size) = *self.index.get(&key)?;
+        let file = self.spool.as_mut()?;
+        file.seek(SeekFrom::Start(pos)).ok()?;
+        let mut spans = vec![0; size];
+        file.read_exact(&mut spans).ok()?;
+        let mut src = &spans[..];
+        let mut bytes = vec![0; len];
+        for row in bytes.chunks_exact_mut(stride) {
+            let first = u32::from_le_bytes(src.get(..4)?.try_into().ok()?) as usize;
+            let count = u32::from_le_bytes(src.get(4..8)?.try_into().ok()?) as usize;
+            row.get_mut(first..first + count)?
+                .copy_from_slice(src.get(8..8 + count)?);
+            src = &src[8 + count..];
+        }
+        Some(bytes)
+    }
+}
+struct Frames {
+    files: Arc<[PathBuf]>,
+    pass: Pass,
+    limit: usize,
+    cache: Mutex<Cache>,
+    cached: std::sync::atomic::AtomicUsize,
+    error: Mutex<Option<String>>,
+}
+impl Frames {
+    fn frame(&self, n: usize) -> io::Result<Arc<Vec<u8>>> {
+        let stride = self.pass.size.x() * 4;
+        let mut cache = self
+            .cache
+            .lock()
+            .map_err(|_| io::Error::other("EXR 缓存中断"))?;
+        if let Some((_, v)) = cache.hot.iter().find(|item| item.0 == n) {
+            return Ok(v.clone());
+        }
+        let bytes = if let Some(v) = cache.restore(n, self.pass.bytes(), stride) {
+            v
+        } else {
+            let v = decode(&self.files[n], &self.pass).inspect_err(|e| {
+                *self.error.lock().unwrap() = Some(format!("EXR 第 {} 帧 · {e}", n + 1));
+            })?;
+            cache.save(n, &v, stride);
+            self.cached
+                .store(cache.index.len(), std::sync::atomic::Ordering::Relaxed);
+            v
+        };
+        let data = Arc::new(bytes);
+        if cache.hot.len() >= self.limit {
+            cache.hot.pop_front();
+        }
+        cache.hot.push_back((n, data.clone()));
+        Ok(data)
+    }
+}
+struct Cursor {
+    frames: Arc<Frames>,
+    at: u64,
+    current: Option<(usize, Arc<Vec<u8>>)>,
+}
+impl Seek for Cursor {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        let len = self.frames.pass.bytes() as u64 * self.frames.files.len() as u64;
+        let pos = match from {
+            SeekFrom::End(d) => len.checked_add_signed(d),
+            SeekFrom::Start(n) => Some(n),
+            SeekFrom::Current(d) => self.at.checked_add_signed(d),
+        };
+        self.at = pos
+            .filter(|&n| n <= len)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.at)
+    }
+}
+impl Read for Cursor {
+    fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        let size = self.frames.pass.bytes();
+        let n = self.at as usize / size;
+        if n >= self.frames.files.len() || dst.is_empty() {
+            return Ok(0);
+        }
+        if self.current.as_ref().is_none_or(|v| v.0 != n) {
+            self.current = Some((n, self.frames.frame(n)?));
+        }
+        let data = &self.current.as_ref().unwrap().1[self.at as usize % size..];
+        let len = data.len().min(dst.len());
+        dst[..len].copy_from_slice(&data[..len]);
+        self.at += len as u64;
+        Ok(len)
+    }
+}
+
+static ACTIVE: LazyLock<Mutex<HashMap<PathBuf, Weak<LayerStream>>>> =
+    LazyLock::new(Default::default);
+struct LayerStream {
+    ticket: Ticket,
+    frames: Arc<Frames>,
+    opts: String,
+}
+pub struct Layers {
+    pub list: Vec<Pass>,
+    pub selected: usize,
+    key: PathBuf,
+    stream: Arc<LayerStream>,
+    fps: f64,
+    mb: usize,
+}
+impl Drop for Layers {
+    fn drop(&mut self) {
+        ACTIVE.lock().unwrap().remove(&self.key);
+    }
+}
+impl Layers {
+    pub fn detect(
+        key: &Path,
+        files: &[PathBuf],
+        fps: f64,
+        mb: usize,
+    ) -> Result<Option<Self>, String> {
+        let Ok(meta) = MetaData::read_from_file(&files[0], false) else {
+            return Ok(None);
+        };
+        let Some(h) = meta.headers.first() else {
+            return Err("EXR 缺少图像头".into());
+        };
+        if meta.headers.len() == 1
+            && !h.deep
+            && !matches!(
+                h.compression,
+                exr::prelude::Compression::DWAA(_) | exr::prelude::Compression::DWAB(_)
+            )
+            && h.channels
+                .list
+                .iter()
+                .all(|c| matches!(c.name.to_string().as_str(), "R" | "G" | "B" | "A" | "Y"))
+        {
+            return Ok(None);
+        }
+        let list = passes(&meta.headers);
+        let first = list
+            .first()
+            .ok_or("没有可读的平面 EXR 图层，暂不支持 Deep EXR")?;
+        let stream = Self::make(key, first, files.into(), fps, mb);
+        Ok(Some(Self {
+            list,
+            selected: 0,
+            key: key.to_owned(),
+            stream,
+            fps,
+            mb,
+        }))
+    }
+    fn make(
+        key: &Path,
+        pass: &Pass,
+        files: Arc<[PathBuf]>,
+        fps: f64,
+        mb: usize,
+    ) -> Arc<LayerStream> {
+        let spool = File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE)
+            .open(key.with_extension(format!(
+                    "{}.{}.cache",
+                    pass.part,
+                    std::time::UNIX_EPOCH
+                        .elapsed()
+                        .unwrap_or_default()
+                        .as_nanos()
+                )))
+            .ok();
+        let frames = Arc::new(Frames {
+            files,
+            pass: pass.clone(),
+            limit: ((mb << 20) / pass.bytes()).clamp(1, 64),
+            cache: Mutex::new(Cache {
+                spool,
+                ..Cache::default()
+            }),
+            cached: Default::default(),
+            error: Mutex::default(),
+        });
+        let owner = frames.clone();
+        let ticket = Ticket::new(move || {
+            Box::new(Cursor {
+                frames: owner.clone(),
+                at: 0,
+                current: None,
+            })
+        });
+        let stream = Arc::new(LayerStream {
+            ticket,
+            frames,
+            opts: pass.options(fps),
+        });
+        ACTIVE
+            .lock()
+            .unwrap()
+            .insert(key.to_owned(), Arc::downgrade(&stream));
+        stream
+    }
+    pub fn switch(&mut self, n: usize) -> bool {
+        if n == self.selected || n >= self.list.len() {
+            return false;
+        }
+        self.stream = Self::make(
+            &self.key,
+            &self.list[n],
+            self.stream.frames.files.clone(),
+            self.fps,
+            self.mb,
+        );
+        self.selected = n;
+        true
+    }
+    pub fn cached(&self) -> usize {
+        self.stream
+            .frames
+            .cached
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+    pub fn error(&self) -> Option<String> {
+        self.stream.frames.error.lock().ok()?.take()
+    }
+    pub fn source(&self) -> (String, &str) {
+        (self.stream.ticket.url(), &self.stream.opts)
+    }
+}
+pub fn preview(m: &Mpv, path: &Path) -> bool {
+    let stream = ACTIVE.lock().unwrap().get(path).and_then(Weak::upgrade);
+    if let Some(s) = stream {
+        m.command(
+            81,
+            &[
+                "loadfile",
+                &s.ticket.url(),
+                "replace",
+                "-1",
+                &format!("{},cache=no,demuxer-readahead-secs=0", s.opts),
+            ],
+        );
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    fn fresh(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "pv-{}-{}-{name}",
+            std::process::id(),
+            std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
+        ))
+    }
+    proptest! {
+        #[test]
+        fn cache_preserves_every_bit(width in 1usize..361,rows in 1usize..12,samples in prop::collection::vec((0usize..65536,any::<u8>()),0..160)){
+            let stride=width*4;
+            let mut bytes=vec![0u8;rows*stride];
+            for (pos,value) in samples{bytes[pos%(rows*stride)]=value}
+            let file=fresh("spans");
+            let spool=File::options().read(true).write(true).create_new(true)
+                .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE).open(&file).unwrap();
+            let mut cache=Cache{spool:Some(spool),..Cache::default()};
+            cache.save(0,&bytes,stride);
+            cache.save(1,&vec![0;bytes.len()],stride);
+            prop_assert_eq!(cache.restore(0,bytes.len(),stride),Some(bytes));
+            drop(cache);
+            // A directory entry can outlive our last handle briefly on Windows.
+            // Check disappearance, never treat a permission error as deletion.
+            let since=std::time::Instant::now();
+            while !matches!(file.try_exists(),Ok(false)) && since.elapsed()<std::time::Duration::from_secs(1){
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            prop_assert!(matches!(file.try_exists(),Ok(false)));
+        }
+        #[test]
+        fn arbitrary_reads_and_seeks_match_flat_frames(n in 1usize..5,offset in 0usize..400,len in 0usize..176) {
+            let size=5*12;
+            let mut cache=Cache::default();
+            let mut flat=Vec::new();
+            for i in 0..n {
+                let frame=vec![i as u8+1;size];
+                flat.extend_from_slice(&frame);
+                cache.hot.push_back((i,Arc::new(frame)));
+            }
+            let pass=Pass{part:0,size:Vec2(5,1),channels:vec![String::new();3],name:"rgb".into(),priority:0};
+            let frames=Arc::new(Frames{files:vec![PathBuf::new();n].into(),pass,limit:n,cache:Mutex::new(cache),cached:Default::default(),error:Mutex::default()});
+            let mut cur=Cursor{frames,at:0,current:None};
+            let ok=cur.seek(SeekFrom::Start(offset as u64)).is_ok();
+            prop_assert_eq!(ok,offset<=flat.len());
+            if ok{
+                let mut actual=vec![];
+                cur.by_ref().take(len as u64).read_to_end(&mut actual).unwrap();
+                prop_assert_eq!(actual.as_slice(),&flat[offset..(offset+len).min(flat.len())]);
+            }
+        }
+    }
+    #[test]
+    fn multipart_prefers_beauty_preserving_half_float_and_alpha() {
+        use exr::prelude::*;
+        let path = fresh("layers.exr");
+        let size = Vec2(19, 17);
+        let other = Layer::new(
+            size,
+            LayerAttributes::named("AO"),
+            Encoding::FAST_LOSSLESS,
+            SpecificChannels::rgb(|_| (0.1f32, 0.2f32, 0.3f32)),
+        );
+        let image = Layer::new(
+            size,
+            LayerAttributes::named("Combined"),
+            Encoding::FAST_LOSSLESS,
+            SpecificChannels::rgba(|_| (2.25f32, f16::from_f32(0.25), -0.5f32, f16::from_f32(0.5))),
+        );
+        Image::empty(ImageAttributes::new(IntegerBounds::from_dimensions(size)))
+            .with_layer(other)
+            .with_layer(image)
+            .write()
+            .to_file(&path)
+            .unwrap();
+        let list = passes(&MetaData::read_from_file(&path, false).unwrap().headers);
+        assert_eq!(list[0].name, "Combined");
+        let data = decode(&path, &list[0]).unwrap();
+        for (plane, sample) in [0.25f32, -0.5, 2.25, 0.5].iter().enumerate() {
+            assert!(
+                data[plane * size.area() * 4..][..size.area() * 4]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|x| *x == sample.to_le_bytes())
+            );
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    #[ignore = "Set PV_EXR_TEST to a local multi-channel EXR"]
+    fn repeat_frame_benchmark() {
+        let Some(input) = std::env::var_os("PV_EXR_TEST") else {
+            return;
+        };
+        let f = PathBuf::from(input);
+        let layers = Layers::detect(&fresh("test.pvframes"), &[f], 24., 96)
+            .unwrap()
+            .unwrap();
+        let stream = &layers.stream.frames;
+        let mut dst = vec![0; stream.pass.bytes()];
+        let mut times = vec![];
+        for _ in 0..24 {
+            let t = std::time::Instant::now();
+            let mut cur = Cursor {
+                frames: stream.clone(),
+                at: 0,
+                current: None,
+            };
+            cur.read_exact(std::hint::black_box(&mut dst)).unwrap();
+            times.push(t.elapsed().as_secs_f64() * 1000.);
+            std::hint::black_box(&dst);
+        }
+        let first = times.remove(0);
+        times.sort_by(f64::total_cmp);
+        eprintln!(
+            "one complete {} byte frame, cold={first:.3} ms, hot median={:.3} ms, {:.1}x",
+            dst.len(),
+            times[11],
+            first / times[11]
+        );
+        assert!(dst.iter().any(|v| *v != 0));
+        assert_eq!(
+            stream
+                .cache
+                .lock()
+                .unwrap()
+                .restore(0, dst.len(), stream.pass.size.x() * 4)
+                .unwrap(),
+            dst
+        );
+    }
+}

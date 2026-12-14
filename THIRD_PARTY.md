@@ -11,6 +11,7 @@
 |Argus contributors|[acddf326](https://github.com/Ray-lea/Argus/tree/acddf326d76863180b2b4ccaf1eb55c910cc7e91)，2026-12-14 提取 Rust 图标动作与缓动函数和测试，移除 GPUI 状态及 RTL 依赖，读取原始主题文件。详见 [移植记录](docs/reuse.md)。|[AGPL-3.0-or-later](notices/Argus-AGPL-3.0.txt)|
 |MetalMPV|[525084e](https://github.com/Fan4Metal/metalmpv/tree/525084ec5af2020199518a8ed234e035e0a7862d/src/mpv)，src/mpv 目录。日志宏改为标准错误输出，接入本地宽字符串转换。|[MIT](notices/MetalMPV-MIT.txt)|
 |FastPlay|[964553f](https://github.com/CalvinSturm/FastPlay/tree/964553f6e25f0a2c769b9a723a48fb37caae7eb2/src/app)，src/app 中的 play_queue 和 media_ext。扩展选择索引、媒体与字幕格式及测试。|[MIT](notices/FastPlay-MIT.txt)|
+|exr 1.74.2 与 Rust 依赖|[exrs](https://github.com/johannesvollmer/exrs) 读取 EXR。proptest 只用于测试。版本和校验值在 Cargo.lock 中。|[Rust 依赖声明](notices/Rust-dependencies.txt)|
 |windows-sys 0.61.2、windows-link 0.2.1|[Microsoft windows-rs](https://github.com/microsoft/windows-rs)，版本和哈希见 Cargo.lock。|[MIT](notices/windows-rs-MIT.txt)|
 |Shadetail / HDRScopes|[v1.0.7](https://github.com/Shadetail/HDRScopes/tree/v1.0.7)，2026-12-14 接入原版 D3D11 计算、探针、绘图与控件。保留独立的 PvScopes.dll。移除桌面采集、更新检查和独立窗口，接入视频输入，调整小尺寸采样、布局与 DPI 字体，运行时使用 Windows 系统字体。详见仓库 native/README.md。|[GPLv3](notices/HDRScopes-GPL-3.0.txt)|
 |Dear ImGui、SKIV|随 HDRScopes 的 ImGui 1.90.6 和 imstb 文件，SKIV 颜色转换归属保留在 shaders/colorspaces.hlsli。|[ImGui MIT](notices/ImGui-MIT.txt) · [上游声明](notices/HDRScopes.md)|

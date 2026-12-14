@@ -488,6 +488,14 @@ impl Strip {
 #[cfg(test)]
 mod tests {
     use super::*;
+    proptest::proptest! {
+        #[test]
+        fn progressive_color_strip_is_a_permutation(n in 0usize..4097){
+            let mut samples=order(n);
+            samples.sort_unstable();
+            proptest::prop_assert!(samples.into_iter().eq(0..n));
+        }
+    }
     #[test]
     fn strip_covers_all_frames_without_duplicate_decodes() {
         for n in [0, 1, 23, 24, 25, 72, 383, 384, 519, 768, 1536] {

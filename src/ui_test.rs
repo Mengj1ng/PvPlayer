@@ -379,7 +379,9 @@ fn realtime(app: &mut App, path: PathBuf) {
                 DispatchMessageW(&msg);
             }
         }
+        let before_tick = Instant::now();
         app.tick();
+        let tick_ms = before_tick.elapsed().as_millis();
         if Instant::now() >= next_paint {
             next_paint += Duration::from_micros(16683);
             app.refresh();
@@ -388,7 +390,25 @@ fn realtime(app: &mut App, path: PathBuf) {
         }
         let t = &app.session.st;
         assert!(app.session.error.is_empty(), "opening reference failed");
+        if first.is_none() && before_tick.elapsed().as_millis() > 20 {
+            eprintln!(
+                "OPEN at {:?} tick {tick_ms}ms loop {}ms, ready={} w={} pos={}",
+                start.elapsed(),
+                before_tick.elapsed().as_millis(),
+                app.session.ready,
+                t.w,
+                t.pos
+            );
+        }
         if app.session.ready && t.w > 0 && t.pos > 0. {
+            if first.is_none() {
+                eprintln!(
+                    "START observed position {:.3}s at {:?}, tick {tick_ms}ms, total {}ms",
+                    t.pos,
+                    start.elapsed(),
+                    before_tick.elapsed().as_millis()
+                )
+            }
             first.get_or_insert(start.elapsed());
             if t.pos >= 1. {
                 early.get_or_insert(t.drops);
@@ -739,6 +759,100 @@ fn run_hidden(reference: Option<PathBuf>) {
             GdiplusShutdown(token);
             return;
         }
+        if let Some(file) = std::env::var_os("PV_EXR_TEST") {
+            app.session.m.request_log_messages("warn");
+            let start = Instant::now();
+            app.session.pause_on_start = true;
+            app.session.open(vec![file.into()]);
+            wait_for(&mut app, |a| {
+                !a.session.error.is_empty()
+                    || a.session.ready
+                        && a.session.settled()
+                        && a.session.st.w > 0
+                        && a.session.st.dur > 0.
+            });
+            let s = &app.session;
+            let q = s.seq.as_ref().unwrap();
+            let l = q.layers.as_ref().unwrap();
+            eprintln!(
+                "EXR {:?} passes={} active={} pix={} alpha={} fps={} sec={} frames={} err={}",
+                start.elapsed(),
+                l.list.len(),
+                l.list[l.selected].name,
+                s.st.pix,
+                s.st.alpha,
+                s.st.fps,
+                s.st.dur,
+                q.files.len(),
+                s.error
+            );
+            assert!(s.ready && s.st.has_alpha());
+            assert!((s.st.dur - q.files.len() as f64 / q.fps).abs() < 0.001);
+            let pass = l.list.iter().position(|p| p.name == "Alpha.V").unwrap();
+            if std::env::var_os("PV_EXR_FULL").is_some() {
+                let frame_count = q.files.len();
+                let dur = s.st.dur;
+                for index in 0..2 {
+                    let begin = Instant::now();
+                    app.session.toggle();
+                    wait_for(&mut app, |a| {
+                        !a.session.st.eof && a.session.st.time() < 0.25 && !a.session.st.pause
+                    });
+                    let mut high = 0.;
+                    let mut seen = 0;
+                    loop {
+                        app.tick();
+                        let now = app.session.st.time();
+                        if now > high {
+                            seen += 1;
+                            high = now;
+                        }
+                        if high > dur - 0.09 && app.session.st.eof {
+                            break;
+                        }
+                        assert!(
+                            app.session.error.is_empty() && begin.elapsed().as_secs() < 240,
+                            "EXR {} pos={high} elapsed={:?}",
+                            app.session.error,
+                            begin.elapsed()
+                        );
+                        std::thread::sleep(Duration::from_millis(3));
+                    }
+                    eprintln!(
+                        "PASS {index} frames={frame_count} changes={seen} end={high} wall={:.3}s",
+                        begin.elapsed().as_secs_f64()
+                    );
+                    assert!(high > dur - 0.09 && seen > 10);
+                }
+                app.session.stop();
+                drop(app);
+                DestroyWindow(hwnd);
+                GdiplusShutdown(token);
+                return;
+            }
+            let t = 12. / q.fps;
+            app.session.seek(t);
+            wait_for(&mut app, |a| {
+                a.session.settled() && (a.session.st.time() - t).abs() < 0.021
+            });
+            app.action(SelectPass(pass));
+            wait_for(&mut app, |a| {
+                a.session.ready && a.session.settled() && !a.session.st.has_alpha()
+            });
+            eprintln!(
+                "switched layer pix={} time={}",
+                app.session.st.pix,
+                app.session.st.time()
+            );
+            assert!((app.session.st.time() - t).abs() < 0.021);
+            app.session.toggle();
+            wait_for(&mut app, |a| a.session.st.time() > t + 0.09);
+            app.session.stop();
+            drop(app);
+            DestroyWindow(hwnd);
+            GdiplusShutdown(token);
+            return;
+        }
         if std::env::var_os("PV_SEQ_ONLY").is_some() {
             app.session.m.request_log_messages("warn");
             check_sequences(&mut app);
@@ -840,10 +954,16 @@ fn run_hidden(reference: Option<PathBuf>) {
             assert_eq!(app.prefs, prefs::Prefs::default());
             assert_eq!(skin::current().dark, original_theme);
         }
+        let before_panel = app.host;
+        let before_width = app.v.w;
         app.key(117, false);
         assert!(app.v.panel == Panel::Queue);
+        assert_eq!(app.host, before_panel);
+        assert!(app.v.w >= before_width);
         app.key(117, false);
         assert!(app.v.panel == Panel::None);
+        assert_eq!(app.v.w, before_width);
+        assert_eq!(app.host, before_panel);
         let do_click = |app: &mut App, a: Action| {
             let r = app.v.hits.iter().find(|item| item.1 == a).unwrap().0;
             let (x, y) = r.mid();
@@ -957,6 +1077,25 @@ fn run_hidden(reference: Option<PathBuf>) {
         app.shortcut(71, false, false, true, false);
         assert_eq!(app.session.back, Backdrop::Black);
         app.key(117, false);
+        let original = std::mem::replace(
+            &mut app.session.queue,
+            pvplayer::app::play_queue::PlayQueue::from_paths(Vec::new()),
+        );
+        let title=std::mem::replace(&mut app.session.title,"《星海》角色预告 · 光线与色彩研究  第一幕  场景 03  制作组审片  角色表演及合成_修订版_v012_Final_3840x2160.mov".into());
+        app.session.queue =
+            pvplayer::app::play_queue::PlayQueue::single(PathBuf::from(&app.session.title));
+        app.v.tc_mode = 2;
+        app.v.mouse = (281, app.v.h - 30);
+        app.v.motion_at = None;
+        app.v.animate();
+        render(&mut app, "queue-long");
+        let timer = app.v.hits.iter().find(|p| p.1 == Time).unwrap().0;
+        assert!(timer.2 < 400 && timer.3 == 28);
+        assert!(app.v.hits.iter().any(|(r, a)| *a == Pick(0) && r.3 > 40));
+        app.session.queue = original;
+        app.session.title = title;
+        app.v.tc_mode = 0;
+        app.v.mouse = (-1, -1);
         render(&mut app, "queue");
         let mut files = wide(dir.join("h264-aac.mp4"));
         files.push(0);
@@ -1393,5 +1532,29 @@ fn qc_patches_and_edges() {
             assert!(error <= 4, "BT.709 {range} max error {error}");
         }
         DestroyWindow(win);
+    }
+}
+proptest::proptest! {
+    #[test]
+    fn open_and_hide_are_reversible_in_both_chromeless_modes(w in 640i32..3841,h in 408i32..2161,fullscreen in proptest::bool::ANY,epoch in 1u64..u64::MAX){
+        let mut v=View{w,h,full:fullscreen,frameless:!fullscreen,motion:false,..Default::default()};
+        let area=v.viewport();
+        v.opening(epoch,true,false);
+        v.opening(epoch,false,true);
+        proptest::prop_assert!(v.entered.is_none()&&v.loading_since.is_none());
+        v.controls(true);
+        proptest::prop_assert!(v.hidden);
+        proptest::prop_assert_eq!(v.viewport(),R(0,0,w,h));
+        v.controls(false);
+        proptest::prop_assert_eq!(v.viewport(),area);
+    }
+    #[test]
+    fn adjacent_pointer_positions_change_seek_fraction(width in 640i32..8000,x in 1i32..500) {
+        let mut v=View::default();
+        v.hits.push((R(16,10,width,22),Seek));
+        v.mouse=(16+x,20);
+        let a=v.fraction(Seek);
+        v.mouse.0+=1;
+        proptest::prop_assert!((v.fraction(Seek)-a-1./width as f64).abs()<1e-12);
     }
 }

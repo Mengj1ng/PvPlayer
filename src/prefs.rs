@@ -742,6 +742,9 @@ struct Editor {
     query: String,
     typing: bool,
     expanded: Option<usize>,
+    menu_first: usize,
+    menu_cursor: Option<usize>,
+    menu_rows: usize,
     record: Option<usize>,
     number: Option<String>,
     offset: f32,
@@ -771,6 +774,9 @@ impl Editor {
             query: String::new(),
             typing: false,
             expanded: None,
+            menu_first: 0,
+            menu_cursor: None,
+            menu_rows: 1,
             record: None,
             number: None,
             offset: 0.,
@@ -870,11 +876,11 @@ impl Editor {
                 } else {
                     Some(i)
                 };
-                if self.expanded.is_some()
-                    && let Some((r, _)) = self.hits.iter().find(|(_, v)| *v == Hit::Expand(i))
-                {
-                    self.target = (self.offset + (r.1 - 99) as f32).max(0.);
-                }
+                // Stop any inertial scroll at the current pixel. The popup never
+                // participates in sizing the page or scrolling the trigger.
+                self.target = self.offset;
+                self.menu_first = 0;
+                self.menu_cursor = Some(self.selected(i));
             }
             Hit::Select(i, n) => {
                 self.focus = Some(i);
@@ -1017,9 +1023,35 @@ impl Editor {
             }
             return false;
         }
+        if let Some(i) = self.expanded {
+            let len = Self::options(i).len().max(1);
+            let old = self
+                .menu_cursor
+                .unwrap_or_else(|| self.selected(i))
+                .min(len - 1);
+            let position = match k {
+                27 | 9 => return self.select(Hit::CloseList),
+                13 | 32 => return self.select(Hit::Select(i, old)),
+                38 => (old + len - 1) % len,
+                40 => (old + 1) % len,
+                36 => 0,
+                35 => len - 1,
+                33 => old.saturating_sub(self.menu_rows),
+                34 => (old + self.menu_rows).min(len - 1),
+                _ => return false,
+            };
+            self.menu_cursor = Some(position);
+            return false;
+        }
         let list = self.visible();
         match k {
-            27 if self.expanded.is_some() => return self.select(Hit::CloseList),
+            13 | 32 | 115
+                if self
+                    .focus
+                    .is_some_and(|i| self.hits.iter().any(|v| v.1 == Hit::Expand(i))) =>
+            {
+                return self.select(Hit::Expand(self.focus.unwrap()));
+            }
             27 => return true,
             13 => return self.select(Hit::Ok),
             33 | 34 => self.scroll((self.h - 186) as f32 * if k == 33 { -1. } else { 1. }),
@@ -1112,6 +1144,79 @@ impl Editor {
             true,
         );
     }
+    fn selected(&self, i: usize) -> usize {
+        if i == endpoint as usize {
+            devices()
+                .iter()
+                .position(|d| device_id(&d.0) == self.draft.1)
+                .unwrap_or(0)
+        } else {
+            self.draft.0[i]
+        }
+    }
+    fn options(i: usize) -> Vec<String> {
+        if i == endpoint as usize {
+            devices().into_iter().map(|d| d.1).collect()
+        } else {
+            FIELDS[i].options.iter().map(|s| s.to_string()).collect()
+        }
+    }
+    fn menu_scroll(&mut self, i: usize, delta: isize) {
+        self.menu_first = self
+            .menu_first
+            .saturating_add_signed(delta)
+            .min(Self::options(i).len().saturating_sub(self.menu_rows));
+        self.menu_cursor = None;
+    }
+    fn paint_choices(&mut self, c: &Canvas, i: usize) {
+        use view::kit::{LG, MD, MONO, SM, TEXT, XS, XXL, XXS};
+        let Some(&(R(x, y, w, h), _)) = self.hits.iter().find(|v| v.1 == Hit::Expand(i)) else {
+            self.expanded = None;
+            return;
+        };
+        let names = Self::options(i);
+        let below = self.h - y - h - SM - XS;
+        let above = y - SM - XS;
+        let flip = below < names.len().min(8) as i32 * XXL + SM && above > below;
+        let space = if flip { above } else { below };
+        let count = names.len().min(8).min(((space - SM) / XXL).max(1) as usize);
+        self.menu_rows = count;
+        if let Some(k) = self.menu_cursor {
+            self.menu_first = self.menu_first.min(k).max((k + 1).saturating_sub(count));
+        }
+        self.menu_first = self.menu_first.min(names.len().saturating_sub(count));
+        let height = count as i32 * XXL + SM;
+        let top = if flip { y - XS - height } else { y + h + XS };
+        let current = self.selected(i);
+        self.hits.push((R(0, 0, self.w, self.h), Hit::CloseList));
+        c.round(R(x - XXS, top - XXS, w + XS, height + XS), MD, c.p.floor);
+        c.round(R(x, top, w, height), SM, c.p.bar);
+        for (n, name) in names.iter().enumerate().skip(self.menu_first).take(count) {
+            let row = R(
+                x + XS,
+                top + XS + (n - self.menu_first) as i32 * XXL,
+                w - SM,
+                XXL,
+            );
+            let selected = n == current;
+            let hover = row.hit(self.mouse) || self.menu_cursor == Some(n) && !selected;
+            if hover || selected {
+                c.round(row, SM - XXS, if selected { c.p.active } else { c.p.hot });
+            }
+            let tint = if selected { c.p.accent } else { c.p.ink };
+            c.text(R(x + MD, row.1, w - 3 * LG, XXL), name, MONO, tint, false);
+            if selected {
+                c.glyph(icons::CHECK, x + w - LG - XS, row.1 + LG, TEXT, tint);
+            }
+            self.hits.push((row, Hit::Select(i, n)));
+        }
+        if count < names.len() {
+            let track = height - SM;
+            let knob = (track * count as i32 / names.len() as i32).max(LG);
+            let dy = (track - knob) * self.menu_first as i32 / (names.len() - count) as i32;
+            c.pill(R(x + w - XS, top + XS + dy, XXS, knob), c.p.faint);
+        }
+    }
     fn paint(&mut self, c: &Canvas) {
         self.hits.clear();
         let (w, h) = (self.w, self.h);
@@ -1146,19 +1251,10 @@ impl Editor {
         let rows = self.visible();
         let keys = self.page == 8 && self.query.is_empty();
         let height = self.row();
-        let choices = |i: usize| {
-            if i == endpoint as usize {
-                devices().into_iter().map(|d| d.1).collect::<Vec<_>>()
-            } else {
-                FIELDS[i].options.iter().map(|s| s.to_string()).collect()
-            }
-        };
-        let extra = self.expanded.map_or(0, |i| choices(i).len() as i32 * 32);
-        self.max =
-            (rows.len() as i32 * height + extra + if keys { KEYS.len() as i32 * 40 } else { 0 }
-                - (bottom - top)
-                + 8)
-            .max(0);
+        self.max = (rows.len() as i32 * height + if keys { KEYS.len() as i32 * 40 } else { 0 }
+            - (bottom - top)
+            + 8)
+        .max(0);
         self.target = self.target.clamp(0., self.max as f32);
         let dt = self.last.elapsed().as_secs_f32().clamp(0.001, 0.045);
         self.last = Instant::now();
@@ -1306,7 +1402,8 @@ impl Editor {
                         self.hits
                             .push((R(x, y, width, height), Hit::Select(i, 1 - idx)));
                     }
-                } else if (2..=4).contains(&sz)
+                } else if i != language as usize
+                    && (2..=4).contains(&sz)
                     && field
                         .options
                         .iter()
@@ -1345,7 +1442,17 @@ impl Editor {
                     } else {
                         field.options[idx].to_owned()
                     };
-                    c.round(r, 7, c.p.chip);
+                    c.round(
+                        r,
+                        7,
+                        if self.expanded == Some(i) {
+                            c.p.selected
+                        } else if r.hit(self.mouse) {
+                            c.p.hot
+                        } else {
+                            c.p.chip
+                        },
+                    );
                     c.text(
                         R(cx + 12, r.1, control_w - 36, 30),
                         &text,
@@ -1369,33 +1476,6 @@ impl Editor {
                 }
             }
             y += height;
-            if self.expanded == Some(i) {
-                let names = choices(i);
-                for (j, label) in names.iter().enumerate() {
-                    let r = R(x + 8, y, width - 16, 32);
-                    if y + 16 >= top && y + 16 < bottom {
-                        let on = if i == endpoint as usize {
-                            devices()
-                                .get(j)
-                                .is_some_and(|d| device_id(&d.0) == self.draft.1)
-                        } else {
-                            idx == j
-                        };
-                        if on || r.hit(self.mouse) {
-                            c.round(r, 7, if on { c.p.active } else { c.p.hot });
-                        }
-                        c.text(
-                            R(x + 24, y, width - 44, 32),
-                            label,
-                            13,
-                            if on { c.p.accent } else { c.p.icon },
-                            false,
-                        );
-                        self.hits.push((r, Hit::Select(i, j)));
-                    }
-                    y += 32;
-                }
-            }
         }
         if keys {
             for (i, (name, _)) in KEYS.iter().enumerate() {
@@ -1469,6 +1549,9 @@ impl Editor {
         .enumerate()
         {
             self.action_btn(c, R(w - 299 + i as i32 * 94, h - 50, 86, 34), label, act);
+        }
+        if let Some(i) = self.expanded {
+            self.paint_choices(c, i)
         }
     }
 }
@@ -1618,7 +1701,8 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                     if edge != 0 && e.page != ABOUT {
                         return Some(edge as isize);
                     }
-                    return Some(if (p.y as f32) < 46. * e.scale
+                    return Some(if e.expanded.is_none()
+                        && (p.y as f32) < 46. * e.scale
                         && (p.x as f32) < (e.w - 46) as f32 * e.scale
                     {
                         HTCAPTION
@@ -1658,12 +1742,18 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                 }
                 WM_MOUSEWHEEL => {
                     let delta = (w >> 16) as i16 as f32 / 120.;
-                    if e.mouse.0 < 190 {
+                    if let Some(i) = e.expanded {
+                        e.menu_scroll(i, (-delta * 3.).round() as isize);
+                    } else if e.mouse.0 < 190 {
                         e.nav -= (delta * 55.) as i32;
                     } else {
                         e.scroll(-delta * 84.);
                     }
                     SetTimer(win, 1, 16, None);
+                }
+                WM_KILLFOCUS | WM_CANCELMODE | WM_RBUTTONDOWN => {
+                    e.expanded = None;
+                    e.pressed = None;
                 }
                 WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {
                     let (x, y) = xy(l);
@@ -1756,6 +1846,36 @@ pub(super) fn validate_layout(dc: HDC, folder: Option<&std::ffi::OsStr>) {
                 "{}",
                 FIELDS[i].key
             );
+            if let Some(&(anchor, _)) = editor.hits.iter().find(|(_, h)| *h == Hit::Expand(i)) {
+                let before = (editor.offset, editor.max);
+                let saved = editor.draft;
+                editor.select(Hit::Expand(i));
+                editor.paint(&c);
+                let choices: Vec<_> = editor
+                    .hits
+                    .iter()
+                    .filter(|(_, h)| matches!(h,Hit::Select(k,_)if *k==i))
+                    .collect();
+                assert!(!choices.is_empty());
+                for (r, _) in choices {
+                    assert_eq!((r.0, r.2), (anchor.0 + 4, anchor.2 - 8));
+                    assert!(r.1 >= anchor.1 + anchor.3 || r.1 + r.3 <= anchor.1);
+                    assert!(r.1 >= 0 && r.1 + r.3 <= editor.h);
+                }
+                assert_eq!(before, (editor.offset, editor.max));
+                assert_eq!(editor.target, editor.offset);
+                editor.anim = false;
+                if i == language as usize
+                    && let Some(path) = folder
+                {
+                    c.save_frame(PathBuf::from(path).join("dropdown.bgr"))
+                }
+                editor.key(40);
+                editor.key(27);
+                editor.anim = false;
+                assert_eq!(editor.draft, saved);
+                assert!(editor.expanded.is_none());
+            }
         }
         editor.target = 0.;
         editor.paint(&c);
@@ -1779,6 +1899,34 @@ pub(super) fn validate_layout(dc: HDC, folder: Option<&std::ffi::OsStr>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    proptest::proptest! {
+        #[test]
+        fn preference_replay_and_cancel(k in 0usize..10000,ms in -9999i32..9999,option in 0usize..4){
+            let p=Prefs::default().exercise(k);
+            proptest::prop_assert_eq!(Prefs::parse(&p.encode()),p);
+            let parsed=Prefs::parse(&format!("sync_ms={ms}"));
+            proptest::prop_assert_eq!(parsed.3,ms.clamp(-5000,5000));
+            let mut editor=Editor::new(p,0,1.);
+            editor.select(Hit::Select(language as usize,option));
+            proptest::prop_assert_eq!(editor.applied,p);
+            proptest::prop_assert_eq!(editor.draft[language],option);
+        }
+        #[test]
+        fn popup_keeps_pixel_anchor_and_does_not_commit_on_escape(offset in 0u16..2000,steps in 0usize..20) {
+            let p=Prefs::default();
+            let mut editor=Editor::new(p,0,1.);
+            editor.offset=offset as f32/3.;
+            editor.target=editor.offset+100.;
+            editor.select(Hit::Expand(language as usize));
+            for _ in 0..steps {editor.key(40);}
+            proptest::prop_assert_eq!(editor.menu_cursor,Some(steps%4));
+            proptest::prop_assert_eq!(editor.offset,offset as f32/3.);
+            proptest::prop_assert_eq!(editor.target,editor.offset);
+            proptest::prop_assert!(!editor.key(27));
+            proptest::prop_assert_eq!(editor.draft,p);
+            proptest::prop_assert!(editor.expanded.is_none());
+        }
+    }
     #[test]
     fn settings_file_replaces_previous_values() {
         let path = std::env::temp_dir().join(format!(

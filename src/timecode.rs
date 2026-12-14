@@ -63,7 +63,14 @@ impl Timeline {
             return None;
         }
         let day = self.day() as i64;
-        let diff = (self.origin as i64 - other.origin as i64 + day / 2).rem_euclid(day) - day / 2;
+        let raw = self.origin as i64 - other.origin as i64;
+        // Exactly half a day is tied. Keep the incoming sign so swapping
+        // A and B always reverses the offset.
+        let diff = if raw.abs() <= day / 2 {
+            raw
+        } else {
+            raw - raw.signum() * day
+        };
         Some(diff as f64 / self.rate)
     }
     fn day(self) -> u64 {
@@ -72,6 +79,10 @@ impl Timeline {
     fn parse(self, text: &str) -> Option<u64> {
         let bytes = text.as_bytes();
         if !(11..=12).contains(&bytes.len())
+            || bytes
+                .iter()
+                .enumerate()
+                .any(|(i, x)| !matches!(i, 2 | 5 | 8) && !x.is_ascii_digit())
             || bytes[2] != b':'
             || bytes[5] != b':'
             || bytes[8] != if self.drop_frame() { b';' } else { b':' }
@@ -96,7 +107,7 @@ impl Timeline {
     /// Accept compact HHMMSSFF as well as a displayed timecode.
     pub fn address(self, text: &str) -> Option<f64> {
         let formatted;
-        let text = if text.len() == 8 && text.bytes().all(|v| v.is_ascii_digit()) {
+        let text = if (8..=9).contains(&text.len()) && text.bytes().all(|v| v.is_ascii_digit()) {
             formatted = format!(
                 "{}:{}:{}{}{}",
                 &text[..2],
@@ -162,6 +173,22 @@ mod tests {
             for f in [0, 1, 1799, 1800, 3599, 17982, 107892, tc.day() - 1] {
                 assert_eq!(tc.frame(tc.address(&tc.format(tc.seconds(f))).unwrap()), f)
             }
+        }
+    }
+    #[test]
+    fn half_day_source_offset_is_reversible() {
+        for fps in [24., 29.97, 59.94, 120.] {
+            let tc = Timeline::new(fps, "").unwrap();
+            let a = Timeline::new(fps, &tc.format(0.)).unwrap();
+            let b = Timeline::new(fps, &tc.format(tc.seconds(tc.day() / 2))).unwrap();
+            assert_eq!(a.offset_to(b).unwrap(), -b.offset_to(a).unwrap());
+        }
+    }
+    #[test]
+    fn signed_fields_are_not_timecode() {
+        let tc = Timeline::new(24., "").unwrap();
+        for text in ["+1:00:00:00", "00:00:00:+1", "00:+1:00:00"] {
+            assert!(tc.address(text).is_none());
         }
     }
     #[test]

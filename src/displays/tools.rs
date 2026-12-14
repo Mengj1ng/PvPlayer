@@ -584,6 +584,18 @@ mod tests {
             dpi,
         }
     }
+    proptest::proptest! {
+        #[test]
+        fn tools_fit_mixed_dpi_desktops(dpi in 96i32..289,width in 800i32..7681,height in 600i32..4321,x in -1024i32..2000,allow_shift in proptest::bool::ANY) {
+            let desktop=screen(0,width,height,dpi);
+            let rect=R(x,100,desktop.px(1100),desktop.px(710));
+            let plan=placement(rect,&[desktop],true,true,allow_shift);
+            let (a,b)=(plan.scopes.unwrap(),plan.audio.unwrap());
+            proptest::prop_assert!(a.0>=0&&a.0+a.2<=width&&a.1>=0&&a.1+a.3<=b.1&&b.1+b.3<=height);
+            proptest::prop_assert_eq!((a.0,a.2),(b.0,b.2));
+            proptest::prop_assert!(plan.shift>=0&&(allow_shift||plan.shift==0));
+        }
+    }
     #[test]
     fn external_tools_share_the_right_edge_at_each_dpi() {
         for dpi in [96, 120, 144, 192] {

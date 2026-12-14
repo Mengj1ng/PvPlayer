@@ -10,6 +10,7 @@
 //! the `mpv_render_*` ones. The synchronous `mpv_command` and
 //! `mpv_get/set_property` are deliberately left out.
 
+pub mod frames;
 pub mod sys;
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -187,6 +188,7 @@ impl Mpv {
         if code < 0 {
             return Err(format!("mpv_initialize: {}", mpv.error_string(code)));
         }
+        frames::register(&mpv)?;
         Ok(mpv)
     }
 

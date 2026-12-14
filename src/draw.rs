@@ -97,6 +97,60 @@ pub struct Canvas {
     size: (i32, i32),
     fonts: RefCell<HashMap<(i32, Role), HFONT>>,
 }
+type Text =
+    unsafe extern "system" fn(HDC, *const RECT, *const u16, *const u16, i32, i32, i32, u32) -> i32;
+static RENDER: std::sync::OnceLock<Option<Text>> = std::sync::OnceLock::new();
+pub fn prepare_text() {
+    fn load() -> Option<Text> {
+        unsafe {
+            use windows_sys::Win32::System::LibraryLoader::*;
+            let file = std::env::current_exe().ok()?.with_file_name("PvScopes.dll");
+            let module = LoadLibraryExW(
+                wide(file).as_ptr(),
+                null_mut(),
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+            );
+            if module.is_null() {
+                return None;
+            }
+            let proc = GetProcAddress(module, c"pv_text_v1".as_ptr().cast())?;
+            let draw = std::mem::transmute::<unsafe extern "system" fn() -> isize, Text>(proc);
+            // Loading a cold system font collection can take hundreds of ms.
+            // Measure once on a private DC and publish only a ready renderer.
+            let dc = GetDC(null_mut());
+            if !dc.is_null() {
+                let r = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 600,
+                    bottom: 48,
+                };
+                draw(
+                    dc,
+                    &r,
+                    wide("Segoe UI").as_ptr(),
+                    wide("PvPlayer 00:00").as_ptr(),
+                    13,
+                    400,
+                    3,
+                    0,
+                );
+                ReleaseDC(null_mut(), dc);
+            }
+            Some(draw)
+        }
+    }
+
+    static START: std::sync::Once = std::sync::Once::new();
+    START.call_once(|| {
+        let _ = std::thread::Builder::new()
+            .name("text-warmup".into())
+            .spawn(|| {
+                let _ = RENDER.set(load());
+            });
+    });
+}
+
 impl Canvas {
     pub fn new(target: HDC, size: (i32, i32), scale: f32) -> Self {
         unsafe {
@@ -268,17 +322,60 @@ impl Canvas {
         } else {
             Role::Text
         };
-        self.label(r, text, (size, role), c, center);
+        self.label(r, text, (size, role), c, center as i32);
     }
     pub fn mono(&self, r: R, text: &str, size: i32, c: u32, center: bool) {
-        self.label(r, &crate::locale::tr(text), (size, Role::Mono), c, center);
+        self.label(
+            r,
+            &crate::locale::tr(text),
+            (size, Role::Mono),
+            c,
+            center as i32,
+        );
     }
-    fn label(&self, R(x, y, w, h): R, text: &str, (size, role): (i32, Role), c: u32, center: bool) {
-        if w <= 0 {
-            return;
+    fn name_role(text: &str) -> Role {
+        if text.chars().any(|x| x as u32 >= 0x3000) {
+            Role::Cjk
+        } else {
+            Role::Text
+        }
+    }
+    pub fn text_width(&self, text: &str, size: i32, mono: bool) -> i32 {
+        let role = if mono {
+            Role::Mono
+        } else {
+            Self::name_role(text)
+        };
+        self.label(R(0, 0, 3600, 48), text, (size, role), 0, 3)
+    }
+    pub fn name_height(&self, width: i32, text: &str, size: i32) -> i32 {
+        self.label(
+            R(0, 0, width, 240),
+            text,
+            (size, Self::name_role(text)),
+            0,
+            4,
+        )
+    }
+    pub fn name(&self, r: R, text: &str, size: i32, c: u32) {
+        self.label(r, text, (size, Self::name_role(text)), c, 2);
+    }
+    // Mode 0/1 draw a single line, 2 wraps, 3/4 measure width/wrapped height.
+    fn label(
+        &self,
+        R(x, y, w, h): R,
+        text: &str,
+        (size, role): (i32, Role),
+        c: u32,
+        mode: i32,
+    ) -> i32 {
+        if w <= 0 || text.is_empty() {
+            return 0;
         }
         unsafe {
-            GdipFlush(self.g, FlushIntentionSync);
+            if mode < 3 {
+                GdipFlush(self.g, FlushIntentionSync);
+            }
             let f = |n: i32| (n as f32 * self.scale).round() as i32;
             let mut r = RECT {
                 left: f(x),
@@ -286,50 +383,25 @@ impl Canvas {
                 right: f(x + w),
                 bottom: f(y + h),
             };
-            // Load only our bundled module. A GDI fallback keeps portable builds usable.
-            type Text = unsafe extern "system" fn(
-                HDC,
-                *const RECT,
-                *const u16,
-                *const u16,
-                i32,
-                i32,
-                i32,
-                u32,
-            ) -> i32;
-            static RENDER: std::sync::OnceLock<Option<Text>> = std::sync::OnceLock::new();
-            let render = RENDER.get_or_init(|| {
-                use windows_sys::Win32::System::LibraryLoader::*;
-                let file = std::env::current_exe().ok()?.with_file_name("PvScopes.dll");
-                let module = LoadLibraryExW(
-                    wide(file).as_ptr(),
-                    null_mut(),
-                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
-                );
-                if module.is_null() {
-                    return None;
-                }
-                let proc = GetProcAddress(module, c"pv_text_v1".as_ptr().cast())?;
-                Some(std::mem::transmute::<
-                    unsafe extern "system" fn() -> isize,
-                    Text,
-                >(proc))
-            });
+            let render = RENDER.get().copied().flatten();
             let extra = if size.abs() <= 17 { font_delta() } else { 0 };
             let size = size.signum() * (size.abs() + extra);
-            if let Some(draw) = render
-                && draw(
+            if let Some(draw) = render {
+                let family = wide(face(self.dc, role));
+                let value = draw(
                     self.dc,
                     &r,
-                    wide(face(self.dc, role)).as_ptr(),
+                    family.as_ptr(),
                     wide(text).as_ptr(),
                     f(size.abs()),
                     if size < 0 { 600 } else { 400 },
-                    center as i32,
+                    mode,
                     c,
-                ) != 0
-            {
-                return;
+                );
+
+                if value != 0 {
+                    return (value as f32 / self.scale).ceil() as i32;
+                }
             }
             let font = *self
                 .fonts
@@ -363,20 +435,34 @@ impl Canvas {
                 });
             let old = SelectObject(self.dc, font);
             SetTextColor(self.dc, ((c & 255) << 16) | (c & 0xff00) | (c >> 16));
+            let flags = DT_NOPREFIX
+                | match mode {
+                    2 | 4 => DT_WORDBREAK | DT_EDITCONTROL,
+                    _ => {
+                        DT_SINGLELINE
+                            | DT_VCENTER
+                            | DT_END_ELLIPSIS
+                            | if mode == 1 { DT_CENTER } else { 0 }
+                    }
+                };
             DrawTextW(
                 self.dc,
                 wide(text).as_ptr(),
                 -1,
                 &mut r,
-                DT_NOPREFIX
-                    | DT_SINGLELINE
-                    | DT_VCENTER
-                    | DT_END_ELLIPSIS
-                    | if center { DT_CENTER } else { 0 },
+                flags | if mode >= 3 { DT_CALCRECT } else { 0 },
             );
             SelectObject(self.dc, old);
+            ((if mode == 3 {
+                r.right - r.left
+            } else {
+                r.bottom - r.top
+            }) as f32
+                / self.scale)
+                .ceil() as i32
         }
     }
+
     pub fn icon(
         &self,
         x: i32,

@@ -1106,3 +1106,18 @@ fn paint_plot(c: &Canvas, data: &Chart, k: usize, R(x, y, w, h): R, mouse: (i32,
         }
     }
 }
+
+#[cfg(test)]
+proptest::proptest! {
+    #[test]
+    fn waveform_preserves_trace_density_and_tracks_dpi(w in 240i32..3840,h in 200i32..2000,dpi in 1000i32..3000,level in -0.5f32..1.5,span in 1usize..33){
+        let area=R(0,0,w,h);
+        let (a,b)=raster(area,dpi);
+        let (x,y)=raster(area,dpi+1);
+        proptest::prop_assert!((180..=2560).contains(&a)&&(96..=1440).contains(&b));
+        proptest::prop_assert!(x>=a&&y>=b);
+        let mut bins=vec![0.;span*32];
+        deposit(&mut bins,(span,32),0,span,level);
+        proptest::prop_assert!((bins.iter().sum::<f32>()-span as f32).abs()<0.0001);
+    }
+}

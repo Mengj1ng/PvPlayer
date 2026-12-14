@@ -232,7 +232,9 @@ pub fn source(path: &Path, time: f64) -> Option<Pixels> {
         ],
     )
     .ok()?;
-    engine::load(&m, path, 81);
+    if !crate::sequence::preview(&m, path) {
+        engine::load(&m, path, 81);
+    }
     preview::wait(&mut m, false)?;
     if time > 0. {
         m.command(90, &["seek", &time.to_string(), "absolute+exact"]);
@@ -258,7 +260,13 @@ impl Probe {
         let at = s.st.clamp(s.st.time());
         let (file, source_at) = s.seq.as_ref().map_or_else(
             || (s.queue.current().unwrap().to_owned(), at),
-            |q| (q.source(at).to_owned(), 0.),
+            |q| {
+                if q.layers.is_some() {
+                    (q.path.clone(), at)
+                } else {
+                    (q.source(at).to_owned(), 0.)
+                }
+            },
         );
         let (tx, rx) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
