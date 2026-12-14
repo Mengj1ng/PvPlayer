@@ -451,7 +451,7 @@ fn realtime(app: &mut App, path: PathBuf) {
     wait_for(app, |a| a.session.st.pause);
     app.session.begin_drag();
     for i in 0..36 {
-        app.session.scrub((i * 13 % 26) as f64);
+        app.session.scrub((i * 13 % 26) as f64, false);
         app.tick();
         std::thread::sleep(Duration::from_millis(12));
     }
@@ -716,8 +716,242 @@ fn check_sequences(app: &mut App) {
     }
 }
 
-// Hidden-window benchmark. Require both PlaybackRestart and a matching frame.
+// Benchmark a real captured timeline. The hidden window cannot measure scan-out.
+// A hit requires either the settled source PTS or a matching painted proxy.
+fn drag_bench(app: &mut App, file: &str) {
+    app.session.pause_on_start = true;
+    if std::env::var_os("PV_DRAG_STRIP").is_some() {
+        app.session.strip_enabled = true;
+    }
+    app.session.open(vec![
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("samples")
+            .join(file),
+    ]);
+    wait_for(app, |a| {
+        a.session.ready
+            && a.session.settled()
+            && a.session.st.pause
+            && a.session.st.fps > 0.
+            && a.session.st.dur > 0.
+            && a.session.st.w > 0
+    });
+    render(app, "drag");
+    let old_title=std::mem::replace(&mut app.session.title,
+        "《星海》角色预告片「晨光与星轨」_P1_角色动画与合成审片_第二版_场景003_复核_长文件名测试_1080p60.mp4".into());
+    if let Some(out) = std::env::var_os("MPLAYER_TEST_FRAMES") {
+        let dc = unsafe { GetDC(app.win) };
+        for (theme, scale) in [(1, 1.), (2, 1.5), (2, 2.)] {
+            skin::select(theme);
+            let size = ((app.v.w as f32 * scale) as i32, (46. * scale) as i32);
+            let c = Canvas::new(dc, size, scale);
+            app.v.paint(&c, &app.session, &app.displays);
+            c.save_frame(PathBuf::from(&out).join(format!("title-{}x{}.bgr", size.0, size.1)));
+        }
+        skin::select(app.prefs[prefs::appearance]);
+        unsafe {
+            ReleaseDC(app.win, dc);
+        }
+    }
+    app.session.title = old_title;
+    let track = app.v.hits.iter().find(|e| e.1 == Seek).unwrap().0;
+    let scale = app.v.scale;
+    let point = |n: i32| {
+        let xy = |v: i32| (v as f32 * scale).round() as isize;
+        xy(track.mid().1) << 16 | xy(track.0 + track.2 * n / 1000)
+    };
+    let source = |a: &App| {
+        a.session.settled()
+            && !a.session.st.seeking
+            && (a.session.st.time() - a.v.seek).abs() * a.session.st.fps < 0.45
+    };
+    let dc = unsafe { GetDC(app.win) };
+    let R(_, _, w, h) = app.v.viewport();
+    let canvas = Canvas::new(dc, (w, h), 1.);
+    let follow = |a: &mut App| {
+        if a.displays.has_preview() {
+            a.draw_plane(&canvas, R(0, 0, w, h));
+            unsafe {
+                GdiFlush();
+            }
+            a.displays.painted(a.v.seek)
+        } else {
+            source(a)
+        }
+    };
+    let warm: u64 = std::env::var("PV_DELAY_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5000);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(warm) {
+        app.tick();
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    let mut samples = vec![];
+    let mut moving = Vec::new();
+    for pass in 0..3 {
+        let mut hits = 0;
+        let mut proxies = 0;
+        let before = app.session.restarts;
+        let t = Instant::now();
+        let mut last = 0;
+        for i in 0..120 {
+            last = 50 + 14 * if i < 60 { i } else { 119 - i } + i / 60 + 35 * pass;
+            let now = Instant::now();
+            app.event(
+                if i == 0 { WM_LBUTTONDOWN } else { WM_MOUSEMOVE },
+                1,
+                point(last),
+            );
+            let deadline = Duration::from_secs_f64((i + 1) as f64 / 60.);
+            let mut hit = false;
+            loop {
+                app.tick();
+                if !hit && follow(app) {
+                    hit = true;
+                    proxies += usize::from(app.displays.has_preview());
+                    let elapsed = now.elapsed();
+                    moving.push(elapsed.as_micros());
+                    if elapsed <= Duration::from_secs_f64(1. / 60.) {
+                        hits += 1;
+                    }
+                }
+                if t.elapsed() >= deadline {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let release = Instant::now();
+        let restarts = app.session.restarts - before;
+        app.event(WM_LBUTTONUP, 0, point(last));
+        wait_for(app, source);
+        eprintln!(
+            "MOTION {file} pass={pass} warm={warm} hits={hits}/120 proxies={proxies} restarts={restarts} release_us={} error_frames={:.4}",
+            release.elapsed().as_micros(),
+            (app.session.st.time() - app.v.seek).abs() * app.session.st.fps
+        );
+        for x in [637, 182, 823, 427, 110, 711, 264, 539] {
+            let start = Instant::now();
+            app.event(WM_LBUTTONDOWN, 1, point(x));
+            loop {
+                app.tick();
+                if follow(app) {
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(6));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            samples.push(start.elapsed().as_micros());
+            app.event(WM_LBUTTONUP, 0, point(x));
+            wait_for(app, source);
+        }
+    }
+    moving.sort_unstable();
+    if !moving.is_empty() {
+        eprintln!(
+            "MOVING count={} p50_us={} p95_us={}",
+            moving.len(),
+            moving[(moving.len() - 1) / 2],
+            moving[(moving.len() * 95).div_ceil(100) - 1]
+        );
+    }
+    samples.sort_unstable();
+    eprintln!(
+        "RANDOM {file} p50_us={} p95_us={} data={samples:?}",
+        samples[11], samples[22]
+    );
+    if app.session.quick.active() {
+        // Holding still must restore the original. Releasing elsewhere cannot
+        // promote a preview, and Shift must bypass the automatic proxy.
+        app.event(WM_LBUTTONDOWN, 1, point(210));
+        let active = app.session.quick.visible();
+        if active {
+            app.tick();
+            assert!(follow(app));
+            if let Some(dir) = std::env::var_os("MPLAYER_TEST_FRAMES") {
+                eprintln!(
+                    "PROXY target_frame={} width={w} height={h}",
+                    (app.v.seek * app.session.st.fps).round()
+                );
+                canvas.save_frame(PathBuf::from(dir).join(format!("preview-{w}x{h}.bgr")));
+            }
+        }
+        wait_for(app, |a| source(a) && !a.session.quick.visible());
+        app.event(WM_MOUSEMOVE, 1, point(315));
+        app.event(WM_LBUTTONUP, 0, point(736));
+        wait_for(app, source);
+        assert!(!app.session.quick.visible());
+        app.event(WM_LBUTTONDOWN, 5, point(280));
+        app.event(WM_MOUSEMOVE, 5, point(282));
+        assert!(!app.session.quick.visible());
+        app.event(WM_LBUTTONUP, 0, point(282));
+        wait_for(app, source);
+        app.action(Play);
+        wait_for(app, |a| !a.session.st.pause);
+        app.event(WM_LBUTTONDOWN, 1, point(302));
+        app.event(WM_LBUTTONUP, 0, point(302));
+        wait_for(app, |a| {
+            a.session.settled()
+                && !a.session.st.pause
+                && !a.session.quick.visible()
+                && (a.session.st.pos - a.v.seek).abs() < 0.2
+        });
+        app.action(Play);
+        wait_for(app, |a| a.session.st.pause);
+        // Same build, pointer captured throughout. Wait for every target
+        // before sending the next one so a slow source cannot hide misses.
+        if active {
+            for enabled in [true, false] {
+                app.prefs[prefs::quick_mp4] = enabled as usize;
+                app.tick();
+                app.event(WM_LBUTTONDOWN, 1, point(300));
+                wait_for(app, |a| source(a) && !a.session.quick.visible());
+                let mut elapsed = Vec::new();
+                let mut cached = 0;
+                for x in [637, 182, 823, 427, 110, 711, 264, 539]
+                    .into_iter()
+                    .cycle()
+                    .take(24)
+                {
+                    let start = Instant::now();
+                    app.event(WM_MOUSEMOVE, 1, point(x));
+                    loop {
+                        app.tick();
+                        if follow(app) {
+                            break;
+                        }
+                        assert!(start.elapsed() < Duration::from_secs(6));
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    elapsed.push(start.elapsed().as_micros());
+                    cached += usize::from(app.displays.has_preview());
+                }
+                app.event(WM_LBUTTONUP, 0, point(539));
+                wait_for(app, source);
+                elapsed.sort_unstable();
+                eprintln!(
+                    "HELD fast={enabled} cached={cached}/24 p50_us={} p95_us={} data={elapsed:?}",
+                    elapsed[11], elapsed[22]
+                );
+            }
+            app.prefs[prefs::quick_mp4] = 1;
+        }
+        app.session.stop();
+        assert!(!app.session.quick.active());
+        eprintln!("REST cached={active} different_release=ok fine=ok resume=ok stop=ok");
+    }
+    drop(canvas);
+    unsafe {
+        ReleaseDC(app.win, dc);
+    }
+}
+
 fn motion_bench(app: &mut App) {
+    if let Ok(file) = std::env::var("PV_DRAG_TEST") {
+        return drag_bench(app, &file);
+    }
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("samples");
     app.session.pause_on_start = true;
     if let Ok(file) = std::env::var("PV_OPEN_FILE") {
@@ -787,7 +1021,7 @@ fn motion_bench(app: &mut App) {
                 app.session.begin_drag();
                 app.v.drag = Seek;
                 app.v.seek = target;
-                app.session.scrub(target);
+                app.session.scrub(target, false);
                 wait_for(app, arrived);
                 let follow = drag.elapsed();
                 // Let already queued completion events drain, as when the mouse rests.
@@ -1212,6 +1446,13 @@ fn run_hidden(reference: Option<PathBuf>) {
         app.v.motion_at = None;
         app.v.animate();
         render(&mut app, "queue-long");
+        let rect = |a| app.v.hits.iter().find(|item| item.1 == a).unwrap().0;
+        let tools = rect(Color);
+        assert_eq!(rect(Pin).0 - (tools.0 + tools.2), view::kit::XL);
+        for a in [Pin, Min, Max, Close] {
+            assert_eq!(rect(a).mid().1, tools.mid().1);
+            assert_eq!(rect(a).2, view::kit::XXL);
+        }
         let timer = app.v.hits.iter().find(|p| p.1 == Time).unwrap().0;
         assert!(timer.2 < 400 && timer.3 == 28);
         assert!(app.v.hits.iter().any(|(r, a)| *a == Pick(0) && r.3 > 40));

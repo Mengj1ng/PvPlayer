@@ -538,10 +538,13 @@ impl View {
             c.icon(136, 23, self.pose(Menu), |_| {
                 c.glyph(icons::DOWN, 136, 23, 11, color)
             });
-            let mut end = w - 160;
+            let pin_left = w - XL - 3 * (XXL + XS) - LG;
+            let mut end = pin_left - XL;
             // A compact tool cluster. Keep the file name readable at small widths.
             if w >= 680 {
-                let labels = w >= 1020 && c.text_width(&s.title, MONO, false) <= w - 716;
+                c.rect(R(pin_left - XL / 2, 23 - SM, 1, LG), c.p.track);
+                let labels = w >= 1020
+                    && c.text_width(&s.title, MONO, false) <= end - 5 * (3 * XL + XS) - 157 - SM;
                 for (act, title, glyph, active) in [
                     (
                         Color,
@@ -578,22 +581,23 @@ impl View {
             }
             let left = (1. - theme::ease_enter(self.entry_progress())).max(0.);
             let start = 157 + (left * 13.) as i32;
-            let title_area = R(start, 2, end - start - SM, 42);
-            let size = if c.name_height(title_area.2, &s.title, MONO) > 42 {
-                CAPTION
-            } else {
-                MONO
-            };
-            c.name(
-                title_area,
+            // The title bar has one line. F6 keeps the full, wrapping queue entry.
+            c.raw_text(
+                R(start, 0, (end - start - SM).max(0), 46),
                 &s.title,
-                size,
+                MONO,
                 blend(c.p.icon, c.p.bar, left * 0.7),
+                false,
             );
             for (i, a) in [Close, Max, Min, Pin].into_iter().enumerate() {
                 let x = w - XL - (XXL + XS) * i as i32;
                 let color =
                     self.button(c, R(x - LG, 23 - LG, XXL, XXL), a, a == Pin && self.pinned);
+                let color = if color == c.p.icon {
+                    blend(color, c.p.dim, 0.45)
+                } else {
+                    color
+                };
                 let glyph = match a {
                     Full => icons::FULLSCREEN,
                     Min => icons::MINUS,

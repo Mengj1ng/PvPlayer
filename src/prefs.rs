@@ -171,6 +171,7 @@ settings! {
     scope_aa,10,"示波器平滑","播放时抗锯齿质量，暂停使用高质量",&["性能","均衡","精细"],1;
     scope_light,10,"示波器文字大小","按屏幕 DPI 原生绘制",&["标准","较大"],0;
     pitch,7,"变速保持音调","改变播放速度时修正音调",&[],1;
+    quick_mp4,3,"MP4 快速拖动","短片预览最多使用 160 MB，需 FFmpeg",&[],1;
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Prefs([usize; FIELDS.len()], u64, [u8; 12], i32);

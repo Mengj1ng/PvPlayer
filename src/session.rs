@@ -291,6 +291,7 @@ pub struct Session {
     pub delta: Option<(u64, Option<crate::inspect::Pixels>)>,
     pub delta_at: Option<Instant>,
     pub use_proxy: bool,
+    pub quick: crate::studio::Quick,
     pub studio: crate::studio::Studio,
     pub scopes: crate::scopes::Scopes,
     pub monitor: crate::inspect::Monitor,
@@ -344,6 +345,7 @@ impl Session {
             delta: None,
             delta_at: None,
             use_proxy: false,
+            quick: Default::default(),
             studio: Default::default(),
             scopes: Default::default(),
             notes: Default::default(),
@@ -399,6 +401,7 @@ impl Session {
     }
     pub fn begin_drag(&mut self) {
         if self.ready && self.st.dur > 0. {
+            self.quick.clear();
             self.scrubbing = true;
             self.resume_after_drag = !self.st.pause && !self.st.eof;
             self.drag_job = None;
@@ -411,11 +414,18 @@ impl Session {
     pub fn drag_target(&self) -> Option<f64> {
         self.last_jump.map(|(_, t)| t)
     }
-    pub fn scrub(&mut self, t: f64) {
+    pub fn scrub(&mut self, t: f64, fine: bool) {
         if !self.scrubbing {
             return;
         }
         let target = self.st.snap(t);
+        if fine {
+            self.quick.clear();
+        } else if self.quick.follow(target, Instant::now()) {
+            self.drag_job = None;
+            self.last_jump = None;
+            return;
+        }
         if let Some((last, prev)) = self.last_jump {
             let busy = match self.drag_job {
                 Some(DragJob::Exact(_)) => !self.settled(),
@@ -458,6 +468,7 @@ impl Session {
             return;
         }
         self.scrubbing = false;
+        self.quick.keep_at(t);
         if let Some(t) = t {
             let target = self.st.snap(t);
             self.last_jump = Some((Instant::now(), target));
@@ -600,6 +611,7 @@ impl Session {
         self.clear_sequence();
         self.queue.select(index);
         self.generation += 1;
+        self.quick = Default::default();
         self.drag_job = None;
         self.seek_id = request_id(SEEK_BASE, self.seek_id + 1);
         self.await_frame = None;
@@ -663,6 +675,7 @@ impl Session {
         self.pending = None;
         self.pending_sub.clear();
         self.generation += 1;
+        self.quick = Default::default();
         self.drag_job = None;
         self.seek_id = request_id(SEEK_BASE, self.seek_id + 1);
         self.await_frame = None;

@@ -19,6 +19,7 @@ pub struct Displays {
     diff: Vec<u8>,
     dimensions: (i32, i32),
     drawn: Option<f64>,
+    surface: Option<Canvas>,
 }
 impl Displays {
     pub(crate) fn reset_anchor(&mut self) {
@@ -27,6 +28,12 @@ impl Displays {
 }
 #[cfg(test)]
 impl Displays {
+    pub fn has_preview(&self) -> bool {
+        self.region.is_some_and(|(_, style, _)| style == 4)
+    }
+    pub fn painted(&self, target: f64) -> bool {
+        self.drawn == Some(target)
+    }
     pub fn difference(&self) -> &[u8] {
         &self.diff
     }
@@ -182,11 +189,13 @@ impl App {
             d.audio.redraw();
         }
         let s = &self.session;
-        let preview = s.scrubbing
-            && s.studio.ready()
-            && self.compare.as_ref().is_none_or(|b| {
-                !b.overlap || b.b.studio.ready() && matches!(b.mode, Mode::Side | Mode::A | Mode::B)
-            });
+        let preview = s.quick.visible()
+            || s.scrubbing
+                && s.studio.ready()
+                && self.compare.as_ref().is_none_or(|b| {
+                    !b.overlap
+                        || b.b.studio.ready() && matches!(b.mode, Mode::Side | Mode::A | Mode::B)
+                });
         let diff = !d.diff.is_empty() && !s.scrubbing;
         let style = if diff || preview {
             4
@@ -216,6 +225,7 @@ impl App {
                 }
             }
             if d.region != Some(key) {
+                d.drawn = None;
                 d.region = Some(key);
                 let region = if style == 4 {
                     null_mut()
@@ -257,8 +267,24 @@ impl App {
             c.rect(area, 0xbfc6cf);
             return;
         }
-        c.rect(area, 0x06070a);
-        if s.scrubbing {
+        if let Some((t, jpeg)) = s.quick.frame() {
+            let bounds @ R(x, y, w, h) = fit(area, &s.st);
+            // Avoid a full-surface clear before a full-surface opaque blit.
+            for bar in [
+                R(0, 0, area.2, y),
+                R(0, y + h, area.2, area.3 - y - h),
+                R(0, y, x, h),
+                R(x + w, y, area.2 - x - w, h),
+            ] {
+                c.rect(bar, 0x06070a);
+            }
+            d.drawn = c.jpeg(bounds, jpeg).then_some(t);
+            if d.drawn.is_none() {
+                s.quick.discard_frame();
+                return;
+            }
+        } else if s.scrubbing {
+            c.rect(area, 0x06070a);
             let t = self.v.seek;
             d.drawn = Some(t);
             let b = self.compare.as_mut().filter(|b| b.overlap);
@@ -274,12 +300,13 @@ impl App {
             {
                 c.jpeg(fit(R(area.2 - w, 0, w, area.3), &b.b.st), jpeg);
             }
-            c.round(R(12, 10, 98, 26), 8, 0x113e76);
-            c.text(R(12, 10, 98, 26), "代理预览", 12, 0xffffff, true);
         } else {
             let (w, h) = d.dimensions;
             c.bitmap(area, w, h, &d.diff);
+            return;
         }
+        c.round(R(12, 10, 98, 26), 8, 0x113e76);
+        c.text(R(12, 10, 98, 26), "代理预览", 12, 0xffffff, true);
     }
 }
 pub const DELTA: u64 = 1 << 52;
@@ -381,9 +408,16 @@ unsafe extern "system" fn display(win: HWND, msg: u32, w: usize, l: isize) -> is
                     c.present(dc);
                     return;
                 }
-                let c = Canvas::new(dc, (r.right, r.bottom), 1.);
-                a.draw_plane(&c, R(0, 0, r.right, r.bottom));
+                let size = (r.right, r.bottom);
+                let c = a
+                    .displays
+                    .surface
+                    .take()
+                    .filter(|c| c.matches(size, 1.))
+                    .unwrap_or_else(|| Canvas::new(dc, size, 1.));
+                a.draw_plane(&c, R(0, 0, size.0, size.1));
                 c.present(dc);
+                a.displays.surface = Some(c);
             });
             EndPaint(win, &ps);
             return 0;

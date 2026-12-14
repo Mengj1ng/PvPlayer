@@ -1,0 +1,294 @@
+//! Short SDR clips only. A partial index must never substitute the last frame
+//! written for a later timestamp. Publish complete JPEGs individually.
+use super::{Process, decoder};
+use crate::{Session, prefs};
+use std::{
+    io::{self, BufRead, BufReader},
+    path::Path,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+const BUDGET: usize = 160 * 1024 * 1024;
+const REST: Duration = Duration::from_millis(90);
+type Slot = OnceLock<Box<[u8]>>;
+
+struct Buffer {
+    fps: f64,
+    slots: Box<[Slot]>,
+    pause: AtomicBool,
+    stop: AtomicBool,
+}
+impl Buffer {
+    fn new(fps: f64, count: usize) -> Self {
+        Self {
+            fps,
+            slots: (0..count).map(|_| Slot::new()).collect(),
+            pause: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+        }
+    }
+    fn get(&self, t: f64) -> Option<&[u8]> {
+        let i = (t * self.fps).round();
+        if !i.is_finite() || t < 0. {
+            return None;
+        }
+        self.slots.get(i as usize)?.get().map(Box::as_ref)
+    }
+    fn build(&self, file: &Path) -> io::Result<()> {
+        // Rebase timestamps, then sample on the same grid as Status::snap.
+        // For VFR this is a time preview, never the source of a release seek.
+        // Size long clips for the fixed byte budget. Never drop alternate frames.
+        let height = match self.slots.len() {
+            0..=3600 => 288,
+            3601..=9000 => 216,
+            _ => 162,
+        };
+        let filter = format!(
+            "setpts=PTS-STARTPTS,fps={:.8}:start_time=0:round=near,scale=512:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear",
+            self.fps
+        );
+        let mut p = Process(
+            decoder(file, "4")?
+                .args([
+                    "-map",
+                    "0:V:0",
+                    "-an",
+                    "-sn",
+                    "-vf",
+                    &filter,
+                    "-c:v",
+                    "mjpeg",
+                    "-q:v",
+                    "5",
+                    "-threads",
+                    "2",
+                    "-f",
+                    "image2pipe",
+                    "pipe:1",
+                ])
+                .spawn()?,
+        );
+        let mut input = BufReader::with_capacity(65536, p.0.stdout.take().unwrap());
+        let mut left = BUDGET;
+        for slot in &self.slots {
+            while self.pause.load(Ordering::Relaxed) && !self.stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(32));
+            }
+            if self.stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let mut bytes = Vec::new();
+            loop {
+                if input.read_until(0xd9, &mut bytes)? == 0 || bytes.len() > left.min(4_000_000) {
+                    return Ok(());
+                }
+                if bytes.ends_with(&[0xff, 0xd9]) {
+                    break;
+                }
+            }
+            if !bytes.starts_with(&[0xff, 0xd8]) {
+                break;
+            }
+            left -= bytes.len();
+            let _ = slot.set(bytes.into_boxed_slice());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub struct Quick {
+    buffer: Option<Arc<Buffer>>,
+    pointer: Option<(f64, Instant)>,
+    shown: Option<f64>,
+}
+impl Drop for Quick {
+    fn drop(&mut self) {
+        if let Some(b) = &self.buffer {
+            b.stop.store(true, Ordering::Relaxed);
+        }
+    }
+}
+impl Quick {
+    pub fn active(&self) -> bool {
+        self.buffer.is_some()
+    }
+    pub fn visible(&self) -> bool {
+        self.shown.is_some()
+    }
+    pub fn frame(&self) -> Option<(f64, &[u8])> {
+        let t = self.shown?;
+        Some((t, self.buffer.as_ref()?.get(t)?))
+    }
+    pub fn discard_frame(&mut self) {
+        // Do not restart a failing decoder on every paint.
+        if let Some(b) = &self.buffer {
+            b.stop.store(true, Ordering::Relaxed);
+        }
+        self.clear();
+    }
+    pub fn clear(&mut self) {
+        self.pointer = None;
+        self.shown = None;
+    }
+    pub fn keep_at(&mut self, t: Option<f64>) {
+        if self.shown != t {
+            self.clear();
+        }
+    }
+    // Once the pointer rests, keep the preview in place until the exact
+    // source request completes. An exact request is never satisfied by JPEG.
+    pub fn follow(&mut self, t: f64, now: Instant) -> bool {
+        let Some(b) = &self.buffer else {
+            return false;
+        };
+        if self.pointer.is_none_or(|(last, _)| last != t) {
+            self.pointer = Some((t, now));
+            self.shown = None;
+        }
+        if self
+            .pointer
+            .is_some_and(|(_, since)| now.duration_since(since) >= REST)
+        {
+            return false;
+        }
+        if b.stop.load(Ordering::Relaxed) || b.get(t).is_none() {
+            return false;
+        }
+        self.shown = Some(t);
+        true
+    }
+}
+impl Session {
+    pub fn quick_tick(&mut self, c: prefs::Prefs, single: bool) {
+        let st = &self.st;
+        let file = self.queue.current().filter(|file| {
+            single
+                && self.ready
+                && self.seq.is_none()
+                && c.flag(prefs::quick_mp4)
+                && c.flag(prefs::live)
+                && !c.flag(prefs::proxy)
+                && !c.flag(prefs::rotate)
+                && !c.flag(prefs::video_zoom)
+                && !c.flag(prefs::pan_fit)
+                && file
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))
+                && (4.0..=300.).contains(&st.dur)
+                && (1.0..=120.).contains(&st.fps)
+                && st.dur * st.fps <= 18000.
+                && st.w > 0
+                && st.h > 0
+                && st.w.max(st.h) <= 4096
+                && st.hdr() == "SDR"
+                && !st.has_alpha()
+                && st.rotation == 0
+                && st
+                    .tracks
+                    .iter()
+                    .filter(|t| t.get("type").and_then(crate::Value::string) == Some("video"))
+                    .count()
+                    == 1
+        });
+        let Some(path) = file else {
+            if self.quick.active() {
+                self.quick = Quick::default();
+            }
+            return;
+        };
+        if self
+            .quick
+            .buffer
+            .as_ref()
+            .is_some_and(|b| b.fps != st.fps || b.slots.len() != (st.dur * st.fps).round() as usize)
+        {
+            self.quick = Quick::default();
+        }
+        if let Some(b) = &self.quick.buffer {
+            b.pause.store(self.limit_preview(), Ordering::Relaxed);
+            if self.settled() && (!self.scrubbing || self.drag_target() == self.quick.shown) {
+                self.quick.shown = None;
+            }
+        } else if self.settled() && !self.limit_preview() {
+            let buffer = Arc::new(Buffer::new(st.fps, (st.dur * st.fps).round() as usize));
+            let file = path.to_owned();
+            self.quick.buffer = Some(buffer.clone());
+            // Missing or incompatible FFmpeg leaves empty slots. The normal
+            // player handles every miss without waiting for the worker.
+            let _ = std::thread::Builder::new()
+                .name("mp4-preview".into())
+                .spawn(move || {
+                    if file.is_file() {
+                        let _ = buffer.build(&file);
+                    }
+                });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn partial_cache_never_substitutes_an_adjacent_frame(
+            fps in prop::sample::select(vec![24., 24000./1001., 60., 60000./1001., 120.]),
+            ready in 0..=64usize,
+            positions in prop::collection::vec(0..=66usize, 1..100)
+        ) {
+            let b=Arc::new(Buffer::new(fps,64));
+            for (i,slot) in b.slots.iter().take(ready).enumerate() {
+                slot.set(vec![i as u8].into_boxed_slice()).unwrap();
+            }
+            let mut q=Quick::default();
+            q.buffer=Some(b.clone());
+            let now=Instant::now();
+            for i in positions {
+                let t=i as f64/fps;
+                prop_assert_eq!(q.follow(t,now),i<ready);
+                prop_assert_eq!(q.frame().map(|(t,b)|(t,b[0])),(i<ready).then_some((t,i as u8)));
+            }
+            drop(q);
+            prop_assert!(b.stop.load(Ordering::Relaxed));
+        }
+
+        #[test]
+        fn stationary_drag_requests_source_once_preview_expires(
+            frame in 0..64usize, ms in 0..500u64, change in proptest::bool::ANY
+        ) {
+            let b=Arc::new(Buffer::new(60.,64));
+            b.slots[frame].set(vec![11].into_boxed_slice()).unwrap();
+            let mut q=Quick::default();
+            q.buffer=Some(b);
+            let now=Instant::now();
+            let t=frame as f64/60.;
+            prop_assert!(q.follow(t,now));
+            prop_assert_eq!(q.follow(t,now+Duration::from_millis(ms)),ms<90);
+            q.keep_at(Some(if change {t+1./60.}else{t}));
+            prop_assert_eq!(q.visible(), !change);
+            q.keep_at(None);
+            prop_assert!(!q.visible());
+        }
+    }
+
+    #[test]
+    fn invalid_or_failed_cache_falls_back_without_restarting() {
+        let b = Arc::new(Buffer::new(24., 1));
+        b.slots[0].set(vec![7].into_boxed_slice()).unwrap();
+        let mut q = Quick::default();
+        q.buffer = Some(b);
+        for t in [f64::NAN, f64::INFINITY, -0.001, 1. / 24.] {
+            assert!(!q.follow(t, Instant::now()));
+        }
+        assert!(q.follow(0., Instant::now()));
+        q.discard_frame();
+        assert!(q.active() && !q.follow(0., Instant::now()) && !q.visible());
+    }
+}

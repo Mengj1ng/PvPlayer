@@ -1,6 +1,6 @@
 [package]
 name = "pvplayer"
-version = "0.8.3"
+version = "0.8.4"
 edition = "2024"
 rust-version = "1.88"
 publish = false
@@ -9,6 +9,7 @@ description = "Windows media player and alpha preview for motion graphics"
 
 [dependencies]
 exr = "=1.74.2"
+zune-jpeg = "=0.5.15"
 
 
 [dev-dependencies]

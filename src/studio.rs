@@ -8,6 +8,9 @@ use std::{
     process::{Child, Command, Stdio},
     sync::mpsc::{self, SyncSender},
 };
+#[path = "quick.rs"]
+mod quick;
+pub use quick::Quick;
 #[path = "meter.rs"]
 mod meter;
 #[derive(Clone, Copy)]
@@ -55,6 +58,9 @@ pub fn ffmpeg() -> Option<PathBuf> {
     .find(|p| p.is_file())
 }
 pub fn command(file: &Path) -> io::Result<Command> {
+    decoder(file, "2")
+}
+fn decoder(file: &Path, threads: &str) -> io::Result<Command> {
     let mut c = Command::new(ffmpeg().ok_or_else(|| io::Error::other("找不到 ffmpeg.exe"))?);
     c.creation_flags(0x08004000)
         .stdin(Stdio::null())
@@ -66,7 +72,7 @@ pub fn command(file: &Path) -> io::Result<Command> {
             "-loglevel",
             "error",
             "-threads",
-            "2",
+            threads,
             "-filter_threads",
             "1",
             "-protocol_whitelist",

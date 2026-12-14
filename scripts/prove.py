@@ -176,3 +176,26 @@ witness("old short read retained stale key", And(partial, legacy_key == old, old
         got == 1, length == 4), old, want, got, length)
 after = If(got == length, want, -1)
 prove("proxy-partial-read-no-hit", partial, And(after != old, after != want))
+
+# src/view.rs, in 96-DPI logical pixels. Both icon-only and labelled rows.
+w, button, inset = Ints("width84 button84 entry84")
+pin_left = w - 24 - 3 * (32 + 4) - 16
+toolbar_end = pin_left - 24
+line = pin_left - 12
+title_end = toolbar_end - 5 * (button + 4) - 8
+prove("title-toolbar-separation", And(w >= 680, inset >= 0, inset <= 13,
+      Or(button == 32, And(button == 72, w >= 1020))),
+      And(title_end > 157 + inset, title_end < toolbar_end - 5 * button - 4 * 4,
+          line - toolbar_end >= 11, pin_left - line - 1 >= 11,
+          pin_left + 3 * 36 + 32 <= w))
+
+# src/quick.rs, exclusive prefix of published frames, integer CFR positions.
+count, ready, idx, remaining, payload = Ints("count ready idx remaining payload")
+domain = And(count > 0, count <= 18000, ready >= 0, ready <= count, idx >= 0)
+selected = If(idx < ready, idx, -1)
+prove("partial-cache-no-clamp", domain, And(Or(selected == -1,
+      And(selected == idx, selected < count)), If(idx >= ready, selected == -1, selected == idx)))
+budget = 160 * 1024 * 1024
+prove("quick-payload-budget-step", And(remaining >= 0, remaining <= budget,
+      payload > 0, payload <= remaining, payload <= 4000000),
+      And(remaining - payload >= 0, budget - remaining + payload <= budget))

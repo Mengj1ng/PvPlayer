@@ -708,3 +708,5 @@ RGB 分量	RGB parade	RGB パレード	RGB 퍼레이드
 测试片目录	chart folder	テストフォルダー	테스트 폴더
 独立	Float	分離	분리
 监看窗口创建失败	Couldn’t open monitor window	モニターウィンドウを開けません	모니터 창을 열 수 없습니다
+MP4 快速拖动	Fast MP4 scrubbing	MP4 高速スクラブ	MP4 빠른 탐색
+短片预览最多使用 160 MB，需 FFmpeg	Short clips · up to 160 MB · FFmpeg	短い動画向け・最大 160 MB・要 FFmpeg	짧은 영상 · 최대 160 MB · FFmpeg 필요

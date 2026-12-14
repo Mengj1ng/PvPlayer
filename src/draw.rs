@@ -96,6 +96,7 @@ pub struct Canvas {
     scale: f32,
     size: (i32, i32),
     fonts: RefCell<HashMap<(i32, Role), HFONT>>,
+    proxy_pixels: RefCell<Vec<u8>>,
 }
 type Text =
     unsafe extern "system" fn(HDC, *const RECT, *const u16, *const u16, i32, i32, i32, u32) -> i32;
@@ -171,6 +172,7 @@ impl Canvas {
                 scale,
                 size,
                 fonts: RefCell::default(),
+                proxy_pixels: RefCell::default(),
             }
         }
     }
@@ -535,25 +537,40 @@ impl Canvas {
     pub fn matches(&self, size: (i32, i32), scale: f32) -> bool {
         self.size == size && self.scale == scale && self.p == skin::current()
     }
-    pub fn jpeg(&self, r: R, bytes: &[u8]) {
-        unsafe {
-            let stream = windows_sys::Win32::UI::Shell::SHCreateMemStream(
-                bytes.as_ptr(),
-                bytes.len() as u32,
-            );
-            if stream.is_null() {
-                return;
-            }
-            let mut img = std::ptr::null_mut();
-            if GdipLoadImageFromStream(stream, &mut img) == 0 {
-                GdipDrawImageRectI(self.g, img, r.0, r.1, r.2, r.3);
-                GdipDisposeImage(img);
-            }
-            let vtable = *(stream as *const *const *const std::ffi::c_void);
-            let release: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32 =
-                std::mem::transmute(*vtable.add(2));
-            release(stream);
+    // The preview plane already uses physical pixels. Decode only at proxy
+    // size, then blit packed BGRA without resampling to a full-size GDI+ image.
+    pub fn jpeg(&self, r: R, bytes: &[u8]) -> bool {
+        use zune_jpeg::{
+            JpegDecoder,
+            zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions},
+        };
+        let options = DecoderOptions::default()
+            .set_max_width(960)
+            .set_max_height(540)
+            .jpeg_set_out_colorspace(ColorSpace::RGBA);
+        let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+        if decoder.decode_headers().is_err() {
+            return false;
         }
+        let Some(info) = decoder.info() else {
+            return false;
+        };
+        let (w, h) = (info.width as i32, info.height as i32);
+        if w <= 0 || h <= 0 || w > 960 || h > 540 {
+            return false;
+        }
+        let mut pixels = self.proxy_pixels.borrow_mut();
+        pixels.resize((w * h * 4) as usize, 0);
+        if decoder.output_buffer_size() != Some(pixels.len())
+            || decoder.decode_into(&mut pixels).is_err()
+        {
+            return false;
+        }
+        // zune's vectorized decoder emits RGBA. Windows DIBs consume BGRA.
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        self.stretch(r, w, h, &pixels, COLORONCOLOR)
     }
     pub fn image(&self, img: &crate::preview::Image) {
         let (w, h) = (img.width, img.height);
@@ -584,8 +601,11 @@ impl Canvas {
         }
     }
     pub fn bitmap(&self, dest: R, w: i32, h: i32, pixels: &[u8]) {
-        if w <= 0 || h <= 0 || pixels.len() < w as usize * h as usize * 4 {
-            return;
+        self.stretch(dest, w, h, pixels, HALFTONE);
+    }
+    fn stretch(&self, dest: R, w: i32, h: i32, pixels: &[u8], filter: i32) -> bool {
+        if w <= 0 || h <= 0 || pixels.len() / 4 < w as usize * h as usize {
+            return false;
         }
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -601,9 +621,9 @@ impl Canvas {
         let f = |v| (v as f32 * self.scale).round() as i32;
         unsafe {
             GdipFlush(self.g, FlushIntentionSync);
-            let mode = SetStretchBltMode(self.dc, HALFTONE);
+            let mode = SetStretchBltMode(self.dc, filter);
             SetBrushOrgEx(self.dc, 0, 0, null_mut());
-            StretchDIBits(
+            let rows = StretchDIBits(
                 self.dc,
                 f(dest.0),
                 f(dest.1),
@@ -619,6 +639,7 @@ impl Canvas {
                 SRCCOPY,
             );
             SetStretchBltMode(self.dc, mode);
+            rows > 0
         }
     }
 }

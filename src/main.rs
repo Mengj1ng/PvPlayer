@@ -484,7 +484,7 @@ impl App {
     fn update_preview(&mut self) {
         let s = &self.session;
         if self.popup.is_some()
-            || (s.scrubbing && s.use_proxy)
+            || (s.scrubbing && (s.use_proxy || s.quick.visible()))
             || !self.prefs.flag(prefs::preview)
             || !s.ready
             || s.st.w == 0
@@ -512,7 +512,9 @@ impl App {
         };
         let limited = s.limit_preview();
         self.preview.set_limited(limited);
-        if self.v.drag == Seek || self.prefs.flag(prefs::thumb) {
+        if s.scrubbing && s.quick.active() {
+            self.preview.request(path, t, s.st.dur);
+        } else if self.v.drag == Seek || self.prefs.flag(prefs::thumb) {
             self.preview.preview_at(path, t, s.st.dur, true);
         } else {
             self.preview.request(path, t, s.st.dur);
@@ -567,8 +569,9 @@ impl App {
                 ReleaseCapture();
             }
         }
+        self.session.quick_tick(self.prefs, self.compare.is_none());
         if self.v.drag == Seek && (self.prefs.flag(prefs::live) || self.session.use_proxy) {
-            self.session.scrub(self.v.seek);
+            self.session.scrub(self.v.seek, self.fine.is_some());
         }
         let old_banner = self.v.banner.take();
         let old_sample = self.v.sample.take();
@@ -1139,6 +1142,7 @@ impl App {
             ClearCache => {
                 self.preview = Default::default();
                 s.strip = Default::default();
+                s.quick = Default::default();
                 s.studio = Default::default();
                 studio::clean(self.prefs);
                 s.notice = Some("已清空预览、代理与色带缓存".into());
@@ -1709,7 +1713,11 @@ impl App {
                     self.v.seek = self.session.st.snap(self.v.fraction(Seek) * dur);
                 }
                 if !releasing && self.prefs.flag(prefs::live) {
-                    self.session.scrub(self.v.seek);
+                    let was_preview = self.session.quick.visible();
+                    self.session.scrub(self.v.seek, self.fine.is_some());
+                    if was_preview || self.session.quick.visible() {
+                        self.display_tick(false, false);
+                    }
                     if self.compare.is_some() {
                         self.compare_tick();
                     }
