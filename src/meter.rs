@@ -134,18 +134,16 @@ fn plot(c: &Canvas, r: R, a: &Audio, history: &[Audio]) {
     c.stroke(&path, 1.5, p.accent);
 }
 impl Studio {
-    pub fn meters(&self, v: &mut View, c: &Canvas, s: &Session, area: R) {
+    pub fn meters(&self, v: &mut View, c: &Canvas, s: &Session, area: R, t: f64) {
         let R(x, y, w, h) = area;
         let p = &c.p;
         c.rect(area, p.floor);
         let target = [-23., -24., -16., -14.][s.audio_cfg[prefs::loud_target]];
-        c.text(R(x + 16, y, w - 178, 44), "响度与频谱", -15, p.ink, false);
-        let r = R(x + w - 155, y + 7, 108, 30);
+        c.text(R(x + 16, y, w - 151, 44), "源音轨", -13, p.ink, false);
+        let r = R(x + w - 138, y + 7, 126, 30);
         let col = v.button(c, r, LoudTarget, true);
         c.text(r, &format!("目标 {target:.0} LUFS"), 12, col, true);
-        let col = v.button(c, R(x + w - 40, y + 6, 32, 32), AudioDock, false);
-        c.glyph(draw::icons::CLOSE, x + w - 24, y + 22, 14, col);
-        let t = if v.drag == Seek { v.seek } else { s.st.time() };
+
         let mut at = (t * 10.).floor() as usize;
         if !self.busy() {
             at = at.min(self.sound.len().saturating_sub(1));
@@ -177,7 +175,7 @@ impl Studio {
         };
         c.text(
             R(x + 12, y + 3, inner - 100, 24),
-            "源音轨   ·   EBU R128   /   LUFS",
+            "EBU R128   /   LUFS",
             11,
             p.dim,
             false,
@@ -218,6 +216,12 @@ impl Studio {
             return;
         }
         let hist = &self.sound[at.saturating_sub(9)..=at];
+        // In a short stacked window keep the spectrum next to the LUFS
+        // readout. Restore channel meters when all three plots fit.
+        if h < 394 {
+            plot(c, R(x, y + 126, inner, h - 44 - 126 - 6), a, hist);
+            return;
+        }
         let yy = y + 126;
         c.round(R(x, yy, inner, 94), 10, p.bar);
         let width = inner - 85;
@@ -276,9 +280,6 @@ impl Studio {
             true,
         );
         let bottom = h - 44 - 228;
-        if bottom < 122 {
-            return;
-        }
         let show = bottom >= 260;
         let size = if show { (bottom / 3).clamp(90, 145) } else { 0 };
         plot(c, R(x, y + 228, inner, bottom - size - 10), a, hist);

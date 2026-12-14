@@ -407,37 +407,9 @@ impl Canvas {
     pub fn glyph(&self, icon: icons::Glyph, x: i32, y: i32, size: i32, color: u32) {
         let half = size as f32 / 2.;
         let scale = size as f32 / 4096.;
-        // Lucide uses a 24-unit grid. Argus uses a 1.875-unit rounded stroke.
-        unsafe {
-            let mut pen = null_mut();
-            let mut path = null_mut();
-            GdipCreatePath(FillModeWinding, &mut path);
-            GdipCreatePen1(
-                0xff000000 | color,
-                (size as f32 * 1.875 / 24.).max(1.25),
-                UnitPixel,
-                &mut pen,
-            );
-            GdipSetPenLineCap197819(pen, LineCapRound, LineCapRound, DashCapRound);
-            GdipSetPenLineJoin(pen, LineJoinRound);
-            let mut points = [PointF { X: 0., Y: 0. }; icons::MAX_POINTS];
-            for shape in icon.0 {
-                for (p, xy) in points.iter_mut().zip(shape.as_chunks::<2>().0) {
-                    p.X = x as f32 - half + xy[0] as f32 * scale;
-                    p.Y = y as f32 - half + xy[1] as f32 * scale;
-                }
-                GdipStartPathFigure(path);
-                GdipAddPathBeziers(path, points.as_ptr(), (shape.len() / 2) as i32);
-            }
-            if icon.1 {
-                self.fill(color, |brush| {
-                    GdipFillPath(self.g, brush, path);
-                });
-            }
-            GdipDrawPath(self.g, pen, path);
-            GdipDeletePen(pen);
-            GdipDeletePath(path);
-        }
+        // GPUI Kit adaptations are closed silhouettes. Even-odd cutouts reveal
+        // the actual hover, selection or menu surface, including during motion.
+        self.curves((x as f32 - half, y as f32 - half), scale, icon.0, color);
     }
     fn curves(&self, origin: (f32, f32), scale: f32, loops: &[&[i16]], color: u32) {
         self.draw_path(origin, scale, loops, color, FillModeAlternate);
@@ -609,5 +581,69 @@ impl Canvas {
             assert_eq!(rows, h);
             std::fs::write(path, b).unwrap()
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn icon_weight_follows_display_scale() {
+    use windows_sys::Win32::Graphics::GdiPlus::*;
+    unsafe {
+        let mut token = 0;
+        GdiplusStartup(
+            &mut token,
+            &GdiplusStartupInput {
+                GdiplusVersion: 1,
+                ..Default::default()
+            },
+            std::ptr::null_mut(),
+        );
+        let dc = GetDC(null_mut());
+        let mut weights = vec![];
+        for scale in [1., 1.25, 1.5, 2.] {
+            let c = Canvas::new(dc, (64, 64), scale);
+            c.rect(R(0, 0, 32, 32), 0);
+            c.glyph(icons::MINUS, 16, 16, 16, 0xffffff);
+            GdipFlush(c.g, FlushIntentionSync);
+            let center = (16. * scale) as i32;
+            let ink = (center - 5..=center + 5)
+                .map(|y| (GetPixel(c.dc, center, y) & 255) as f32 / 255.)
+                .sum::<f32>();
+            weights.push(ink / scale);
+        }
+        assert_eq!(icons::ALL.len(), 50);
+        for &scale in &[1., 1.5, 2.] {
+            let size = ((400. * scale) as i32, (200. * scale) as i32);
+            let c = Canvas::new(dc, size, scale);
+            c.rect(R(0, 0, 400, 200), c.p.bar);
+            for (i, &icon) in icons::ALL.iter().enumerate() {
+                let (x, y) = ((i % 10) as i32 * 40 + 20, (i / 10) as i32 * 40 + 20);
+                c.glyph(icon, x, y, 16, c.p.icon);
+            }
+            GdipFlush(c.g, FlushIntentionSync);
+            for (i, _) in icons::ALL.iter().enumerate() {
+                let x = ((i % 10 * 40 + 20) as f32 * scale) as i32;
+                let y = ((i / 10 * 40 + 20) as f32 * scale) as i32;
+                let pad = (9. * scale) as i32;
+                let bg = GetPixel(c.dc, 0, 0);
+                let ink = (y - pad..y + pad)
+                    .flat_map(|yy| (x - pad..x + pad).map(move |xx| (xx, yy)))
+                    .filter(|&(xx, yy)| GetPixel(c.dc, xx, yy) != bg)
+                    .count();
+                assert!(ink > 10, "empty icon {i} at {scale}");
+            }
+            if let Some(out) = std::env::var_os("MPLAYER_TEST_FRAMES") {
+                c.save_frame(
+                    std::path::PathBuf::from(out).join(format!("icons-{}x{}.bgr", size.0, size.1)),
+                );
+            }
+        }
+        ReleaseDC(null_mut(), dc);
+        GdiplusShutdown(token);
+        eprintln!("16 DIP icon coverage, 100/125/150/200%: {weights:?}");
+        assert!(
+            weights.iter().all(|v| (1.38..=1.85).contains(v)),
+            "icons too thin or heavy at DPI {weights:?}"
+        );
     }
 }

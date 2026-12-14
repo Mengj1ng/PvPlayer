@@ -145,7 +145,7 @@ pub fn choices(app: &App, a: Action) -> Vec<Item> {
                     .mark(app.prefs.flag(prefs::waveform)),
                 cmd("响度与频谱\tShift+M", AudioDock)
                     .icon(icons::SOUND)
-                    .mark(app.v.panel == Panel::Audio),
+                    .mark(app.displays.audio.open),
                 cmd("色彩监看\tF9", Scopes),
                 group("监看 LUT", lut_tools(s)),
                 charts(),
@@ -232,9 +232,9 @@ pub fn review(app: &App) -> Vec<Item> {
     vec![
         cmd("色彩监看\tF9", Scopes)
             .icon(icons::LINE_CHART)
-            .mark(app.v.panel == Panel::Scopes),
+            .mark(app.displays.scopes.open),
         cmd("独立监看窗口\tShift+F9", FloatScope)
-            .mark(app.displays.floating)
+            .mark(app.displays.scopes.floating())
             .icon(icons::LINE_CHART),
         group("双片对比", cmp).icon(icons::COLUMN_WIDTH),
         group("通道与取样", channel_tools(s)).icon(icons::GATEWAY),

@@ -172,34 +172,40 @@ fn review_tools(app: &mut App, dir: &std::path::Path) {
     app.v.tc_mode = old;
     app.action(Hide);
     app.action(ClearCache);
+    let video = app.host;
+    let original = app.v.viewport();
     app.key(120, false);
-    assert!(app.v.panel == Panel::Scopes);
+    assert_eq!(
+        app.host, video,
+        "opening the scope must not resize the video HWND"
+    );
+    assert_eq!(app.v.viewport(), original);
+    assert!(app.displays.scopes.open);
     wait_for(app, |a| a.session.scopes.has_chart());
     if app.session.scopes.native() {
         // Exercise the original ImGui layout buttons via actual Win32 messages.
-        let R(_, y, x, _) = app.v.viewport();
-        let right = x + app.v.side();
+        let R(_, y, right, _) = app.hdr_area();
         for (offset, target) in [(124, 2), (147, 1), (101, 4)] {
             let ty = if app.session.scopes.layout_for_test() == 1 {
                 20
             } else {
                 13
             };
-            let px = |i: i32| (i as f32 * app.v.scale).round() as isize;
-            let pt = px(right - offset) | (px(y + 42 + ty) << 16);
-            app.event(WM_MOUSEMOVE, 0, pt);
-            app.event(WM_LBUTTONDOWN, 1, pt);
-            app.event(WM_LBUTTONUP, 0, pt);
+            let px = |i: i32| (i as f32 * app.displays.scopes.view.scale).round() as isize;
+            let pt = px(right - offset) | (px(y + ty) << 16);
+            for msg in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP] {
+                app.tool_event(Tool::Scopes, msg, 0, pt);
+            }
             wait_for(app, |a| a.session.scopes.layout_for_test() == target);
         }
         eprintln!("NATIVE_LAYOUTS 4 -> 2 -> 1 -> 4");
         if std::env::var_os("MPLAYER_TEST_FRAMES").is_some() {
-            let px = |i: i32| (i as f32 * app.v.scale).round() as isize;
-            let pt = px(right - 69) | (px(y + 42 + 13) << 16);
+            let px = |i: i32| (i as f32 * app.displays.scopes.view.scale).round() as isize;
+            let pt = px(right - 69) | (px(y + 13) << 16);
             for i in 0..2 {
-                app.event(WM_MOUSEMOVE, 0, pt);
-                app.event(WM_LBUTTONDOWN, 1, pt);
-                app.event(WM_LBUTTONUP, 0, pt);
+                for msg in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP] {
+                    app.tool_event(Tool::Scopes, msg, 0, pt);
+                }
                 let prev = app.session.scopes.revision;
                 wait_for(app, |a| a.session.scopes.revision > prev + 4);
                 if i == 0 {
@@ -207,7 +213,7 @@ fn review_tools(app: &mut App, dir: &std::path::Path) {
                 }
             }
         }
-        app.v.mouse = (-1, -1);
+        app.displays.scopes.view.mouse = (-1, -1);
         let prev = app.session.scopes.revision;
         wait_for(app, |a| a.session.scopes.revision > prev + 2);
     }
@@ -327,20 +333,28 @@ fn render(app: &mut App, name: &str) {
             }
             c.bitmap(app.v.viewport(), shot.w as i32, shot.h as i32, &bgra);
         }
-        if name == "detached" {
-            let mut v = View {
-                w: size.0,
-                h: size.1,
-                scale: 1.,
-                detached: true,
-                ..View::default()
-            };
-            v.scope_dock(&c, &app.session, R(0, 0, size.0, size.1));
-        } else {
-            app.v.paint(&c, &app.session);
-        }
+        app.v.paint(&c, &app.session, &app.displays);
         if let Some(out) = std::env::var_os("MPLAYER_TEST_FRAMES") {
-            c.save_frame(PathBuf::from(out).join(format!("{name}-{}x{}.bgr", size.0, size.1)));
+            let out = PathBuf::from(out);
+            c.save_frame(out.join(format!("{name}-{}x{}.bgr", size.0, size.1)));
+            for kind in [Tool::Scopes, Tool::Audio] {
+                let tool = match kind {
+                    Tool::Scopes => &app.displays.scopes,
+                    Tool::Audio => &app.displays.audio,
+                };
+                if !tool.open {
+                    continue;
+                }
+                let v = &tool.view;
+                let scale = v.scale;
+                let size = (
+                    (v.w as f32 * scale).round() as i32,
+                    (v.h as f32 * scale).round() as i32,
+                );
+                let canvas = Canvas::new(dc, size, scale);
+                app.paint_tool(kind, &canvas, size, scale);
+                canvas.save_frame(out.join(format!("{name}-{kind:?}-{}x{}.bgr", size.0, size.1)));
+            }
         }
         drop(c);
         ReleaseDC(app.win, dc);
@@ -457,7 +471,12 @@ fn realtime(app: &mut App, path: PathBuf) {
     );
     assert!(seen && st.decoder_drops == before.1);
     drop(probe);
+    let before = app.host;
     app.key(120, false);
+    assert_eq!(
+        app.host, before,
+        "the live monitor must preserve the decoded viewport"
+    );
     let start = Instant::now();
     let (d0, d1) = (app.session.st.drops, app.session.st.decoder_drops);
     let mut revision = app.session.scopes.revision;
@@ -476,6 +495,21 @@ fn realtime(app: &mut App, path: PathBuf) {
         if paints.elapsed().as_millis() >= 16 {
             app.refresh();
             app.paint();
+            // The hidden harness has no desktop paint loop. Include the full
+            // cost of painting the separate window in the live playback gate.
+            unsafe {
+                let win = app.displays.scopes.hwnd;
+                let dc = GetDC(win);
+                let mut rect = RECT::default();
+                GetClientRect(win, &mut rect);
+                let size = (rect.right, rect.bottom);
+                let scale = app.displays.scopes.view.scale;
+                let c = Canvas::new(dc, size, scale);
+                app.paint_tool(Tool::Scopes, &c, size, scale);
+                c.present(dc);
+                drop(c);
+                ReleaseDC(win, dc);
+            }
             paints = Instant::now();
         }
         let dock = &app.session.scopes;
@@ -509,6 +543,10 @@ fn realtime(app: &mut App, path: PathBuf) {
     app.action(ScopeHold);
     wait_for(app, |a| a.session.scopes.trace_hash() != frame);
     app.key(120, false);
+    assert_eq!(
+        app.host, before,
+        "closing a live monitor must preserve the decoded viewport"
+    );
     let before = (app.session.st.drops, app.session.st.decoder_drops);
     app.action(ColorStrip);
     let start = Instant::now();
@@ -836,9 +874,47 @@ fn run_hidden(reference: Option<PathBuf>) {
         app.shortcut(87, false, false, true, false);
         assert!(app.prefs.flag(prefs::waveform));
         app.shortcut(87, false, false, true, false);
+        let before = app.v.viewport();
         app.shortcut(77, false, false, true, false);
-        assert!(app.v.panel == Panel::Audio);
+        assert_eq!(app.v.viewport(), before, "meters must not take video space");
+        assert!(app.displays.audio.open);
+        let audio = app.displays.audio.hwnd;
+        assert!(!audio.is_null() && GetWindow(audio, GW_OWNER) == hwnd);
+        app.key(120, false);
+        let scope = app.displays.scopes.hwnd;
+        assert!(!scope.is_null() && scope != audio && GetWindow(scope, GW_OWNER) == hwnd);
+        assert!(app.displays.audio.open && app.displays.scopes.open);
+        assert_eq!(app.v.viewport(), before);
+        let mut upper = RECT::default();
+        let mut lower = RECT::default();
+        GetWindowRect(scope, &mut upper);
+        GetWindowRect(audio, &mut lower);
+        assert!(upper.bottom <= lower.top && upper.left == lower.left);
+        assert_eq!(GetWindowLongW(audio, GWL_STYLE) as u32 & WS_CHILD, 0);
+        app.action(FloatScope);
+        assert!(app.displays.scopes.floating());
+        app.action(FloatScope);
+        assert!(!app.displays.scopes.floating());
+        APP.with(|cell| assert!(cell.replace(Some(app)).is_none()));
+        SendMessageW(scope, WM_CLOSE, 0, 0);
+        let mut app = APP.with(|cell| cell.take().unwrap());
+        assert!(!app.displays.scopes.open && app.displays.audio.open);
+        assert_eq!(app.v.viewport(), before);
         app.shortcut(77, false, false, true, false);
+        assert!(!app.displays.audio.open);
+        // Exercise both toolbar hit targets with a real owned window and
+        // route Escape back through its Win32 procedure.
+        render(&mut app, "external-before");
+        do_click(&mut app, Scopes);
+        do_click(&mut app, AudioDock);
+        assert_eq!(app.v.viewport(), before);
+        assert!(app.displays.audio.open && app.displays.scopes.open);
+        APP.with(|cell| assert!(cell.replace(Some(app)).is_none()));
+        SendMessageW(audio, WM_KEYDOWN, 27, 0);
+        SendMessageW(scope, WM_KEYDOWN, 27, 0);
+        let mut app = APP.with(|cell| cell.take().unwrap());
+        assert!(!app.displays.scopes.open && !app.displays.audio.open);
+        assert_eq!(app.v.viewport(), before);
         app.key(9, false);
         assert!(app.v.panel == Panel::Media);
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("samples");
@@ -1061,8 +1137,30 @@ fn run_hidden(reference: Option<PathBuf>) {
                 a.session.use_proxy && !a.session.studio.busy()
             });
             assert_eq!(app.v.deck, 30);
-            assert!(app.v.panel == Panel::Audio);
+            assert!(app.displays.audio.open);
             render(&mut app, "waveform");
+            let video_hwnd = app.video;
+            let video_rect = || {
+                let mut r = RECT::default();
+                GetClientRect(video_hwnd, &mut r);
+                (r.right, r.bottom)
+            };
+            let before = video_rect();
+            app.key(120, false);
+            wait_for(&mut app, |a| {
+                a.session.scopes.revision > 0
+                    && (a.session.scopes.native() || std::env::var_os("PV_REQUIRE_HDR").is_none())
+            });
+            assert_eq!(video_rect(), before);
+            if std::env::var_os("MPLAYER_TEST_FRAMES").is_some() {
+                skin::select(2);
+                render(&mut app, "paired-tools");
+                skin::select(opt[prefs::appearance]);
+            }
+            app.key(120, false);
+            app.tick();
+            assert_eq!(video_rect(), before);
+            eprintln!("OWNED_TOOLS video {before:?} unchanged with meters+scopes and after close");
             app.session.begin_drag();
             app.v.drag = Seek;
             app.v.seek = 1.75;

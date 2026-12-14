@@ -24,6 +24,7 @@ mod sequence;
 mod session;
 mod studio;
 mod view;
+use displays::Tool;
 use draw::{Canvas, R};
 use pvplayer::{
     app::media_ext::media_dialog_filter_spec,
@@ -327,6 +328,7 @@ impl App {
             if IsIconic(self.win) != 0 {
                 return;
             }
+            self.sync_tools(false);
             let mut rect = RECT::default();
             GetClientRect(self.win, &mut rect);
             let s = GetDpiForWindow(self.win) as f32 / 96.;
@@ -412,7 +414,7 @@ impl App {
                     self.back_buffer = Some(Canvas::new(target, size, self.v.scale));
                 }
                 let c = self.back_buffer.as_ref().unwrap();
-                self.v.paint(c, &self.session);
+                self.v.paint(c, &self.session, &self.displays);
                 c.present(target);
             }
             EndPaint(self.win, &ps);
@@ -608,7 +610,7 @@ impl App {
             0
         } else if s.limit_preview() || s.st.w >= 7000 {
             120
-        } else if s.st.w >= 3840 || self.v.panel == Panel::Scopes || self.compare.is_some() {
+        } else if s.st.w >= 3840 || self.displays.scopes.open || self.compare.is_some() {
             42
         } else {
             4
@@ -692,8 +694,8 @@ impl App {
             dirty = true;
         }
         self.layout();
-        dirty |= self.scopes_tick();
-        self.display_tick(dirty);
+        let chart_changed = self.scopes_tick();
+        self.display_tick(dirty, chart_changed);
         self.update_preview();
         let interval = if self.popup.is_some()
             || self.compare.is_some()
@@ -708,7 +710,7 @@ impl App {
             || self.v.drag != Blank
         {
             16
-        } else if self.displays.floating || self.v.panel == Panel::Scopes {
+        } else if self.displays.scopes.open {
             if self.session.st.pause { 48 } else { 16 }
         } else if self.session.strip_enabled && self.session.strip.busy() {
             33
@@ -724,7 +726,7 @@ impl App {
             }
         }
         if dirty && (!hide || self.v.side() > 0) && unsafe { IsIconic(self.win) == 0 } {
-            if self.v.panel == Panel::Scopes && playing && !anim && self.v.drag == Blank {
+            if self.displays.scopes.open && playing && !anim && self.v.drag == Blank {
                 if self
                     .last_monitor_paint
                     .is_some_and(|t| t.elapsed() < Duration::from_millis(18))
@@ -840,10 +842,9 @@ impl App {
             ExportFrame => self.export_frame(),
             AudioDock => {
                 let mut cfg = self.prefs;
-                let open = self.v.panel != Panel::Audio;
+                let open = !self.displays.audio.open;
                 cfg[prefs::audio_meter] = usize::from(open);
                 self.apply_prefs(cfg, false);
-                self.v.panel = if open { Panel::Audio } else { Panel::None };
             }
             LoudTarget => {
                 let mut cfg = self.prefs;
@@ -927,16 +928,11 @@ impl App {
                         }
                     }
                     s.open(vec![file]);
-                    self.v.panel = Panel::Scopes;
-                    self.v.motion_at = Some(Instant::now());
                     s.notice = Some("测试片 · 请核对色彩目标并旁路监看 LUT".into());
+                    self.show_tool(Tool::Scopes, true);
                 } else {
                     s.notice = Some("未找到 charts 测试片目录".into());
                 }
-            }
-            ScopeExpand => {
-                self.v.scope_expand = !self.v.scope_expand;
-                s.scopes.invalidate();
             }
             ScopeEngine => {
                 if !s.scopes.frozen {
@@ -1204,22 +1200,12 @@ impl App {
             Next if s.queue.next_path().is_some() => s.start(s.queue.cursor() + 1),
             Prev | Next => s.notice = Some("已到列表边界".into()),
             Pick(n) => s.start(n),
-            FloatScope => {
-                let on = !self.displays.floating;
-                self.floating(on);
-                if !on {
-                    self.action(Scopes);
-                }
-            }
-            Scopes if self.displays.floating => {
-                self.floating(false);
-                self.action(Scopes);
-            }
-            List | Info | Hide | Scopes => {
+            FloatScope => self.toggle_attached(Tool::Scopes),
+            Scopes => self.show_tool(Tool::Scopes, !self.displays.scopes.open),
+            List | Info | Hide => {
                 let panel = match a {
                     List => Panel::Queue,
                     Info => Panel::Media,
-                    Scopes => Panel::Scopes,
                     _ => Panel::None,
                 };
                 self.v.info_scroll = 0;
@@ -1553,6 +1539,9 @@ impl App {
             33 => Prev,
             34 => Next,
             27 if self.v.panel != Panel::None => Hide,
+            27 if self.displays.scopes.open || self.displays.audio.open => {
+                self.displays.last_action()
+            }
             27 if self.v.full => Full,
             27 if self.v.frameless => Frameless,
             37 => Step(-1),
@@ -1668,10 +1657,12 @@ impl App {
                     }
                 }
             }
-            if self.hdr_mouse(msg, w, l) {
-                return Some(0);
-            }
             match msg {
+                WM_MOVE => self.sync_tools(false),
+                WM_DISPLAYCHANGE => {
+                    self.displays.reset_anchor();
+                    self.sync_tools(false);
+                }
                 WM_SIZE => {
                     self.layout();
                     self.layout_input();
@@ -1683,6 +1674,7 @@ impl App {
                     skin::select(self.prefs[prefs::appearance]);
                     skin::frame(self.win, false);
                     skin::frame(self.popup_win, true);
+                    self.displays.restyle();
                     self.hide_preview();
                     self.refresh();
                     self.v.motion = self.prefs.flag(prefs::motion) && motion_allowed()
@@ -1806,9 +1798,7 @@ impl App {
                         }
                         self.tick()
                     }
-                    if matches!(self.v.panel, Panel::Media | Panel::Scopes)
-                        && self.v.mouse.0 >= self.v.w - self.v.side()
-                    {
+                    if self.v.panel == Panel::Media && self.v.mouse.0 >= self.v.w - self.v.side() {
                         self.refresh();
                     }
                     if self.session.monitor.probing {

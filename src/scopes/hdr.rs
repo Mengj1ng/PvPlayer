@@ -15,6 +15,7 @@ pub(super) struct Mouse {
 pub(super) struct Display {
     pub area: R,
     pub video: R,
+    pub video_mouse: (i32, i32),
     pub mouse: Mouse,
     pub gain: usize,
     pub legacy: bool,
@@ -96,9 +97,10 @@ impl Gpu {
         }
         let [ow, oh, l, t, ..] = s.crop;
         let (mx, my) = mouse.pos;
-        let probe = if video.hit(mouse.pos) && video.2 > 0 && video.3 > 0 {
-            let tx = (mx - video.0) as usize * ow / video.2 as usize;
-            let ty = (my - video.1) as usize * oh / video.3 as usize;
+        let (vx, vy) = s.display.video_mouse;
+        let probe = if video.hit((vx, vy)) && video.2 > 0 && video.3 > 0 {
+            let tx = (vx - video.0) as usize * ow / video.2 as usize;
+            let ty = (vy - video.1) as usize * oh / video.3 as usize;
             (tx as i32 - l as i32, ty as i32 - t as i32)
         } else {
             (-1, -1)

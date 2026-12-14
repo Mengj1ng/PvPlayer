@@ -6,7 +6,7 @@ use crate::{draw::*, session::Session};
 use pvplayer::engine::clock;
 use std::time::Instant;
 #[path = "../assets/gpui-scale.rs"]
-mod kit;
+pub(crate) mod kit;
 use kit::{CAPTION, LG, MD, MONO, SM, TEXT, TITLE, XL, XS, XXL, XXS};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Action {
@@ -28,7 +28,7 @@ pub enum Action {
     ScopeHold,
     ScopeGain,
     ScopeEngine,
-    ScopeExpand,
+    ToggleDock,
     ChartOpen(usize),
     ScopeSelect(usize),
     CompareOpen,
@@ -101,14 +101,10 @@ pub enum Panel {
     None,
     Queue,
     Media,
-    Audio,
-    Scopes,
 }
 #[derive(Default)]
 pub struct View {
     pub deck: i32,
-    pub detached: bool,
-    pub scope_expand: bool,
     pub banner: Option<[String; 5]>,
     pub sample: Option<String>,
     pub wipe: Option<f64>,
@@ -174,20 +170,9 @@ impl View {
         })
     }
     pub fn side(&self) -> i32 {
-        if self.panel == Panel::None {
-            0
-        } else {
-            if self.panel == Panel::Audio {
-                (self.w / 3).clamp(320, 420).min(self.w / 2)
-            } else if self.panel == Panel::Scopes {
-                if self.scope_expand {
-                    (self.w * 72 / 100).min(1720)
-                } else {
-                    (self.w / 2).min(1280)
-                }
-            } else {
-                304.min(self.w / 2)
-            }
+        match self.panel {
+            Panel::None => 0,
+            Panel::Queue | Panel::Media => 304.min(self.w / 2),
         }
     }
     pub fn controls(&mut self, hide: bool) -> bool {
@@ -369,7 +354,7 @@ impl View {
         self.reveal = reveal;
         dirty || finish
     }
-    pub fn paint(&mut self, c: &Canvas, s: &Session) {
+    pub fn paint(&mut self, c: &Canvas, s: &Session, tools: &crate::displays::Displays) {
         self.hits.clear();
         let (w, h) = (self.w, self.h);
         let area = self.viewport();
@@ -523,13 +508,8 @@ impl View {
                         icons::BG_COLORS,
                         s.st.hdr() != "SDR" && s.ready,
                     ),
-                    (
-                        Scopes,
-                        "监看",
-                        icons::LINE_CHART,
-                        self.panel == Panel::Scopes,
-                    ),
-                    (AudioDock, "响度", icons::SOUND, self.panel == Panel::Audio),
+                    (Scopes, "监看", icons::LINE_CHART, tools.scopes.open),
+                    (AudioDock, "响度", icons::SOUND, tools.audio.open),
                     (
                         StudioToggle(crate::prefs::waveform),
                         "波形",
@@ -582,11 +562,7 @@ impl View {
                 });
             }
         }
-        if self.side() > 0 && self.panel == Panel::Scopes {
-            self.scope_dock(c, s, R(vw, top, self.side(), vh));
-        } else if self.panel == Panel::Audio {
-            s.studio.meters(self, c, s, R(vw, top, self.side(), vh));
-        } else if self.side() > 0 {
+        if self.side() > 0 {
             let sw = self.side();
             c.rect(R(vw, top, sw, vh), c.p.floor);
             let dy = if self.motion {
@@ -1177,7 +1153,7 @@ impl View {
             LoudTarget => "切换响度参考值",
             StudioToggle(crate::prefs::waveform) => "音频波形  Shift+W",
             Scopes => "色彩监看  F9",
-            ScopeExpand => "展开 / 恢复监看区",
+            ToggleDock => "停靠",
             ScopeEngine => "切换 HDRScopes / 基础分量视图",
             ScopeHold => "冻结 / 恢复示波器",
             ScopeGain => "调整轨迹亮度",

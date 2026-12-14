@@ -33,7 +33,7 @@
 
 ## 图标
 
-0.8 参照 [Argus 的图标映射与线宽](https://github.com/Ray-lea/Argus/blob/acddf326d76863180b2b4ccaf1eb55c910cc7e91/src-gpui/src/frontend/assets.rs)，使用 [GPUI Kit 1.0.0](https://crates.io/crates/gpui-kit/1.0.0) 和配套 [gpui-kit-assets](https://crates.io/crates/gpui-kit-assets/1.0.0) 内的 Lucide 1.43.0 图标。程序工具栏、设置与菜单共享 48 个不同的 SVG。播放、暂停、快进退和停止使用实心路径，其余为圆头、圆角连接，24 单位网格上线宽为 1.875。品牌标志、格式角标和示波器信号图形单独保留。
+0.8.0 参照 [Argus 的图标映射与线宽](https://github.com/Ray-lea/Argus/blob/acddf326d76863180b2b4ccaf1eb55c910cc7e91/src-gpui/src/frontend/assets.rs)，使用 [GPUI Kit 1.0.0](https://crates.io/crates/gpui-kit/1.0.0) 和配套 [gpui-kit-assets](https://crates.io/crates/gpui-kit-assets/1.0.0) 内的 Lucide 1.43.0 图标。从 0.8.1 起，使用 48 个源符号映射到 50 个控件图标定义。scripts/solid-icons.cjs 保留可直接填充的轮廓，对开放曲线、负形和状态标记进行实心适配与重绘。生成器产出闭合路径，使用奇偶填充规则，镂空区域显示当前控件的真实底色。[图标预览](icons-solid.png)。品牌标志、格式角标和示波器信号图形单独保留。
 
 [设计规范](https://github.com/longbridge/gpui-kit/blob/v1.0.0/skills/gpui-kit-design-guides/references/design-guides.md) 的控件层级在现有 Win32 宿主中实现。标题栏工具采用 24 高的紧凑控件、4 间距和 16 图标。底栏采用 32 的操作区，分组间增加 8 的空隙。控件色彩来自 PvPlayer 的蓝色主题。播放键维持主要操作层级，循环状态只改变底色和前景。文件、设置、播放信息和透明底色入口保留在菜单及快捷键中。
 

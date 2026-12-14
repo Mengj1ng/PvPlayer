@@ -1,12 +1,17 @@
 //! Additional displays never replace the source video or enter a screen capture.
 use super::*;
 use compare::Mode;
+pub(crate) mod tools;
+use tools::Auxiliary;
+pub(crate) use tools::Tool;
 #[derive(Default)]
 pub struct Displays {
     plane: HWND,
-    pub monitor: HWND,
-    pub floating: bool,
-    pub dock: View,
+    pub(crate) scopes: Auxiliary,
+    pub(crate) audio: Auxiliary,
+    last_tool: Option<Tool>,
+    anchor: Option<(R, bool)>,
+    shifted: Option<(R, i32)>,
     region: Option<(R, usize, R)>,
     request: Option<(u64, Instant)>,
     seq: u64,
@@ -14,6 +19,11 @@ pub struct Displays {
     diff: Vec<u8>,
     dimensions: (i32, i32),
     drawn: Option<f64>,
+}
+impl Displays {
+    pub(crate) fn reset_anchor(&mut self) {
+        self.anchor = None;
+    }
 }
 #[cfg(test)]
 impl Displays {
@@ -24,7 +34,7 @@ impl Displays {
 impl Drop for Displays {
     fn drop(&mut self) {
         unsafe {
-            for w in [self.monitor, self.plane] {
+            for w in [self.scopes.hwnd, self.audio.hwnd, self.plane] {
                 if !w.is_null() {
                     DestroyWindow(w);
                 }
@@ -52,7 +62,7 @@ fn create(owner: HWND, monitor: bool) -> HWND {
         CreateWindowExW(
             0,
             class.as_ptr(),
-            wide(locale::tr("PvPlayer  ·  色彩监看").as_ref()).as_ptr(),
+            wide("PvPlayer").as_ptr(),
             style,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -114,29 +124,6 @@ fn subtract(a: &inspect::Pixels, b: &inspect::Pixels) -> (Vec<u8>, (i32, i32)) {
     (rgb, (w as i32, h as i32))
 }
 impl App {
-    pub fn floating(&mut self, on: bool) {
-        let d = &mut self.displays;
-        if on && d.monitor.is_null() {
-            d.monitor = create(self.win, true);
-            if d.monitor.is_null() {
-                self.session.notice = Some("监看窗口创建失败".into());
-                return;
-            }
-            skin::frame(d.monitor, false);
-        }
-        d.floating = on;
-        d.dock.panel = Panel::Scopes;
-        d.dock.detached = true;
-        if on && self.v.panel == Panel::Scopes {
-            self.v.panel = Panel::None;
-        }
-        unsafe {
-            ShowWindow(d.monitor, if on { SW_SHOWNORMAL } else { SW_HIDE });
-        }
-        self.session.scopes.invalidate();
-        self.layout();
-        self.refresh();
-    }
     fn delta(&mut self) -> bool {
         let d = &mut self.displays;
         let s = &mut self.session;
@@ -185,13 +172,14 @@ impl App {
         }
         false
     }
-    pub fn display_tick(&mut self, dirty: bool) {
+    pub fn display_tick(&mut self, dirty: bool, chart_changed: bool) {
         let new_diff = self.delta();
         let d = &mut self.displays;
-        if d.floating && dirty {
-            unsafe {
-                InvalidateRect(d.monitor, null(), 0);
-            }
+        if dirty || chart_changed {
+            d.scopes.redraw();
+        }
+        if dirty {
+            d.audio.redraw();
         }
         let s = &self.session;
         let preview = s.scrubbing
@@ -309,8 +297,8 @@ unsafe extern "system" fn display(win: HWND, msg: u32, w: usize, l: isize) -> is
                     let dpi = GetDpiForWindow(win).max(96) as i32;
                     let info = &mut *(l as *mut MINMAXINFO);
                     info.ptMinTrackSize = POINT {
-                        x: 600 * dpi / 96,
-                        y: 350 * dpi / 96,
+                        x: tools::MIN_WIDTH * dpi / 96,
+                        y: tools::MIN_HEIGHT * dpi / 96,
                     };
                     let m = monitor(win);
                     let r = m.rcWork;
@@ -347,7 +335,7 @@ unsafe extern "system" fn display(win: HWND, msg: u32, w: usize, l: isize) -> is
                         (_, true, _, _) => HTRIGHT,
                         (_, _, true, _) => HTTOP,
                         (_, _, _, true) => HTBOTTOM,
-                        _ if y < 42 && (x < 124 || (x >= 190 && x < width - 366)) => HTCAPTION,
+                        _ if y < tools::HEADER && x < width - tools::ACTIONS => HTCAPTION,
                         _ => HTCLIENT,
                     } as isize;
                 }
@@ -355,6 +343,11 @@ unsafe extern "system" fn display(win: HWND, msg: u32, w: usize, l: isize) -> is
             }
         }
         if msg == WM_DPICHANGED {
+            // During placement the coordinates already use the destination DPI.
+            // Applying the suggested rect again would resize the attached column.
+            if APP.with(|app| app.try_borrow().is_err()) {
+                return 0;
+            }
             let r = *(l as *const RECT);
             SetWindowPos(
                 win,
@@ -380,30 +373,15 @@ unsafe extern "system" fn display(win: HWND, msg: u32, w: usize, l: isize) -> is
                 if r.right == 0 || r.bottom == 0 {
                     return;
                 }
-                let float = win == a.displays.monitor;
-                let dpi = if float {
-                    GetDpiForWindow(win) as f32 / 96.
-                } else {
-                    1.
-                };
-                let c = Canvas::new(dc, (r.right, r.bottom), dpi);
-                let area = R(
-                    0,
-                    0,
-                    (r.right as f32 / dpi) as i32,
-                    (r.bottom as f32 / dpi) as i32,
-                );
-                if float {
-                    let dock = &mut a.displays.dock;
-                    dock.hits.clear();
-                    dock.w = area.2;
-                    dock.h = area.3;
-                    dock.scale = dpi;
-                    dock.maximized = IsZoomed(win) != 0;
-                    dock.scope_dock(&c, &a.session, area);
-                } else {
-                    a.draw_plane(&c, area);
+                if let Some(kind) = a.displays.kind(win) {
+                    let scale = GetDpiForWindow(win) as f32 / 96.;
+                    let c = Canvas::new(dc, (r.right, r.bottom), scale);
+                    a.paint_tool(kind, &c, (r.right, r.bottom), scale);
+                    c.present(dc);
+                    return;
                 }
+                let c = Canvas::new(dc, (r.right, r.bottom), 1.);
+                a.draw_plane(&c, R(0, 0, r.right, r.bottom));
                 c.present(dc);
             });
             EndPaint(win, &ps);
@@ -414,54 +392,10 @@ unsafe extern "system" fn display(win: HWND, msg: u32, w: usize, l: isize) -> is
                 return false;
             };
             let Some(a) = slot.as_mut() else { return false };
-            if win != a.displays.monitor {
+            let Some(kind) = a.displays.kind(win) else {
                 return false;
-            }
-            match msg {
-                WM_CLOSE => {
-                    a.floating(false);
-                    a.action(Scopes);
-                }
-                WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP
-                | WM_MOUSEWHEEL | WM_MBUTTONDOWN | WM_MBUTTONUP => {
-                    let dock = &mut a.displays.dock;
-                    if msg != WM_MOUSEWHEEL {
-                        let (x, y) = xy(l);
-                        dock.mouse = (
-                            (x as f32 / dock.scale.max(1.)) as i32,
-                            (y as f32 / dock.scale.max(1.)) as i32,
-                        );
-                    }
-                    let hit = dock.hit();
-                    if !a.dock_mouse(msg, w, l, true) && msg == WM_LBUTTONUP && hit != Blank {
-                        if hit == Min {
-                            ShowWindow(win, SW_MINIMIZE);
-                        } else if hit == Max {
-                            ShowWindow(
-                                win,
-                                if IsZoomed(win) != 0 {
-                                    SW_RESTORE
-                                } else {
-                                    SW_MAXIMIZE
-                                },
-                            );
-                        } else if hit == Hide {
-                            a.floating(false);
-                        } else if hit == ScopeExpand {
-                            a.floating(false);
-                            a.action(Scopes);
-                        } else {
-                            a.action(hit);
-                        }
-                    }
-                    InvalidateRect(win, null(), 0);
-                }
-                WM_SIZE => {
-                    InvalidateRect(win, null(), 0);
-                }
-                _ => return false,
-            }
-            true
+            };
+            a.tool_event(kind, msg, w, l)
         });
         if handled {
             0

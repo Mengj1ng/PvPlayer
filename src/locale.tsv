@@ -706,3 +706,5 @@ RGB 分量	RGB parade	RGB パレード	RGB 퍼레이드
 请核对色彩目标并旁路监看	Check target and bypass	出力先を確認してバイパス	출력 대상 확인 후 우회
 未找到	Not found	見つかりません	찾을 수 없음
 测试片目录	chart folder	テストフォルダー	테스트 폴더
+独立	Float	分離	분리
+监看窗口创建失败	Couldn’t open monitor window	モニターウィンドウを開けません	모니터 창을 열 수 없습니다

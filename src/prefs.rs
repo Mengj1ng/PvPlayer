@@ -459,23 +459,18 @@ impl App {
             }
         };
         if changed(workspace) {
-            self.v.panel = if cfg[workspace] == 2 {
-                Panel::Scopes
-            } else {
-                Panel::None
-            };
+            self.show_tool(Tool::Scopes, cfg[workspace] == 2);
         }
-        if changed(audio_meter) || changed(workspace) && cfg[workspace] == 3 {
-            if cfg.flag(audio_meter) {
-                self.v.panel = Panel::Audio;
-            } else if self.v.panel == Panel::Audio {
-                self.v.panel = Panel::None;
-            }
+        if changed(audio_meter) || changed(workspace) {
+            self.show_tool(Tool::Audio, cfg.flag(audio_meter));
         }
         if first || changed(appearance) {
             skin::select(cfg[appearance]);
             skin::frame(self.win, false);
             skin::frame(self.popup_win, true);
+        }
+        if first || changed(appearance) || changed(language) || changed(ui_size) {
+            self.displays.restyle();
         }
         if !first {
             self.session.scopes.invalidate();

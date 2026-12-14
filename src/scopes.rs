@@ -68,6 +68,7 @@ pub struct Scopes {
     wake: usize,
     area: R,
     mouse: Mouse,
+    video_mouse: (i32, i32),
     down: i32,
     events: std::collections::VecDeque<Mouse>,
     interaction: Option<Instant>,
@@ -292,23 +293,17 @@ impl Scopes {
     }
 }
 impl App {
-    fn hdr_area(&self) -> R {
-        if self.displays.floating {
-            let v = &self.displays.dock;
-            return R(0, 42, v.w, v.h - 78);
-        }
-        let R(_, y, x, h) = self.v.viewport();
-        R(x, y + 42, self.v.side(), h - 78)
+    pub(crate) fn hdr_area(&self) -> R {
+        let v = &self.displays.scopes.view;
+        R(
+            0,
+            displays::tools::HEADER + 42,
+            v.w,
+            v.h - displays::tools::HEADER - 78,
+        )
     }
-    pub fn hdr_mouse(&mut self, msg: u32, w: usize, l: isize) -> bool {
-        !self.displays.floating && self.dock_mouse(msg, w, l, false)
-    }
-    pub fn dock_mouse(&mut self, msg: u32, w: usize, l: isize, float: bool) -> bool {
-        let owner = if float {
-            self.displays.monitor
-        } else {
-            self.win
-        };
+    pub(crate) fn dock_mouse(&mut self, msg: u32, w: usize) -> bool {
+        let owner = self.displays.scopes.hwnd;
         let mask = match msg {
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP => 1,
             WM_RBUTTONDOWN | WM_RBUTTONDBLCLK | WM_RBUTTONUP => 2,
@@ -320,23 +315,8 @@ impl App {
             }
             _ => return false,
         };
-        if !float
-            && (self.v.panel != Panel::Scopes
-                || self.v.drag != Blank
-                || self.input.is_some()
-                || self.v.hidden)
-        {
-            return false;
-        }
-        if !float && msg != WM_MOUSEWHEEL {
-            self.mouse(l);
-        }
         let area = self.hdr_area();
-        let pos = if float {
-            self.displays.dock.mouse
-        } else {
-            self.v.mouse
-        };
+        let pos = self.displays.scopes.view.mouse;
         let state = &mut self.session.scopes;
         if state.down == 0 && (!area.hit(pos) || !state.native()) {
             return false;
@@ -379,13 +359,13 @@ impl App {
         let area = self.hdr_area();
         let video = self.v.viewport();
         let s = &mut self.session;
-        let v = if self.displays.floating {
-            &self.displays.dock
-        } else {
-            &self.v
-        };
-        let show =
-            v.panel == Panel::Scopes && s.ready && s.st.w > 0 && unsafe { IsIconic(self.win) == 0 };
+        let v = &self.displays.scopes.view;
+        let show = self.displays.scopes.running()
+            && area.2 > 0
+            && area.3 > 0
+            && s.ready
+            && s.st.w > 0
+            && unsafe { IsIconic(self.win) == 0 };
         let settled = s.settled() && !s.scrubbing;
         let scope = &mut s.scopes;
         scope.style = [
@@ -413,16 +393,21 @@ impl App {
                 down: scope.down,
                 wheel: 0,
             };
-            if (scope.native() && (scope.mouse != mouse || !scope.events.is_empty()))
+            if (scope.native()
+                && (scope.mouse != mouse
+                    || scope.video_mouse != self.v.mouse
+                    || !scope.events.is_empty()))
                 || scope.area != area
             {
                 scope.interaction = Some(Instant::now());
                 scope.area = area;
                 scope.mouse = mouse;
+                scope.video_mouse = self.v.mouse;
             }
             let display = Display {
                 area,
                 video,
+                video_mouse: self.v.mouse,
                 mouse: scope.events.front().copied().unwrap_or(mouse),
                 gain: scope.gain,
                 legacy: scope.legacy,
@@ -777,56 +762,16 @@ impl View {
         let R(x, y, w, h) = area;
         let state = &s.scopes;
         c.rect(area, c.p.floor);
-        let p = if self.motion {
-            self.motion_at.map_or(1., |a| {
-                crate::argus::theme::ease_enter(a.elapsed().as_secs_f32() / 0.16)
-            })
-        } else {
-            1.
-        };
-        let d = ((1. - p) * 12.).round() as i32;
-        let pad = if self.detached { 28 } else { 0 };
-        let buttons = if self.detached { 72 } else { 0 };
-        if self.detached {
-            c.rect(R(x, y, w, 42), c.p.bar);
-            c.logo(x + 23, y + 21, 22);
-            for (i, act) in [Max, Min].into_iter().enumerate() {
-                let cx = x + w - 60 - 36 * i as i32;
-                let col = self.button(c, R(cx - 16, y + 6, 32, 32), act, false);
-                let g = if act == Min {
-                    draw::icons::MINUS
-                } else if self.maximized {
-                    draw::icons::COPY
-                } else {
-                    draw::icons::BORDER
-                };
-                c.glyph(g, cx, y + 22, 13, col);
-            }
-        }
+        let native = state.native();
+        let r = R(x + 12, y + 6, 100, 30);
+        let col = self.button(c, r, ScopeEngine, state.legacy);
         c.text(
-            R(x + 16 + pad + d, y, 112, 44),
-            "色彩监看",
-            -16,
-            c.p.ink,
-            false,
+            r,
+            if native { "HDRScopes" } else { "基础视图" },
+            12,
+            col,
+            true,
         );
-        if w >= 475 {
-            let r = R(x + 96 + pad, y + 8, 64, 28);
-            let col = self.button(c, r, ScopeExpand, self.scope_expand);
-            c.text(
-                r,
-                if self.detached {
-                    "停靠"
-                } else if self.scope_expand {
-                    "收起"
-                } else {
-                    "展开"
-                },
-                12,
-                col,
-                true,
-            );
-        }
         let status = if !s.ready {
             "无信号"
         } else if state.failed {
@@ -840,8 +785,8 @@ impl View {
         } else {
             "实时"
         };
-        if w >= 334 {
-            let r = R(x + w - 205 - buttons, y + 8, 80, 28);
+        if w >= 300 {
+            let r = R(x + w - 176, y + 8, 80, 28);
             let col = self.button(c, r, ScopeGain, state.gain != 0);
             c.text(
                 r,
@@ -851,7 +796,7 @@ impl View {
                 true,
             );
         }
-        let hold = R(x + w - 118 - buttons, y + 8, 70, 28);
+        let hold = R(x + w - 84, y + 8, 70, 28);
         let col = self.button(c, hold, ScopeHold, state.frozen);
         c.circle(
             hold.0 + 9,
@@ -864,24 +809,11 @@ impl View {
             },
         );
         c.text(R(hold.0 + 16, hold.1, 52, 28), status, 12, col, true);
-        let col = self.button(c, R(x + w - 40, y + 6, 32, 32), Hide, false);
-        c.glyph(crate::draw::icons::CLOSE, x + w - 24, y + 22, 14, col);
-        let native = state.native();
-        if w >= 405 {
-            let r = R(x + w - 294 - buttons, y + 8, 85, 28);
-            let col = self.button(c, r, ScopeEngine, state.legacy);
-            c.text(
-                r,
-                if native { "HDRScopes" } else { "基础视图" },
-                12,
-                col,
-                true,
-            );
-        }
+
         if native && let Some(data) = &state.current {
             let (pw, ph) = data.sample.display.pixels();
             c.rect(R(x, y + 42, w, h - 78), 0x191919);
-            c.bitmap(R(x + d, y + 42, w, h - 78), pw, ph, &data.image[0]);
+            c.bitmap(R(x, y + 42, w, h - 78), pw, ph, &data.image[0]);
             let label = format!(
                 "A   {}   {}   ·   {}   ·   {}",
                 if data.sample.wide { "2020" } else { "709" },
@@ -942,7 +874,7 @@ impl View {
             if single != 0 && single != k + 1 {
                 continue;
             }
-            let mut r = if single != 0 {
+            let r = if single != 0 {
                 a
             } else {
                 let (cw, ch) = ((a.2 - 8) / 2, (a.3 - 8) / 2);
@@ -955,7 +887,6 @@ impl View {
             };
             self.hits
                 .push((r, ScopeSelect(if single == 0 { k + 1 } else { 0 })));
-            r.0 += d;
             c.round(r, 9, BASE);
             c.circle(
                 r.0 + 14,
