@@ -7,7 +7,7 @@ pub struct Item {
     name: String,
     action: Action,
     on: bool,
-    icon: Option<ant::Glyph>,
+    icon: Option<icons::Glyph>,
     child: Vec<Item>,
 }
 fn cmd(name: impl Into<String>, action: Action) -> Item {
@@ -29,7 +29,7 @@ fn group(label: &str, items: Vec<Item>) -> Item {
     }
 }
 impl Item {
-    fn icon(mut self, glyph: ant::Glyph) -> Self {
+    fn icon(mut self, glyph: icons::Glyph) -> Self {
         self.icon = Some(glyph);
         self
     }
@@ -41,8 +41,7 @@ impl Item {
         if self.name.is_empty() { 9 } else { 29 }
     }
     fn width(&self) -> i32 {
-        let n = self
-            .name
+        let n = crate::locale::tr(&self.name)
             .chars()
             .map(|c| if c.is_ascii() { 8 } else { 14 })
             .sum::<i32>();
@@ -58,7 +57,7 @@ impl Item {
             c.round(R(x + 4, y + 1, w - 8, h - 2), 8, c.p.active);
         }
         if self.on {
-            c.glyph(ant::CHECK, x + 17, y + 14, 13, c.p.accent);
+            c.glyph(icons::CHECK, x + 17, y + 14, 13, c.p.accent);
         } else if let Some(icon) = self.icon {
             c.glyph(
                 icon,
@@ -85,7 +84,7 @@ impl Item {
             c.text(R(x + w - 81, y, 76, h), key, 12, c.p.dim, true);
         }
         if !self.child.is_empty() {
-            c.glyph(ant::RIGHT, x + w - 22, y + 14, 11, c.p.dim);
+            c.glyph(icons::RIGHT, x + w - 22, y + 14, 11, c.p.dim);
         }
     }
 }
@@ -130,7 +129,7 @@ fn charts() -> Item {
         .map(|(i, name)| cmd(*name, ChartOpen(i)))
         .collect(),
     )
-    .icon(ant::PICTURE)
+    .icon(icons::PICTURE)
 }
 pub fn choices(app: &App, a: Action) -> Vec<Item> {
     let s = &app.session;
@@ -141,6 +140,12 @@ pub fn choices(app: &App, a: Action) -> Vec<Item> {
             .map(|(i, p)| cmd(p.description(), SetColor(i)).mark(*p == s.profile))
             .chain([
                 sep(),
+                cmd("音频波形\tShift+W", StudioToggle(prefs::waveform))
+                    .icon(icons::LINE_CHART)
+                    .mark(app.prefs.flag(prefs::waveform)),
+                cmd("响度与频谱\tShift+M", AudioDock)
+                    .icon(icons::SOUND)
+                    .mark(app.v.panel == Panel::Audio),
                 cmd("色彩监看\tF9", Scopes),
                 group("监看 LUT", lut_tools(s)),
                 charts(),
@@ -226,24 +231,22 @@ pub fn review(app: &App) -> Vec<Item> {
     }
     vec![
         cmd("色彩监看\tF9", Scopes)
-            .icon(ant::LINE_CHART)
+            .icon(icons::LINE_CHART)
             .mark(app.v.panel == Panel::Scopes),
         cmd("独立监看窗口\tShift+F9", FloatScope)
             .mark(app.displays.floating)
-            .icon(ant::LINE_CHART),
-        group("双片对比", cmp).icon(ant::COLUMN_WIDTH),
-        group("通道与取样", channel_tools(s)).icon(ant::GATEWAY),
-        group("监看 LUT", lut_tools(s)).icon(ant::BG_COLORS),
+            .icon(icons::LINE_CHART),
+        group("双片对比", cmp).icon(icons::COLUMN_WIDTH),
+        group("通道与取样", channel_tools(s)).icon(icons::GATEWAY),
+        group("监看 LUT", lut_tools(s)).icon(icons::BG_COLORS),
         charts(),
-        group("帧批注", notes).icon(ant::EDIT),
+        group("帧批注", notes).icon(icons::EDIT),
         cmd("镜头色带\tShift+K", ColorStrip)
-            .icon(ant::PICTURE)
+            .icon(icons::PICTURE)
             .mark(s.strip_enabled),
         group(
             "分析与代理",
             [
-                (prefs::waveform, "音频波形"),
-                (prefs::audio_meter, "响度与频谱"),
                 (prefs::scenes, "自动检测切镜"),
                 (prefs::proxy, "逐帧代理预览"),
                 (prefs::guides, "画面辅助线"),
@@ -252,11 +255,11 @@ pub fn review(app: &App) -> Vec<Item> {
             .map(|(key, label)| cmd(label, StudioToggle(key)).mark(app.prefs.flag(key)))
             .collect(),
         )
-        .icon(ant::LINE_CHART),
-        cmd("清空预览、代理与色带缓存", ClearCache).icon(ant::CLEAR),
+        .icon(icons::LINE_CHART),
+        cmd("清空预览、代理与色带缓存", ClearCache).icon(icons::CLEAR),
         sep(),
-        cmd("播放诊断\tTab", Info).icon(ant::LINE_CHART),
-        cmd("审片设置…", Options(10)).icon(ant::SETTING),
+        cmd("播放诊断\tTab", Info).icon(icons::LINE_CHART),
+        cmd("审片设置…", Options(10)).icon(icons::SETTING),
     ]
 }
 pub fn captures() -> Vec<Item> {
@@ -314,7 +317,7 @@ pub fn root(app: &App) -> Vec<Item> {
     let cfg = app.prefs;
     let step = cfg.step();
     vec![
-        cmd("打开文件…\tF3", Open).icon(ant::PLAY_SQUARE),
+        cmd("打开文件…\tF3", Open).icon(icons::PLAY_SQUARE),
         group(
             "打开",
             vec![
@@ -325,8 +328,8 @@ pub fn root(app: &App) -> Vec<Item> {
                 cmd("重新打开\tCtrl+Y", Reload),
             ],
         )
-        .icon(ant::FOLDER_OPEN),
-        cmd("关闭播放\tF4", Stop).icon(ant::CLOSE_CIRCLE),
+        .icon(icons::FOLDER_OPEN),
+        cmd("关闭播放\tF4", Stop).icon(icons::CLOSE_CIRCLE),
         sep(),
         group(
             "播放",
@@ -361,7 +364,7 @@ pub fn root(app: &App) -> Vec<Item> {
                 cmd("播放设置…", Options(2)),
             ],
         )
-        .icon(ant::PLAY_CIRCLE),
+        .icon(icons::PLAY_CIRCLE),
         group(
             "字幕",
             vec![
@@ -376,7 +379,7 @@ pub fn root(app: &App) -> Vec<Item> {
                 cmd("字幕设置…", Options(4)),
             ],
         )
-        .icon(ant::FONT_SIZE),
+        .icon(icons::FONT_SIZE),
         group(
             "视频",
             vec![
@@ -390,7 +393,7 @@ pub fn root(app: &App) -> Vec<Item> {
                 cmd("视频设置…", Options(6)),
             ],
         )
-        .icon(ant::VIDEO_CAMERA),
+        .icon(icons::VIDEO_CAMERA),
         group(
             "声音",
             vec![
@@ -402,7 +405,7 @@ pub fn root(app: &App) -> Vec<Item> {
                 cmd("声音设置…", Options(7)),
             ],
         )
-        .icon(ant::SOUND),
+        .icon(icons::SOUND),
         group(
             "滤镜",
             vec![
@@ -412,7 +415,7 @@ pub fn root(app: &App) -> Vec<Item> {
                 cmd("滤镜设置…", Options(5)),
             ],
         )
-        .icon(ant::FILTER),
+        .icon(icons::FILTER),
         sep(),
         group(
             "画面比例",
@@ -422,7 +425,7 @@ pub fn root(app: &App) -> Vec<Item> {
                 .map(|(i, v)| cmd(*v, Aspect(i)).mark(cfg[prefs::ratio] == i))
                 .collect(),
         )
-        .icon(ant::COLUMN_WIDTH),
+        .icon(icons::COLUMN_WIDTH),
         group(
             "窗口尺寸",
             vec![
@@ -434,26 +437,29 @@ pub fn root(app: &App) -> Vec<Item> {
                 cmd("最大化 / 还原", Max),
             ],
         )
-        .icon(ant::EXPAND),
+        .icon(icons::EXPAND),
+        cmd("无边框模式\tCtrl+B", Frameless)
+            .mark(app.v.frameless)
+            .icon(icons::FRAMELESS),
         cmd("全屏\tEnter", Full)
             .mark(app.v.full)
-            .icon(ant::FULLSCREEN),
+            .icon(icons::FULLSCREEN),
         cmd("总在最前\tCtrl+T", Pin)
             .mark(app.v.pinned)
-            .icon(ant::PUSHPIN),
+            .icon(icons::PUSHPIN),
         sep(),
-        group("审片", review(app)).icon(ant::EYE),
-        cmd("选项…\tF5", Options(0)).icon(ant::SETTING),
+        group("审片", review(app)).icon(icons::EYE),
+        cmd("选项…\tF5", Options(0)).icon(icons::SETTING),
         cmd("播放列表\tF6", List)
             .mark(app.v.panel == Panel::Queue)
-            .icon(ant::UNORDERED_LIST),
+            .icon(icons::UNORDERED_LIST),
         cmd("播放信息\tTab", Info)
             .mark(app.v.panel == Panel::Media)
-            .icon(ant::INFO_CIRCLE),
-        cmd("快捷键…", Options(8)).icon(ant::THUNDERBOLT),
-        cmd("关于与许可…\tF1", About).icon(ant::QUESTION_CIRCLE),
+            .icon(icons::INFO_CIRCLE),
+        cmd("快捷键…", Options(8)).icon(icons::THUNDERBOLT),
+        cmd("关于 PvPlayer", About).icon(icons::QUESTION_CIRCLE),
         sep(),
-        cmd("退出\tAlt+F4", Close).icon(ant::POWEROFF),
+        cmd("退出\tAlt+F4", Close).icon(icons::POWEROFF),
     ]
 }
 // Borderless owned popups. The owner keeps capture and keyboard focus so the

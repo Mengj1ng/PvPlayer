@@ -1,3 +1,4 @@
+#include "../../../locale.h"
 #include "scope/VectorScope.h"
 #include "scope/ChromaMath.h"
 #include "util/UiReset.h"
@@ -98,52 +99,52 @@ void VectorScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) 
 void VectorScope::DrawControls(Settings& s) {
     const float u = UiScale();
     int enc = s.vectorPQ ? 1 : 0;
-    if (ImGui::Combo("Encoding", &enc, "Rec.709 (SDR)\0PQ (HDR)\0")) s.vectorPQ = (enc == 1);
+    if (ImGui::Combo(pvText("编码方式","Encoding","符号化","인코딩"), &enc, "Rec.709 (SDR)\0PQ (HDR)\0")) s.vectorPQ = (enc == 1);
     UiReset(s.vectorPQ, UiDefaults().vectorPQ);
-    UiTip("How pixels are encoded before the Y'CbCr chroma plot. PQ (HDR) works in "
+    UiTip(pvText("选择矢量图的色度编码方式。","How pixels are encoded before the Y'CbCr chroma plot. PQ (HDR) works in "
           "absolute nits - right for HDR signals. Rec.709 (SDR) matches a classic "
-          "SDR vectorscope.");
+          "SDR vectorscope.","色差の符号化方式を選択します。","벡터스코프 색차 인코딩을 선택합니다."));
     if (s.vectorPQ) {
-        ImGui::Checkbox("SDR primary markers", &s.vectorSdrMarkers);
+        ImGui::Checkbox(pvText("SDR 原色标记","SDR primary markers","SDR 原色マーカー","SDR 원색 표시"), &s.vectorSdrMarkers);
         UiReset(s.vectorSdrMarkers, UiDefaults().vectorSdrMarkers);
-        UiTip("Small markers showing where fully saturated SDR primaries and "
+        UiTip(pvText("标出 SDR 原色与补色位置。","Small markers showing where fully saturated SDR primaries and "
               "secondaries land at the current SDR-white level - an orientation aid "
-              "(nonstandard), well inside the fixed 75%/100% targets.");
+              "(nonstandard), well inside the fixed 75%/100% targets.","SDR の原色と補色を表示します。","SDR 원색과 보색을 표시합니다."));
     }
-    ImGui::SliderFloat("Brightness", &s.vectorGain, 0.00005f, 1.0f, "%.5f", ImGuiSliderFlags_Logarithmic);
+    ImGui::SliderFloat(pvText("轨迹亮度","Brightness","表示輝度","표시 밝기"), &s.vectorGain, 0.00005f, 1.0f, "%.5f", ImGuiSliderFlags_Logarithmic);
     UiReset(s.vectorGain, UiDefaults().vectorGain);
-    UiTip("How much each pixel hit brightens the plot (log scale). Raise it for "
-          "small or dark sources, lower it for busy content.");
-    ImGui::SliderFloat("Scale", &s.vectorScale, 0.06f, 1.0f, "%.2f");
+    UiTip(pvText("以对数刻度调整轨迹亮度。","How much each pixel hit brightens the plot (log scale). Raise it for "
+          "small or dark sources, lower it for busy content.","対数目盛りで明るさを調整します。","로그 단위로 밝기를 조절합니다."));
+    ImGui::SliderFloat(pvText("倍率","Scale","倍率","배율"), &s.vectorScale, 0.06f, 1.0f, "%.2f");
     UiReset(s.vectorScale, UiDefaults().vectorScale);
-    UiTip("Magnification of the chroma plane - the trace and the graticule targets "
-          "scale together.");
-    ImGui::Checkbox("Colorize", &s.vectorColorize);
+    UiTip(pvText("同时缩放轨迹与刻度。","Magnification of the chroma plane - the trace and the graticule targets "
+          "scale together.","軌跡と目盛りを同時に拡大します。","궤적과 눈금을 함께 확대합니다."));
+    ImGui::Checkbox(pvText("按源色着色","Colorize","元の色で表示","원본 색상"), &s.vectorColorize);
     UiReset(s.vectorColorize, UiDefaults().vectorColorize);
-    UiTip("Tint the plot with the source pixels' actual colors instead of drawing "
-          "it monochrome.");
-    ImGui::SliderInt("Dot size", &s.chromaDotRadius, 0, 6);
+    UiTip(pvText("使用源像素颜色显示。","Tint the plot with the source pixels' actual colors instead of drawing "
+          "it monochrome.","元の色で表示します。","원본 픽셀 색상을 사용합니다."));
+    ImGui::SliderInt(pvText("点大小","Dot size","点のサイズ","점 크기"), &s.chromaDotRadius, 0, 6);
     UiReset(s.chromaDotRadius, UiDefaults().chromaDotRadius);
-    UiTip("Thicken each plotted point by this many pixels - makes sparse traces "
-          "easier to see (shared with the CIE scope).");
-    ImGui::Checkbox("Extents (gamut outline)", &s.vectorExtents);
+    UiTip(pvText("增大点径，让稀疏信号更清楚。","Thicken each plotted point by this many pixels - makes sparse traces "
+          "easier to see (shared with the CIE scope).","点を大きくして見やすくします。","점 크기를 키워 가독성을 높입니다."));
+    ImGui::Checkbox(pvText("显示色域轮廓","Extents (gamut outline)","色域の輪郭","색역 외곽선"), &s.vectorExtents);
     UiReset(s.vectorExtents, UiDefaults().vectorExtents);
-    UiTip("Outline the outermost chroma excursions - the source's actual color "
-          "footprint - even where the trace is too faint to see.");
+    UiTip(pvText("显示源画面色度的外边界。","Outline the outermost chroma excursions - the source's actual color "
+          "footprint - even where the trace is too faint to see.","色差分布の輪郭を表示します。","색차의 외곽선을 표시합니다."));
     if (s.vectorExtents) {
         ImGui::SameLine(); ImGui::SetNextItemWidth(110 * u);
         ImGui::SliderFloat("##exop", &s.vectorExtentsOpacity, 0.0f, 1.0f, "opacity %.2f");
         UiReset(s.vectorExtentsOpacity, UiDefaults().vectorExtentsOpacity);
     }
-    ImGui::Checkbox("Skin tone line", &s.vectorShowSkin);
+    ImGui::Checkbox(pvText("肤色线","Skin tone line","スキントーンライン","피부톤 선"), &s.vectorShowSkin);
     UiReset(s.vectorShowSkin, UiDefaults().vectorShowSkin);
-    UiTip("Reference line along the classic skin-tone hue (the \"I-line\"): skin of "
+    UiTip(pvText("显示传统肤色参考方向。","Reference line along the classic skin-tone hue (the \"I-line\"): skin of "
           "all complexions clusters along it, varying far more in saturation than "
-          "in hue.");
+          "in hue.","肌色の基準方向を表示します。","피부톤 기준선을 표시합니다."));
     if (s.vectorShowSkin) {
-        ImGui::SliderFloat("Skin angle", &s.vectorSkinAngleDeg, 90.0f, 160.0f, "%.1f deg");
+        ImGui::SliderFloat(pvText("肤色线角度","Skin angle","肌色の角度","피부톤 각도"), &s.vectorSkinAngleDeg, 90.0f, 160.0f, "%.1f deg");
         UiReset(s.vectorSkinAngleDeg, UiDefaults().vectorSkinAngleDeg);
-        UiTip("Angle of the skin-tone line. No exact standard exists and tools "
-              "disagree slightly, so it's adjustable.");
+        UiTip(pvText("按监看需求调整参考角度。","Angle of the skin-tone line. No exact standard exists and tools "
+              "disagree slightly, so it's adjustable.","基準角度を調整します。","기준 각도를 조정합니다."));
     }
 }

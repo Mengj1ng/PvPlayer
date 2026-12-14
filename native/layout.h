@@ -19,14 +19,17 @@
 #include <cstring>
 // Scope-type picker (the four implemented scopes).
 static const ScopeType kScopeOrder[4] = { ScopeType::Waveform, ScopeType::Histogram, ScopeType::Vectorscope, ScopeType::CIE };
-static const char*     kScopeNames[4] = { "Waveform", "Histogram", "Vectorscope", "CIE Chromaticity" };
+static const char** scopeLabels(){static const char* names[4];
+const char* values[4] = { pvText("波形","Waveform","波形","파형"), pvText("直方图","Histogram","ヒストグラム","히스토그램"), pvText("矢量图","Vectorscope","ベクトル","벡터스코프"), pvText("CIE 色度图","CIE Chromaticity","CIE 色度図","CIE 색도") };
+for(int i=0;i<4;++i) names[i]=values[i];return names;
+}
 
 // Width that fits the combo's current selection (preview text + arrow), so the
 // floating pickers only cover as much of the scope as they need. The open
 // popup still auto-sizes to the longest entry.
 static float ScopeComboWidth(ScopeType st) {
-    const char* name = kScopeNames[0];
-    for (int i = 0; i < 4; ++i) if (kScopeOrder[i] == st) name = kScopeNames[i];
+    const char* name = scopeLabels()[0];
+    for (int i = 0; i < 4; ++i) if (kScopeOrder[i] == st) name = scopeLabels()[i];
     return ImGui::CalcTextSize(name).x + ImGui::GetStyle().FramePadding.x * 2.0f + ImGui::GetFrameHeight();
 }
 
@@ -34,7 +37,7 @@ static bool ScopeCombo(const char* id, ScopeType& st, bool fitWidth = false) {
     int cur = 0;
     for (int i = 0; i < 4; ++i) if (kScopeOrder[i] == st) cur = i;
     if (fitWidth) ImGui::SetNextItemWidth(ScopeComboWidth(st));
-    if (ImGui::Combo(id, &cur, kScopeNames, 4)) { st = kScopeOrder[cur]; return true; }
+    if (ImGui::Combo(id, &cur, scopeLabels(), 4)) { st = kScopeOrder[cur]; return true; }
     return false;
 }
 Blur          g_blur;
@@ -83,127 +86,127 @@ static void DrawControlsWindow(float btnX, float btnY) {
     g_controlsRescale = false;
     // Appear just under the Controls button (right-aligned to it) each time it opens.
     ImGui::SetNextWindowPos(ImVec2(btnX + 60.0f * u - w, btnY), ImGuiCond_Appearing);
-    if (!ImGui::Begin("Controls", &g_showControls)) { ImGui::End(); return; }
+    if (!ImGui::Begin(pvText("控制","Controls","設定","설정"), &g_showControls)) { ImGui::End(); return; }
 
     // Warm amber for the category headers/expanders — distinct from the blue
     // input widgets so section titles read clearly instead of blending in.
-    ImGui::PushStyleColor(ImGuiCol_Header,        ImVec4(0.46f, 0.30f, 0.09f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0.56f, 0.38f, 0.13f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_HeaderActive,  ImVec4(0.63f, 0.44f, 0.17f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Header,        ImVec4(0.01f, 0.05f, 0.18f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0.03f, 0.12f, 0.28f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive,  ImVec4(0.06f, 0.18f, 0.36f, 1.0f));
 
 
-    if (ImGui::CollapsingHeader("Quality & display", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::CollapsingHeader(pvText("质量与显示","Quality & display","画質と表示","품질 및 표시"), ImGuiTreeNodeFlags_DefaultOpen)) {
         // Continuous quality: 1 = per pixel (default), higher = downsample the
         // source sampling by that factor (for weaker GPUs).
         char qfmt[48];
-        if (g_set.perPixelQuality()) snprintf(qfmt, sizeof(qfmt), "per pixel");
-        else snprintf(qfmt, sizeof(qfmt), "1/%.2f resolution", g_set.qualityDownsample);
+        if (g_set.perPixelQuality()) snprintf(qfmt, sizeof(qfmt), pvText("逐像素","per pixel","全画素","픽셀 단위"));
+        else snprintf(qfmt, sizeof(qfmt), pvText("分辨率 1/%.2f","1/%.2f resolution","解像度 1/%.2f","해상도 1/%.2f"), g_set.qualityDownsample);
         ImGui::SetNextItemWidth(160 * u);
-        if (ImGui::SliderFloat("Quality", &g_set.qualityDownsample, 1.0f, 8.0f, qfmt, ImGuiSliderFlags_Logarithmic))
+        if (ImGui::SliderFloat(pvText("采样精度","Quality","サンプリング精度","샘플링 품질"), &g_set.qualityDownsample, 1.0f, 8.0f, qfmt, ImGuiSliderFlags_Logarithmic))
             g_set.qualityDownsample = std::clamp(g_set.qualityDownsample, 1.0f, 8.0f);
         UiReset(g_set.qualityDownsample, UiDefaults().qualityDownsample);
-        UiTip("How densely the source is sampled. Per pixel reads every captured pixel; "
+        UiTip(pvText("逐像素覆盖完整画面。降低精度可减少 GPU 负载，但可能遗漏单像素峰值。","How densely the source is sampled. Per pixel reads every captured pixel; "
               "lower quality samples a coarser grid - much cheaper on weak GPUs, at the "
-              "cost of missing isolated single-pixel values.");
+              "cost of missing isolated single-pixel values.","全画素以外では負荷が下がりますが、細いピークを見落とすことがあります。","품질을 낮추면 GPU 부하는 줄지만 미세한 피크를 놓칠 수 있습니다."));
         if (!g_set.perPixelQuality() && g_lastCropW > 0) {
             ImGui::SameLine();
             ImGui::TextDisabled("%dx%d", std::max(1, (int)std::lround(g_lastCropW / g_set.qualityDownsample)),
                                          std::max(1, (int)std::lround(g_lastCropH / g_set.qualityDownsample)));
         }
         if (!g_set.perPixelQuality()) { // sampling is 1:1 at per-pixel, filter is a no-op
-            ImGui::Checkbox("Bilinear source downsample", &g_set.bilinearDownsample);
+            ImGui::Checkbox(pvText("双线性降采样","Bilinear source downsample","バイリニア縮小","이중 선형 다운샘플링"), &g_set.bilinearDownsample);
             UiReset(g_set.bilinearDownsample, UiDefaults().bilinearDownsample);
-            UiTip("Average neighboring pixels when sampling below per-pixel quality, "
+            UiTip(pvText("缩小时平均相邻像素，降低采样噪声。","Average neighboring pixels when sampling below per-pixel quality, "
                   "instead of picking one. Suppresses sampling noise, but blends values "
-                  "so outliers read slightly softer.");
+                  "so outliers read slightly softer.","縮小時に隣接画素を平均します。","축소 시 이웃 픽셀을 평균합니다."));
         }
-        const char* ss[] = { "Off", "2x", "4x" };
+        const char* ss[] = { pvText("关闭","Off","オフ","끔"), "2x", "4x" };
         int ssi = g_set.renderSupersample <= 1 ? 0 : (g_set.renderSupersample >= 4 ? 2 : 1);
         ImGui::SetNextItemWidth(160 * u);
-        if (ImGui::Combo("Anti-alias (supersample)", &ssi, ss, 3)) g_set.renderSupersample = ssi == 0 ? 1 : (ssi == 1 ? 2 : 4);
+        if (ImGui::Combo(pvText("超采样抗锯齿","Anti-alias (supersample)","スーパーサンプリング","슈퍼샘플링"), &ssi, ss, 3)) g_set.renderSupersample = ssi == 0 ? 1 : (ssi == 1 ? 2 : 4);
         UiReset(g_set.renderSupersample, UiDefaults().renderSupersample);
-        UiTip("Render the scope graphics at 2x/4x resolution and downscale - smoother "
-              "traces and graticule lines for a bit more GPU work.");
+        UiTip(pvText("高分辨率绘制后缩小，平滑网格和轨迹。","Render the scope graphics at 2x/4x resolution and downscale - smoother "
+              "traces and graticule lines for a bit more GPU work.","高解像度で描いてから縮小します。","고해상도로 그린 후 축소합니다."));
         ImGui::SetNextItemWidth(160 * u);
-        ImGui::SliderFloat("Source blur", &g_set.sourceBlur, 0.0f, 8.0f, "%.1f px");
+        ImGui::SliderFloat(pvText("源图像模糊","Source blur","入力ぼかし","입력 흐림"), &g_set.sourceBlur, 0.0f, 8.0f, "%.1f px");
         UiReset(g_set.sourceBlur, UiDefaults().sourceBlur);
-        UiTip("Gaussian-blur the capture before it reaches the scopes, so dither and "
+        UiTip(pvText("在分析前抑制源图像中的抖动噪声。单位为像素。","Gaussian-blur the capture before it reaches the scopes, so dither and "
               "single-pixel noise stop registering and the traces show the underlying "
-              "levels. Radius in source pixels.");
+              "levels. Radius in source pixels.","解析前にディザノイズを抑えます。単位は画素です。","분석 전에 노이즈를 줄입니다. 단위는 픽셀입니다."));
         if (g_set.sourceBlur > 0.05f) {
-            ImGui::Checkbox("Blur affects waveform extents", &g_set.blurExtents);
+            ImGui::Checkbox(pvText("模糊影响波形包络","Blur affects waveform extents","包絡線もぼかす","파형 외곽에도 흐림 적용"), &g_set.blurExtents);
             UiReset(g_set.blurExtents, UiDefaults().blurExtents);
-            UiTip("Feed the blurred image to the waveform extents trace too. Off = "
+            UiTip(pvText("关闭时包络保留未模糊的真实峰值。","Feed the blurred image to the waveform extents trace too. Off = "
                   "extents keep reading the sharp source, so true single-pixel peaks "
-                  "stay visible while the main trace is smoothed.");
+                  "stay visible while the main trace is smoothed.","オフでは元のピーク値を保持します。","끄면 원본 피크를 유지합니다."));
         }
-        ImGui::Checkbox("Show FPS", &g_set.showFps);
+        ImGui::Checkbox(pvText("显示刷新率","Show FPS","FPS を表示","FPS 표시"), &g_set.showFps);
         UiReset(g_set.showFps, UiDefaults().showFps);
-        ImGui::Checkbox("Hover probe markers", &g_set.showHoverProbe);
+        ImGui::Checkbox(pvText("悬停取样标记","Hover probe markers","プローブマーカー","커서 샘플 표시"), &g_set.showHoverProbe);
         UiReset(g_set.showHoverProbe, UiDefaults().showHoverProbe);
-        UiTip("Mark where the pixel under your mouse lands on each scope: a white "
+        UiTip(pvText("在各图中标出指针处的亮度与 RGB。","Mark where the pixel under your mouse lands on each scope: a white "
               "circle for luminance and R/G/B circles for the channels. Works while "
-              "hovering over the video.");
+              "hovering over the video.","カーソル位置の輝度と RGB を表示します。","각 그래프에 커서 위치의 휘도와 RGB를 표시합니다."));
         ImGui::SameLine(); ImGui::SetNextItemWidth(70 * u);
-        ImGui::SliderFloat("Size", &g_set.hoverCircleRadius, 3.0f, 24.0f, "%.0f");
+        ImGui::SliderFloat(pvText("标记大小","Size","マーカーサイズ","표식 크기"), &g_set.hoverCircleRadius, 3.0f, 24.0f, "%.0f");
         UiReset(g_set.hoverCircleRadius, UiDefaults().hoverCircleRadius);
-        ImGui::Checkbox("Hover/peak readout (top)", &g_set.showHoverReadout);
+        ImGui::Checkbox(pvText("顶部取样与峰值","Hover/peak readout (top)","上部に測定値を表示","상단 샘플 및 피크"), &g_set.showHoverReadout);
         UiReset(g_set.showHoverReadout, UiDefaults().showHoverReadout);
-        UiTip("The numbers top-center: the hovered pixel's luminance and R/G/B in "
-              "nits, or the frame's peak values when nothing is hovered.");
-        ImGui::SameLine(); ImGui::Checkbox("8-bit SDR", &g_set.showSdr8bit);
+        UiTip(pvText("悬停时显示像素亮度，否则显示整帧峰值。","The numbers top-center: the hovered pixel's luminance and R/G/B in "
+              "nits, or the frame's peak values when nothing is hovered.","カーソル位置の値またはフレームのピークを表示します。","커서 샘플 또는 프레임 피크를 표시합니다."));
+        ImGui::SameLine(); ImGui::Checkbox(pvText("8 位 SDR","8-bit SDR","8 ビット SDR","8비트 SDR"), &g_set.showSdr8bit);
         UiReset(g_set.showSdr8bit, UiDefaults().showSdr8bit);
-        UiTip("Also show the readout values as 8-bit SDR code levels (0-255) relative "
-              "to the current SDR white; anything brighter reads 255+.");
+        UiTip(pvText("相对 SDR 白点读取 0–255 码值。","Also show the readout values as 8-bit SDR code levels (0-255) relative "
+              "to the current SDR white; anything brighter reads 255+.","SDR 白を基準に 0–255 で表示します。","SDR 화이트 기준 0–255 값입니다."));
         if (g_set.showHoverReadout) {
-            ImGui::Checkbox("Readout background", &g_set.readoutBg);
+            ImGui::Checkbox(pvText("读数背景","Readout background","数値の背景","수치 배경"), &g_set.readoutBg);
             UiReset(g_set.readoutBg, UiDefaults().readoutBg);
-            UiTip("Draw a translucent dark box behind the top readout so it stays "
-                  "legible over bright scope content.");
-            ImGui::SameLine(); ImGui::Checkbox("Average luminance", &g_set.showAvgLuminance);
+            UiTip(pvText("给顶部读数添加深色背景。","Draw a translucent dark box behind the top readout so it stays "
+                  "legible over bright scope content.","数値の背面を暗くします。","상단 수치에 어두운 배경을 추가합니다."));
+            ImGui::SameLine(); ImGui::Checkbox(pvText("平均亮度","Average luminance","平均輝度","평균 휘도"), &g_set.showAvgLuminance);
             UiReset(g_set.showAvgLuminance, UiDefaults().showAvgLuminance);
-            UiTip("Also show the average luminance of the scoped region: the mean "
+            UiTip(pvText("计算监看区域的 Rec.709 平均亮度。","Also show the average luminance of the scoped region: the mean "
                   "Rec.709 luminance of every pixel, in nits - the frame's overall "
-                  "light level (SKIV calls this Avg Luminance).");
+                  "light level (SKIV calls this Avg Luminance).","範囲内の Rec.709 平均輝度を計算します。","영역의 Rec.709 평균 휘도를 계산합니다."));
         }
-        ImGui::Checkbox("Nit value at cursor", &g_set.showCursorNits);
+        ImGui::Checkbox(pvText("光标处亮度值","Nit value at cursor","カーソルの輝度","커서 위치 휘도"), &g_set.showCursorNits);
         UiReset(g_set.showCursorNits, UiDefaults().showCursorNits);
-        UiTip("Attach a small nit label to the mouse cursor while hovering the "
-              "waveform or histogram, reading the axis value at that position.");
+        UiTip(pvText("在波形或直方图旁显示光标处的轴值。","Attach a small nit label to the mouse cursor while hovering the "
+              "waveform or histogram, reading the axis value at that position.","波形やヒストグラムの軸の値を示します。","파형 또는 히스토그램 축 값을 표시합니다."));
     }
 
-    if (ImGui::CollapsingHeader("Graticule", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::CollapsingHeader(pvText("坐标网格","Graticule","目盛り","눈금"), ImGuiTreeNodeFlags_DefaultOpen)) {
         // (no right-click reset on the swatch: ColorEdit owns that gesture)
-        ImGui::ColorEdit3("Color", &g_set.graticuleColor.x, ImGuiColorEditFlags_NoInputs);
-        UiTip("The graticule is the measurement scale drawn over the scopes - axis "
-              "lines, ticks and labels.");
-        ImGui::SliderFloat("Opacity", &g_set.graticuleOpacity, 0.0f, 1.0f);
+        ImGui::ColorEdit3(pvText("颜色","Color","色","색상"), &g_set.graticuleColor.x, ImGuiColorEditFlags_NoInputs);
+        UiTip(pvText("调节轴线、刻度和标签。","The graticule is the measurement scale drawn over the scopes - axis "
+              "lines, ticks and labels.","軸、目盛り、ラベルを調整します。","축과 눈금, 레이블을 조절합니다."));
+        ImGui::SliderFloat(pvText("不透明度","Opacity","不透明度","불투명도"), &g_set.graticuleOpacity, 0.0f, 1.0f);
         UiReset(g_set.graticuleOpacity, UiDefaults().graticuleOpacity);
     }
 
-    if (ImGui::CollapsingHeader("Layout", ImGuiTreeNodeFlags_DefaultOpen)) {
-        ImGui::Checkbox("Stack panels vertically", &g_set.layoutStacked);
+    if (ImGui::CollapsingHeader(pvText("布局","Layout","レイアウト","레이아웃"), ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::Checkbox(pvText("垂直排列面板","Stack panels vertically","パネルを縦に配置","패널 세로 배치"), &g_set.layoutStacked);
         UiReset(g_set.layoutStacked, UiDefaults().layoutStacked);
-        UiTip("Arrange multi-panel layouts top-to-bottom instead of left-to-right - "
+        UiTip(pvText("上下排列多面板，右键单击 2 或 4 也能切换。","Arrange multi-panel layouts top-to-bottom instead of left-to-right - "
               "for a portrait monitor or a tall, narrow window. 2 panels stack; the "
               "4-panel grid keeps panel 2 under panel 1. Right-clicking the 2 / 4 "
-              "buttons top-right flips this too.");
+              "buttons top-right flips this too.","縦に並べます。2 または 4 の右クリックでも変更できます。","세로로 배치합니다. 2 또는 4를 우클릭해도 됩니다."));
     }
 
     int count = (int)g_set.layout;
     for (int i = 0; i < count; ++i) {
         ImGui::PushID(1000 + i);
-        char hdr[64]; snprintf(hdr, sizeof(hdr), "Panel %d - %s", i + 1, ScopeTypeName(g_set.panelScope[i]));
+        char hdr[64]; snprintf(hdr, sizeof(hdr), pvText("面板 %d · %s","Panel %d - %s","パネル %d · %s","패널 %d · %s"), i + 1, ScopeTypeName(g_set.panelScope[i]));
         if (ImGui::CollapsingHeader(hdr, ImGuiTreeNodeFlags_DefaultOpen)) {
             ImGui::SetNextItemWidth(180 * u);
-            ScopeCombo("Scope", g_set.panelScope[i]);
+            ScopeCombo(pvText("示波器","Scope","スコープ","스코프"), g_set.panelScope[i]);
             if (g_panels[i].Scope()) g_panels[i].Scope()->DrawControls(g_set);
         }
         ImGui::PopID();
     }
 
-    if (ImGui::CollapsingHeader("Preferences")) {
-        ImGui::Checkbox("Show tooltips", &g_set.showTooltips);
+    if (ImGui::CollapsingHeader(pvText("偏好设置","Preferences","環境設定","환경 설정"))) {
+        ImGui::Checkbox(pvText("显示操作提示","Show tooltips","ヒントを表示","도움말 표시"), &g_set.showTooltips);
         UiReset(g_set.showTooltips, UiDefaults().showTooltips);
     }
     ImGui::PopStyleColor(3);
@@ -260,11 +263,11 @@ static void DrawHoverReadout(const ScopeFrame& probe, const Settings& s, float s
     add("L ", white); add(vl, white); add("    ", white);
     add("R ", colR);  add(vr, white); add("   ", white);
     add("G ", colG);  add(vg, white); add("   ", white);
-    add("B ", colB);  add(vb, white); add(peaks ? "   peak nits" : "   nits", white);
+    add("B ", colB);  add(vb, white); add(peaks ? pvText("   峰值 尼特","   peak nits","   ピーク nit","   피크 니트") : pvText("   尼特","   nits","   nit","   니트"), white);
     if (s.showAvgLuminance && peaksValid) {
         char va[32];
         FormatNits(std::max(0.0f, avgLum) * 80.0, va, sizeof(va));
-        add("     avg ", dim); add(va, white);
+        add(pvText("     均值 ","     avg ","     平均 ","     평균 "), dim); add(va, white);
     }
 
     float widths[16]; float total = 0;
@@ -297,9 +300,9 @@ static void DrawHoverReadout(const ScopeFrame& probe, const Settings& s, float s
                 x+=(limit-8*su)*.25f;
             }
             char tail[128];
-            snprintf(tail,sizeof(tail),"%s    %s",peaks?"Peak nits":"Nits",line2);
+            snprintf(tail,sizeof(tail),"%s    %s",peaks?pvText("峰值 尼特","Peak nits","ピーク nit","피크 니트"):pvText("尼特","Nits","nit","니트"),line2);
             if(s.showAvgLuminance && peaksValid && limit>310*su)
-                snprintf(tail+strlen(tail),sizeof(tail)-strlen(tail),"  Avg %.2f",avgLum*80);
+                snprintf(tail+strlen(tail),sizeof(tail)-strlen(tail),pvText("  均值 %.2f","  Avg %.2f","  平均 %.2f","  평균 %.2f"),avgLum*80);
             dl->AddText(ImVec2(8*su,16*su),dim,tail);
         } else if(limit>80*su) {
             char text[64]; snprintf(text,sizeof(text),"L %s nit",vl);

@@ -3,10 +3,11 @@ use super::*;
 use crate::{argus::theme, draw::*};
 use std::io::{self, Write};
 
+pub const ABOUT: usize = 13;
 const WIDTH: i32 = 820;
 const HEIGHT: i32 = 610;
 
-const PAGES: [(&str, &str); 12] = [
+const PAGES: [(&str, &str); 13] = [
     ("基本", "界面与窗口"),
     ("鼠标与键盘", "常用操作"),
     ("播放", "播放行为"),
@@ -19,6 +20,7 @@ const PAGES: [(&str, &str); 12] = [
     ("控制面板", "画面调节"),
     ("审片", "审片与性能"),
     ("文件关联", "文件关联与图标"),
+    ("图像序列", "图像序列与色彩解释"),
 ];
 struct Field {
     page: usize,
@@ -44,6 +46,8 @@ settings! {
     density,10,"色带采样上限","短片最多采到每个原始帧",&["384","768","1536"],1;
     remember,10,"保存帧批注","仅保存到本地，关闭后停止读写",&[],0;
     appearance,0,"外观","默认跟随 Windows 应用颜色",&["系统","浅色","深色"],0;
+    language,0,"界面语言","Language",&["简体中文","English","日本語","한국어"],0;
+    frameless,0,"无边框模式","隐藏标题栏 · Ctrl+B，Esc 退出",&[],0;
     motion,0,"界面动画","遵循 Windows 减少动态效果设置",&[],1;
     pin,0,"窗口置顶","在其他窗口上方播放",&[],0;
     tips,0,"显示按钮提示","悬停时显示操作和快捷键",&[],1;
@@ -108,8 +112,9 @@ settings! {
     band8,7,"8000 Hz","增益 · dB",&["−12","−9","−6","−3","0","+3","+6","+9","+12"],4;
     band9,7,"16000 Hz","增益 · dB",&["−12","−9","−6","−3","0","+3","+6","+9","+12"],4;
     control,8,"操作预设","自定义优先于预设",&["PotPlayer","剪辑 JKL"],0;
-    audio_meter,10,"音频监看","离线源信号分析，播放时跟随时间轴",&[],0;
-    waveform,3,"音频波形","沿进度条显示峰值",&[],0;
+    audio_meter,10,"响度与频谱","右侧显示源音轨分析 · Shift+M",&[],0;
+    loud_target,10,"目标响度","仅用于对照，不改变播放增益",&["−23 LUFS","−24 LUFS","−16 LUFS","−14 LUFS"],0;
+    waveform,3,"音频波形","沿进度条显示峰值 · Shift+W",&[],0;
     scenes,3,"自动检测切镜","橙色标记，单击可定位",&[],0;
     sensitivity,3,"切镜阈值","越低越灵敏",&["低","标准","高"],1;
     proxy,3,"逐帧代理","仅预览使用，源文件不会被修改",&["关闭","360p","540p"],0;
@@ -120,6 +125,14 @@ settings! {
     scope_log,10,"直方图纵轴","对数适合观察暗部细节",&["对数","线性"],0;
     persist,10,"基础视图余辉","仅平滑显示轨迹，暂停后恢复",&["关闭","短","长"],0;
     guides,10,"画面辅助线","叠加在监看区，保留源信号",&["关闭","安全框","三分线","组合"],0;
+    img_detect,12,"自动识别序列","按目录、前后缀和编号位数归组",&[],1;
+    img_rate,12,"序列帧率","按渲染或合成项目的帧率解释",&["23.976","24","25","29.97","30","48","50","59.94","60","120"],1;
+    img_space,12,"输入传递函数","自动按 EXR 线性、其他 sRGB 解释",&["自动","线性","sRGB"],0;
+    img_alpha,12,"Alpha 解释","EXR 默认黑底预乘，PNG 默认直通",&["自动","直通","预乘"],0;
+    img_blend,12,"Alpha 合成空间","自动随输入，线性合成在显示转换前完成",&["自动","线性","显示"],0;
+    img_display,12,"显示变换","sRGB 输出使用 Rec.709 原色",&["sRGB","跟随色彩管理"],0;
+    img_gap,12,"帧号不连续","保持上一帧可保留原始时间长度",&["保持","跳过","报错"],0;
+    img_cache,12,"前向缓存","仅对图像序列生效，另有一半用于回看",&["96 MB","256 MB","512 MB","1 GB"],1;
     format_manage,11,"文件关联","选择视频及音频格式，管理文件图标",&["管理关联"],0;
     format_default,11,"系统默认应用","由 Windows 确认默认应用",&["打开系统设置"],0;
     prefetch,3,"预读时长","调整文件解复用预读目标",&["1.5 秒","3 秒","6 秒","10 秒"],0;
@@ -433,6 +446,8 @@ impl Prefs {
 impl App {
     pub fn apply_prefs(&mut self, cfg: Prefs, first: bool) {
         let old = self.prefs;
+        locale::select(cfg[language]);
+        self.v.frameless = cfg.flag(frameless);
         draw::set_font(cfg[ui_size]);
         self.v.deck = studio::Studio::height(cfg);
         self.prefs = cfg;
@@ -449,6 +464,13 @@ impl App {
             } else {
                 Panel::None
             };
+        }
+        if changed(audio_meter) || changed(workspace) && cfg[workspace] == 3 {
+            if cfg.flag(audio_meter) {
+                self.v.panel = Panel::Audio;
+            } else if self.v.panel == Panel::Audio {
+                self.v.panel = Panel::None;
+            }
         }
         if first || changed(appearance) {
             skin::select(cfg[appearance]);
@@ -671,6 +693,23 @@ impl App {
         if changed(alpha) {
             s.backdrop(Backdrop::ALL[cfg[alpha]]);
         }
+        if !first
+            && s.seq.is_some()
+            && [
+                img_rate,
+                img_space,
+                img_blend,
+                img_display,
+                img_detect,
+                img_alpha,
+                img_gap,
+                img_cache,
+            ]
+            .into_iter()
+            .any(changed)
+        {
+            s.start(s.queue.cursor());
+        }
         if !cfg.flag(preview) {
             self.hide_preview();
         }
@@ -692,6 +731,7 @@ enum Hit {
     Scroll,
     Category,
     CloseList,
+    Author,
 }
 struct Editor {
     page: usize,
@@ -700,7 +740,6 @@ struct Editor {
     hits: Vec<(R, Hit)>,
     pressed: Option<Hit>,
     mouse: (i32, i32),
-    start: Instant,
     anim: bool,
     focus: Option<usize>,
     message: String,
@@ -713,7 +752,7 @@ struct Editor {
     offset: f32,
     target: f32,
     max: i32,
-    positions: [f32; 12],
+    positions: [f32; 13],
     last: Instant,
     w: i32,
     h: i32,
@@ -730,7 +769,6 @@ impl Editor {
             hits: vec![],
             pressed: None,
             mouse: (-1, -1),
-            start: Instant::now(),
             anim: draft.flag(motion) && motion_allowed(),
             focus: None,
             message: String::new(),
@@ -743,7 +781,7 @@ impl Editor {
             offset: 0.,
             target: 0.,
             max: 0,
-            positions: [0.; 12],
+            positions: [0.; 13],
             last: Instant::now(),
             w: WIDTH,
             h: HEIGHT,
@@ -764,9 +802,9 @@ impl Editor {
                 if q.is_empty() {
                     f.page == self.page
                 } else {
-                    [f.title, f.desc, f.key, PAGES[f.page].0]
-                        .iter()
-                        .any(|s| s.to_lowercase().contains(&q))
+                    [f.title, f.desc, f.key, PAGES[f.page].0].iter().any(|s| {
+                        s.to_lowercase().contains(&q) || locale::tr(s).to_lowercase().contains(&q)
+                    })
                 }
             })
             .map(|(i, _)| i)
@@ -827,7 +865,7 @@ impl Editor {
                 self.query.clear();
                 self.target = self.positions[i];
                 self.offset = self.target;
-                self.start = Instant::now();
+                self.expanded = None;
                 self.focus = None;
             }
             Hit::Expand(i) => {
@@ -905,6 +943,16 @@ impl Editor {
                 self.draft = Prefs::default();
                 self.message = "全部重置，应用后保存".into();
             }
+            Hit::Author => unsafe {
+                ShellExecuteW(
+                    null_mut(),
+                    wide("open").as_ptr(),
+                    wide("https://github.com/Mengj1ng").as_ptr(),
+                    null(),
+                    null(),
+                    SW_SHOWNORMAL,
+                );
+            },
             Hit::Cancel => return true,
             Hit::Ok | Hit::Apply => {
                 if let Err(err) = self.draft.save() {
@@ -944,6 +992,9 @@ impl Editor {
         }
     }
     fn key(&mut self, k: usize) -> bool {
+        if self.page == ABOUT {
+            return matches!(k, 13 | 27);
+        }
         if let Some(i) = self.record {
             self.record = None;
             if matches!(k,32|65..=90|112..=123) {
@@ -1069,6 +1120,30 @@ impl Editor {
     fn paint(&mut self, c: &Canvas) {
         self.hits.clear();
         let (w, h) = (self.w, self.h);
+        if self.page == ABOUT {
+            c.rect(R(0, 0, w, h), c.p.floor);
+            let close = R(w - 42, 4, 36, 36);
+            if close.hit(self.mouse) {
+                c.round(close, 8, c.p.hot);
+            }
+            self.hits.push((close, Hit::Cancel));
+            c.glyph(icons::CLOSE, w - 24, 22, 14, c.p.dim);
+            c.logo(w / 2, h / 2 - 58, 58);
+            c.text(
+                R(12, h / 2 - 6, w - 24, 32),
+                "Mengjing_moe",
+                -19,
+                c.p.ink,
+                true,
+            );
+            let link = R(w / 2 - 130, h / 2 + 36, 260, 36);
+            if link.hit(self.mouse) {
+                c.round(link, 9, c.p.hot);
+            }
+            c.text(link, "https://github.com/Mengj1ng", 14, c.p.accent, true);
+            self.hits.push((link, Hit::Author));
+            return;
+        }
         let left = 190;
         let mut x = left + 18;
         let top = 86;
@@ -1096,31 +1171,27 @@ impl Editor {
         if !self.anim || (self.offset - self.target).abs() < 0.45 {
             self.offset = self.target;
         }
-        let dy = if self.anim {
-            (8. * (1. - theme::ease_enter((self.start.elapsed().as_secs_f32() / 0.18).min(1.))))
-                as i32
-        } else {
-            0
-        };
-        let mut y = top + 4 - self.offset.round() as i32 + dy;
+        self.offset = self.offset.clamp(0., self.max as f32);
+        let mut y = top + 4 - self.offset.round() as i32;
         c.rect(R(0, 0, w, h), c.p.floor);
         c.rect(R(0, 0, left, h), c.p.bar);
         let icons = [
-            ant::DESKTOP,
-            ant::AIM,
-            ant::PLAY_CIRCLE,
-            ant::FIELD_TIME,
-            ant::FONT_SIZE,
-            ant::FILTER,
-            ant::VIDEO_CAMERA,
-            ant::SOUND,
-            ant::THUNDERBOLT,
-            ant::SLIDERS,
-            ant::EYE,
-            ant::SETTING,
+            icons::DESKTOP,
+            icons::AIM,
+            icons::PLAY_CIRCLE,
+            icons::FIELD_TIME,
+            icons::FONT_SIZE,
+            icons::FILTER,
+            icons::VIDEO_CAMERA,
+            icons::SOUND,
+            icons::THUNDERBOLT,
+            icons::SLIDERS,
+            icons::EYE,
+            icons::SETTING,
+            icons::PICTURE,
         ];
-        let line = 33.min((h - 128) / 12).max(27);
-        self.nav = self.nav.clamp(0, (12 * line - h + 128).max(0));
+        let line = 33.min((h - 128) / 13).max(27);
+        self.nav = self.nav.clamp(0, (13 * line - h + 128).max(0));
         if self.query.is_empty() {
             c.round(
                 R(
@@ -1174,7 +1245,7 @@ impl Editor {
             false,
         );
         if !self.query.is_empty() {
-            c.glyph(ant::CLOSE, 163, 61, 11, c.p.icon);
+            c.glyph(icons::CLOSE, 163, 61, 11, c.p.icon);
             self.hits.push((R(148, 46, 30, 31), Hit::Clear));
         }
         c.rect(R(0, h - 41, left, 41), c.p.bar);
@@ -1288,7 +1359,7 @@ impl Editor {
                         false,
                     );
                     if drop {
-                        c.glyph(ant::DOWN, cx + control_w - 16, center, 11, c.p.icon);
+                        c.glyph(icons::DOWN, cx + control_w - 16, center, 11, c.p.icon);
                     }
                     if eligible {
                         self.hits.push((
@@ -1362,7 +1433,7 @@ impl Editor {
             false,
         );
         c.text(
-            R(x + 2, 37 + dy, width - 124, 38),
+            R(x + 2, 37, width - 124, 38),
             if self.query.is_empty() {
                 PAGES[self.page].1
             } else {
@@ -1373,7 +1444,7 @@ impl Editor {
             false,
         );
         self.hits.push((R(w - 46, 0, 46, 44), Hit::Cancel));
-        c.glyph(ant::CLOSE, w - 23, 22, 14, c.p.icon);
+        c.glyph(icons::CLOSE, w - 23, 22, 14, c.p.icon);
         if self.query.is_empty() {
             let r = R(w - 134, 43, 107, 31);
             self.hits.push((r, Hit::Category));
@@ -1420,11 +1491,16 @@ pub fn open(owner: HWND, draft: Prefs, page: usize) {
         };
         RegisterClassW(&class);
         let work = monitor(owner).rcWork;
+        let (width, height) = if page == ABOUT {
+            (366, 226)
+        } else {
+            (WIDTH, HEIGHT)
+        };
         let scale = (GetDpiForWindow(owner) as f32 / 96.)
-            .min((work.bottom - work.top - 8) as f32 / HEIGHT as f32)
-            .min((work.right - work.left - 8) as f32 / WIDTH as f32);
-        let w = (WIDTH as f32 * scale).round() as i32;
-        let h = (HEIGHT as f32 * scale).round() as i32;
+            .min((work.bottom - work.top - 8) as f32 / height as f32)
+            .min((work.right - work.left - 8) as f32 / width as f32);
+        let w = (width as f32 * scale).round() as i32;
+        let h = (height as f32 * scale).round() as i32;
         let mut r = RECT::default();
         GetWindowRect(owner, &mut r);
         let x = ((r.left + r.right - w) / 2).clamp(work.left, work.right - w);
@@ -1433,8 +1509,13 @@ pub fn open(owner: HWND, draft: Prefs, page: usize) {
         let win = CreateWindowExW(
             0,
             name.as_ptr(),
-            wide("选项 · PvPlayer").as_ptr(),
-            WS_POPUP | WS_THICKFRAME,
+            wide(if page == ABOUT {
+                "PvPlayer".to_owned()
+            } else {
+                format!("{} · PvPlayer", locale::tr("选项"))
+            })
+            .as_ptr(),
+            WS_POPUP,
             x,
             y,
             w,
@@ -1467,10 +1548,17 @@ fn preview_theme(theme: usize, owner: HWND, dialog: HWND) {
 }
 unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isize {
     unsafe {
+        // Reentrant window messages also arrive while the editor is borrowed.
+        match msg {
+            WM_NCACTIVATE => return DefWindowProcW(win, msg, w, -1),
+            WM_NCCALCSIZE | WM_NCPAINT | 0x00ae | 0x00af => return 0,
+            _ => {}
+        }
         if msg == WM_CLOSE {
             let owner = GetWindow(win, GW_OWNER);
             EDITOR.with(|cell| {
                 if let Some(e) = cell.borrow().as_ref() {
+                    locale::select(e.applied[language]);
                     draw::set_font(e.applied[ui_size]);
                     preview_theme(e.applied[appearance], owner, win);
                 }
@@ -1488,9 +1576,9 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
             let e = editor.as_mut()?;
             let old_size = e.draft[ui_size];
             let old_theme = e.draft[appearance];
+            let old_language = e.draft[language];
             let mut close = false;
             match msg {
-                WM_NCCALCSIZE | WM_NCPAINT => return Some(0),
                 WM_DPICHANGED => {
                     e.scale = (w as u16) as f32 / 96.;
                     let rect = *(l as *const RECT);
@@ -1505,6 +1593,9 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                     );
                 }
                 WM_GETMINMAXINFO => {
+                    if e.page == ABOUT {
+                        return Some(0);
+                    }
                     let m = &mut *(l as *mut MINMAXINFO);
                     m.ptMinTrackSize = POINT {
                         x: (676. * e.scale) as i32,
@@ -1529,7 +1620,7 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                         (_, _, _, true) => HTBOTTOM,
                         _ => 0,
                     };
-                    if edge != 0 {
+                    if edge != 0 && e.page != ABOUT {
                         return Some(edge as isize);
                     }
                     return Some(if (p.y as f32) < 46. * e.scale
@@ -1559,9 +1650,7 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                     skin::frame(win, false);
                 }
                 WM_TIMER => {
-                    if (!e.anim
-                        || e.start.elapsed().as_millis() > 210
-                            && e.move_at.elapsed().as_millis() > 220)
+                    if (!e.anim || e.move_at.elapsed().as_millis() > 220)
                         && (e.target - e.offset).abs() < 0.1
                     {
                         KillTimer(win, 1);
@@ -1613,6 +1702,10 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                 }
                 _ => return None,
             }
+            if old_language != e.draft[language] {
+                locale::select(e.draft[language]);
+                InvalidateRect(GetWindow(win, GW_OWNER), null(), 0);
+            }
             if old_size != e.draft[ui_size] {
                 draw::set_font(e.draft[ui_size]);
                 InvalidateRect(GetWindow(win, GW_OWNER), null(), 0);
@@ -1632,6 +1725,24 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
 }
 #[cfg(test)]
 pub(super) fn validate_layout(dc: HDC, folder: Option<&std::ffi::OsStr>) {
+    if let Some(path) = folder {
+        let mut about = Editor::new(Prefs::default(), ABOUT, 1.);
+        about.w = 366;
+        about.h = 226;
+        let c = Canvas::new(dc, (366, 226), 1.);
+        about.paint(&c);
+        c.save_frame(PathBuf::from(path).join("about.bgr"));
+        for lang in 1..4 {
+            locale::select(lang);
+            let mut e = Editor::new(Prefs::default(), 12, 1.);
+            e.draft[language] = lang;
+            let c = Canvas::new(dc, (WIDTH, HEIGHT), 1.);
+            e.anim = false;
+            e.paint(&c);
+            c.save_frame(PathBuf::from(path).join(format!("seq-{lang}.bgr")));
+        }
+        locale::select(0);
+    }
     let mut editor = Editor::new(Prefs::default(), 0, 1.);
     editor.anim = false;
     for page in 0..PAGES.len() {
@@ -1654,12 +1765,14 @@ pub(super) fn validate_layout(dc: HDC, folder: Option<&std::ffi::OsStr>) {
         editor.target = 0.;
         editor.paint(&c);
         if let Some(path) = folder
-            && matches!(page, 0 | 6 | 7 | 10)
+            && matches!(page, 0 | 6 | 7 | 10 | 12)
         {
             c.save_frame(PathBuf::from(path).join(if page == 0 {
                 "appearance.bgr"
             } else if page == 7 {
                 "audio.bgr"
+            } else if page == 12 {
+                "sequence.bgr"
             } else if page == 10 {
                 "studio.bgr"
             } else {

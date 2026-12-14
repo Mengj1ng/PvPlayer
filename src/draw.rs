@@ -6,8 +6,8 @@ use windows_sys::Win32::{
     Graphics::{Gdi::*, GdiPlus::*},
 };
 
-#[path = "../assets/ant-icons.rs"]
-pub mod ant;
+#[path = "../assets/gpui-icons.rs"]
+pub mod icons;
 pub use crate::argus::palette::*;
 use crate::skin::{self, Palette};
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -67,6 +67,13 @@ fn face(dc: HDC, role: Role) -> &'static str {
             pick(MONO),
         ]
     });
+    if role == Role::Cjk {
+        match crate::locale::language() {
+            2 => return "Yu Gothic UI",
+            3 => return "Malgun Gothic",
+            _ => {}
+        }
+    }
     all[role as usize]
 }
 
@@ -250,6 +257,10 @@ impl Canvas {
         }
     }
     pub fn text(&self, r: R, text: &str, size: i32, c: u32, center: bool) {
+        let localized = crate::locale::tr(text);
+        self.raw_text(r, &localized, size, c, center);
+    }
+    pub fn raw_text(&self, r: R, text: &str, size: i32, c: u32, center: bool) {
         let role = if text.chars().any(|x| x as u32 >= 0x3000) {
             Role::Cjk
         } else if size.abs() >= 20 {
@@ -260,7 +271,7 @@ impl Canvas {
         self.label(r, text, (size, role), c, center);
     }
     pub fn mono(&self, r: R, text: &str, size: i32, c: u32, center: bool) {
-        self.label(r, text, (size, Role::Mono), c, center);
+        self.label(r, &crate::locale::tr(text), (size, Role::Mono), c, center);
     }
     fn label(&self, R(x, y, w, h): R, text: &str, (size, role): (i32, Role), c: u32, center: bool) {
         if w <= 0 {
@@ -393,19 +404,40 @@ impl Canvas {
             GdipRestoreGraphics(self.g, state);
         }
     }
-    pub fn glyph(&self, icon: ant::Glyph, x: i32, y: i32, size: i32, color: u32) {
+    pub fn glyph(&self, icon: icons::Glyph, x: i32, y: i32, size: i32, color: u32) {
         let half = size as f32 / 2.;
-        self.draw_path(
-            (x as f32 - half, y as f32 - half),
-            size as f32 / 4096.,
-            icon.0,
-            color,
+        let scale = size as f32 / 4096.;
+        // Lucide uses a 24-unit grid. Argus uses a 1.875-unit rounded stroke.
+        unsafe {
+            let mut pen = null_mut();
+            let mut path = null_mut();
+            GdipCreatePath(FillModeWinding, &mut path);
+            GdipCreatePen1(
+                0xff000000 | color,
+                (size as f32 * 1.875 / 24.).max(1.25),
+                UnitPixel,
+                &mut pen,
+            );
+            GdipSetPenLineCap197819(pen, LineCapRound, LineCapRound, DashCapRound);
+            GdipSetPenLineJoin(pen, LineJoinRound);
+            let mut points = [PointF { X: 0., Y: 0. }; icons::MAX_POINTS];
+            for shape in icon.0 {
+                for (p, xy) in points.iter_mut().zip(shape.as_chunks::<2>().0) {
+                    p.X = x as f32 - half + xy[0] as f32 * scale;
+                    p.Y = y as f32 - half + xy[1] as f32 * scale;
+                }
+                GdipStartPathFigure(path);
+                GdipAddPathBeziers(path, points.as_ptr(), (shape.len() / 2) as i32);
+            }
             if icon.1 {
-                FillModeAlternate
-            } else {
-                FillModeWinding
-            },
-        );
+                self.fill(color, |brush| {
+                    GdipFillPath(self.g, brush, path);
+                });
+            }
+            GdipDrawPath(self.g, pen, path);
+            GdipDeletePen(pen);
+            GdipDeletePath(path);
+        }
     }
     fn curves(&self, origin: (f32, f32), scale: f32, loops: &[&[i16]], color: u32) {
         self.draw_path(origin, scale, loops, color, FillModeAlternate);
@@ -421,7 +453,7 @@ impl Canvas {
         self.fill(color, |brush| unsafe {
             let mut path = null_mut();
             GdipCreatePath(mode, &mut path);
-            let mut pts = [PointF { X: 0., Y: 0. }; ant::MAX_POINTS];
+            let mut pts = [PointF { X: 0., Y: 0. }; icons::MAX_POINTS];
             for shape in loops {
                 assert!(shape.len() <= pts.len() * 2);
                 for (p, xy) in pts.iter_mut().zip(shape.as_chunks::<2>().0) {

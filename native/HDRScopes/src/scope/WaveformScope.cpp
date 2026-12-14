@@ -1,3 +1,4 @@
+#include "../../../locale.h"
 #include "scope/WaveformScope.h"
 #include "util/ShaderCompiler.h"
 #include "util/PQ.h"
@@ -395,13 +396,13 @@ void WaveformScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s
 
 void WaveformScope::DrawControls(Settings& s) {
     const float u = UiScale();
-    ImGui::RadioButton("Luminance", &s.waveMode, 0);
+    ImGui::RadioButton(pvText("亮度","Luminance","輝度","휘도"), &s.waveMode, 0);
     UiReset(s.waveMode, UiDefaults().waveMode);
-    UiTip("One trace of overall brightness (luminance) per column."); ImGui::SameLine();
+    UiTip(pvText("每一列显示一条亮度轨迹。","One trace of overall brightness (luminance) per column.","列ごとの輝度を表示します。","각 열의 휘도를 표시합니다.")); ImGui::SameLine();
     ImGui::RadioButton("RGB", &s.waveMode, 1);
     UiReset(s.waveMode, UiDefaults().waveMode);
-    UiTip("Separate red, green and blue traces, overlaid; toggle channels with the "
-          "squares below.");
+    UiTip(pvText("分别叠加红、绿、蓝通道。","Separate red, green and blue traces, overlaid; toggle channels with the "
+          "squares below.","赤、緑、青を重ねて表示します。","RGB 채널을 겹쳐 표시합니다."));
 
     if (s.waveMode == 1) {
         // DaVinci-style R G B toggle squares.
@@ -420,57 +421,57 @@ void WaveformScope::DrawControls(Settings& s) {
         }
     }
 
-    ImGui::Checkbox("Colorize", &s.waveColorize);
+    ImGui::Checkbox(pvText("按源色着色","Colorize","元の色で表示","원본 색상"), &s.waveColorize);
     UiReset(s.waveColorize, UiDefaults().waveColorize);
-    UiTip("Tint the trace with the source pixels' actual colors instead of drawing "
-          "it monochrome.");
-    ImGui::Checkbox("Extents", &s.waveExtents);
+    UiTip(pvText("使用源像素颜色显示轨迹。","Tint the trace with the source pixels' actual colors instead of drawing "
+          "it monochrome.","元の画素の色で表示します。","원본 픽셀 색상을 사용합니다."));
+    ImGui::Checkbox(pvText("显示包络","Extents","包絡線","외곽선"), &s.waveExtents);
     UiReset(s.waveExtents, UiDefaults().waveExtents);
-    UiTip("Always show each column's true minimum and maximum, even where the main "
-          "trace is too faint to see - as colored points or a thin envelope line.");
+    UiTip(pvText("保留每列的最小值和最大值。","Always show each column's true minimum and maximum, even where the main "
+          "trace is too faint to see - as colored points or a thin envelope line.","列ごとの最大値と最小値を表示します。","열별 최솟값과 최댓값을 표시합니다."));
     if (s.waveExtents) {
         ImGui::SameLine();
         ImGui::SetNextItemWidth(150 * u);
-        const char* styles[] = { "Colored points", "White envelope line" };
+        const char* styles[] = { pvText("彩色点","Colored points","色付きの点","색상 점"), pvText("白色包络线","White envelope line","白い包絡線","흰색 외곽선") };
         ImGui::Combo("##extstyle", &s.waveExtentsStyle, styles, 2);
         UiReset(s.waveExtentsStyle, UiDefaults().waveExtentsStyle);
         // At per-pixel quality the extents trace already samples every source
         // column, so supersampling would be a no-op — hide the toggle.
         if (!s.perPixelQuality()) {
-            ImGui::Checkbox("Supersample extents", &s.waveExtentsSupersample);
+            ImGui::Checkbox(pvText("包络超采样","Supersample extents","包絡線の超サンプル","외곽선 슈퍼샘플링"), &s.waveExtentsSupersample);
             UiReset(s.waveExtentsSupersample, UiDefaults().waveExtentsSupersample);
-            UiTip("Read every source pixel for the extents even when Quality samples "
-                  "a coarser grid, so single-pixel peaks can't slip through.");
+            UiTip(pvText("即使降低采样精度也逐像素读取包络。","Read every source pixel for the extents even when Quality samples "
+                  "a coarser grid, so single-pixel peaks can't slip through.","低画質でも全画素から包絡線を求めます。","낮은 품질에서도 모든 픽셀로 외곽선을 계산합니다."));
         }
         ImGui::SetNextItemWidth(150 * u);
-        ImGui::SliderFloat("Extents opacity", &s.waveExtentsOpacity, 0.0f, 1.0f, "%.2f");
+        ImGui::SliderFloat(pvText("轮廓不透明度","Extents opacity","輪郭の不透明度","윤곽 불투명도"), &s.waveExtentsOpacity, 0.0f, 1.0f, "%.2f");
         UiReset(s.waveExtentsOpacity, UiDefaults().waveExtentsOpacity);
     }
-    ImGui::SliderFloat("Brightness", &s.gain, 0.001f, 0.5f, "%.3f", ImGuiSliderFlags_Logarithmic);
+    ImGui::SliderFloat(pvText("轨迹亮度","Brightness","表示輝度","표시 밝기"), &s.gain, 0.001f, 0.5f, "%.3f", ImGuiSliderFlags_Logarithmic);
     UiReset(s.gain, UiDefaults().gain);
-    UiTip("How much each pixel hit brightens the trace (log scale). Raise it for "
-          "small or dark sources, lower it for busy full-screen content.");
-    ImGui::Checkbox("Zoom Y to SDR white", &s.sdrWhiteZoom);
+    UiTip(pvText("以对数刻度调整轨迹亮度。","How much each pixel hit brightens the trace (log scale). Raise it for "
+          "small or dark sources, lower it for busy full-screen content.","対数目盛りで明るさを調整します。","로그 단위로 밝기를 조절합니다."));
+    ImGui::Checkbox(pvText("纵轴缩放至 SDR 白点","Zoom Y to SDR white","縦軸を SDR 白に合わせる","Y축 SDR 화이트 기준"), &s.sdrWhiteZoom);
     UiReset(s.sdrWhiteZoom, UiDefaults().sdrWhiteZoom);
-    UiTip("Rescale the vertical axis so its top is the current Windows SDR-white "
-          "level instead of 10,000 nits - an SDR-range view of the signal.");
-    ImGui::Checkbox("Low pass filter", &s.lowPass);
+    UiTip(pvText("将纵轴上限设为 SDR 白点。","Rescale the vertical axis so its top is the current Windows SDR-white "
+          "level instead of 10,000 nits - an SDR-range view of the signal.","縦軸の上限を SDR 白にします。","Y축 상한을 SDR 화이트로 설정합니다."));
+    ImGui::Checkbox(pvText("低通滤波","Low pass filter","ローパスフィルター","저역 통과 필터"), &s.lowPass);
     UiReset(s.lowPass, UiDefaults().lowPass);
-    UiTip("Smooth the trace across neighboring columns (Resolve-style low pass): "
-          "exposure bands become easier to read, single-column spikes fade.");
+    UiTip(pvText("平滑相邻列，减少细碎噪点。","Smooth the trace across neighboring columns (Resolve-style low pass): "
+          "exposure bands become easier to read, single-column spikes fade.","隣接する列を滑らかにします。","인접한 열을 부드럽게 합니다."));
     if (s.lowPass) {
         ImGui::SameLine(); ImGui::SetNextItemWidth(120 * u);
-        ImGui::SliderFloat("Strength##lpa", &s.lowPassAmount, 0.0f, 1.0f, "%.2f");
+        ImGui::SliderFloat(pvText("强度##lpa","Strength##lpa","強度##lpa","강도##lpa"), &s.lowPassAmount, 0.0f, 1.0f, "%.2f");
         UiReset(s.lowPassAmount, UiDefaults().lowPassAmount);
     }
 
     // Reference lines: custom count, log drag (shift = 10x finer), thickness.
-    ImGui::SeparatorText("Reference lines");
+    ImGui::SeparatorText(pvText("参考线","Reference lines","基準線","기준선"));
     ImGui::SetNextItemWidth(120 * u);
-    ImGui::SliderFloat("Thickness", &s.refLineThickness, 1.0f, 6.0f, "%.1f px");
+    ImGui::SliderFloat(pvText("线宽","Thickness","太さ","두께"), &s.refLineThickness, 1.0f, 6.0f, "%.1f px");
     UiReset(s.refLineThickness, UiDefaults().refLineThickness);
     ImGui::SetNextItemWidth(120 * u);
-    ImGui::SliderFloat("Opacity##ref", &s.refLineOpacity, 0.0f, 1.0f, "%.2f");
+    ImGui::SliderFloat(pvText("不透明度##ref","Opacity##ref","不透明度##ref","불투명도##ref"), &s.refLineOpacity, 0.0f, 1.0f, "%.2f");
     UiReset(s.refLineOpacity, UiDefaults().refLineOpacity);
     ImGuiIO& io = ImGui::GetIO();
     const Settings& defaults = UiDefaults();
@@ -479,7 +480,7 @@ void WaveformScope::DrawControls(Settings& s) {
         const RefLine defaultRef = i < defaults.refLines.size() ? defaults.refLines[i] : RefLine{};
         ImGui::Checkbox("##en", &s.refLines[i].enabled);
         UiReset(s.refLines[i].enabled, defaultRef.enabled);
-        UiTip("Show this reference line on the waveform.");
+        UiTip(pvText("在波形上显示此参考线。","Show this reference line on the waveform.","波形に基準線を表示します。","파형에 기준선을 표시합니다."));
         ImGui::SameLine();
         float v = (float)s.refLines[i].nits;
         float speed = io.KeyShift ? 0.02f : 0.5f; // hold Shift for 10x-finer control
@@ -487,13 +488,13 @@ void WaveformScope::DrawControls(Settings& s) {
         if (ImGui::DragFloat("nits", &v, speed, 0.0f, 10000.0f, "%.2f", ImGuiSliderFlags_Logarithmic))
             s.refLines[i].nits = std::clamp((double)v, 0.0, 10000.0);
         UiReset(s.refLines[i].nits, defaultRef.nits);
-        UiTip("The line's nit level. Drag here (hold Shift for 10x finer steps) or "
-              "drag the line itself on the waveform.");
+        UiTip(pvText("拖动设置参考亮度，按住 Shift 微调。","The line's nit level. Drag here (hold Shift for 10x finer steps) or "
+              "drag the line itself on the waveform.","ドラッグで設定し、Shift で微調整します。","드래그하여 조정하고 Shift로 미세 조정합니다."));
         ImGui::SameLine();
         if (ImGui::SmallButton("x")) { s.refLines.erase(s.refLines.begin() + i); ImGui::PopID(); break; }
         ImGui::PopID();
     }
-    if (ImGui::SmallButton("+ Add reference line")) s.refLines.push_back({ 100.0, true });
+    if (ImGui::SmallButton(pvText("+ 添加参考线","+ Add reference line","+ 基準線を追加","+ 기준선 추가"))) s.refLines.push_back({ 100.0, true });
 }
 
 void WaveformScope::Shutdown() {

@@ -4,7 +4,9 @@
 
 |组件|来源及改动|声明|
 |---|---|---|
-|Ant Design Icons|[官方 SVG 源码 7f2516a](https://github.com/ant-design/ant-design-icons/tree/7f2516ac91226d2b41f93b35cb5197c8d94f7189/packages/icons-svg)，@ant-design/icons-svg 4.6.0。提取 47 个 SVG，规范化为三次贝塞尔路径，保留主题和填充规则。|[MIT](notices/AntDesignIcons-MIT.txt)|
+|GPUI Kit|构建工具使用 [gpui-kit 1.0.0](https://github.com/longbridge/gpui-kit/tree/v1.0.0) 提取原生尺寸和图标。Kit 的组件运行时不随播放器加载。|[Apache-2.0](notices/Apache-2.0.txt)|
+|Lucide|[GPUI Kit Assets 1.0.0](https://crates.io/crates/gpui-kit-assets/1.0.0) 中的 Lucide 1.43.0。抽取 48 个 SVG，转为原生路径并调整线宽及播放控件填充。|[随包许可](notices/Lucide.txt)|
+|Ant Design Icons（历史资源，0.8 不加载）|[官方 SVG 源码 7f2516a](https://github.com/ant-design/ant-design-icons/tree/7f2516ac91226d2b41f93b35cb5197c8d94f7189/packages/icons-svg)，@ant-design/icons-svg 4.6.0。提取 47 个 SVG，规范化为三次贝塞尔路径，保留主题和填充规则。|[MIT](notices/AntDesignIcons-MIT.txt)|
 |FFmpeg 命令行程序|[项目与许可](https://ffmpeg.org/legal.html)。本地可选工具，用于音频分析、镜头切分、代理和 PNG 导出。|不随应用分发|
 |Argus contributors|[acddf326](https://github.com/Ray-lea/Argus/tree/acddf326d76863180b2b4ccaf1eb55c910cc7e91)，2026-12-14 提取 Rust 图标动作与缓动函数和测试，移除 GPUI 状态及 RTL 依赖，读取原始主题文件。详见 [移植记录](docs/reuse.md)。|[AGPL-3.0-or-later](notices/Argus-AGPL-3.0.txt)|
 |MetalMPV|[525084e](https://github.com/Fan4Metal/metalmpv/tree/525084ec5af2020199518a8ed234e035e0a7862d/src/mpv)，src/mpv 目录。日志宏改为标准错误输出，接入本地宽字符串转换。|[MIT](notices/MetalMPV-MIT.txt)|

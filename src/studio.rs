@@ -8,14 +8,18 @@ use std::{
     process::{Child, Command, Stdio},
     sync::mpsc::{self, SyncSender},
 };
-#[derive(Clone, Copy, Default)]
+#[path = "meter.rs"]
+mod meter;
+#[derive(Clone, Copy)]
 struct Audio {
     peak: [f32; 2],
     phase: f32,
-    spectrum: [f32; 16],
+    spectrum: [u8; meter::BANDS],
 }
 #[derive(Default, Clone, Copy)]
 struct Level {
+    moment: f32,
+    range: f32,
     short: f32,
     total: f32,
     peak: f32,
@@ -73,11 +77,16 @@ pub fn command(file: &Path) -> io::Result<Command> {
     Ok(c)
 }
 fn analyze_samples(samples: &[u8]) -> (Audio, [u8; 10]) {
-    let mut a = Audio::default();
+    let mut a = Audio {
+        peak: [0.; 2],
+        phase: 0.,
+        spectrum: [0; meter::BANDS],
+    };
     let mut power = [0f32; 2];
     let mut sum = 0.;
     let mut wave = [0; 10];
-    let mut block = [0f32; 2048];
+    let mut block = [[0f32; 2]; meter::N];
+    let offset = (samples.len() / 8).saturating_sub(meter::N) / 2;
     for (i, s) in samples.as_chunks::<8>().0.iter().enumerate() {
         let p = [0, 4].map(|n| f32::from_le_bytes(s[n..n + 4].try_into().unwrap()).clamp(-8., 8.));
         for k in 0..2 {
@@ -87,27 +96,12 @@ fn analyze_samples(samples: &[u8]) -> (Audio, [u8; 10]) {
         sum += p[0] * p[1];
         let b = &mut wave[(i / 480).min(9)];
         *b = (*b).max((p[0].abs().max(p[1].abs()).sqrt() * 255.) as u8);
-        if i < block.len() {
-            block[i] =
-                (p[0] + p[1]) * 0.25 * (1. - (std::f32::consts::TAU * i as f32 / 2048.).cos());
+        if (offset..offset + meter::N).contains(&i) {
+            block[i - offset] = p;
         }
     }
-    a.phase = sum / (power[0] * power[1]).sqrt().max(1e-8);
-    for (i, v) in a.spectrum.iter_mut().enumerate() {
-        let freq = 50. * 2.0f32.powf(i as f32 * 0.55);
-        let coeff = 2. * (std::f32::consts::TAU * freq / 48000.).cos();
-        let (mut prev, mut last) = (0., 0.);
-        for &x in &block {
-            let next = x + coeff * prev - last;
-            last = prev;
-            prev = next;
-        }
-        *v = ((prev * prev + last * last - coeff * prev * last)
-            .max(0.)
-            .sqrt()
-            / 512.)
-            .max(1e-7);
-    }
+    a.phase = (sum / (power[0] * power[1]).sqrt().max(1e-8)).clamp(-1., 1.);
+    a.spectrum = meter::spectrum(&mut block);
     (a, wave)
 }
 fn audio(file: &Path, tx: &SyncSender<Msg>, track: i64) -> io::Result<()> {
@@ -144,6 +138,8 @@ fn audio(file: &Path, tx: &SyncSender<Msg>, track: i64) -> io::Result<()> {
                 continue;
             };
             match key {
+                "lavfi.r128.M" => l.moment = v,
+                "lavfi.r128.LRA" => l.range = v,
                 "lavfi.r128.S" => l.short = v,
                 "lavfi.r128.I" => l.total = v,
                 "lavfi.r128.true_peak" => {
@@ -421,7 +417,6 @@ impl Studio {
     }
     pub fn height(c: prefs::Prefs) -> i32 {
         (c.flag(prefs::waveform) || c.flag(prefs::scenes)) as i32 * 30
-            + c.flag(prefs::audio_meter) as i32 * 64
     }
     pub fn paint(&self, v: &mut View, c: &Canvas, s: &Session, bottom: i32) {
         let cfg = s.audio_cfg;
@@ -430,70 +425,6 @@ impl Studio {
         let y = bottom - v.deck;
         let t = if v.drag == Seek { v.seek } else { s.st.time() };
         c.rect(R(0, y, v.w, v.deck), c.p.bar);
-        if cfg.flag(prefs::audio_meter) {
-            let at = (t * 10.) as usize;
-            if let Some(a) = self.sound.get(at) {
-                let level = self.levels.get(at);
-                let meter = level
-                    .map(|l| {
-                        format!(
-                            "S {:5.1}   I {:5.1} LUFS    {:+.1} dBTP",
-                            l.short,
-                            l.total,
-                            20. * l.peak.max(1e-6).log10()
-                        )
-                    })
-                    .unwrap_or_else(|| "测量中".into());
-                c.mono(R(x, y + 6, 340, 24), &meter, 12, c.p.ink, false);
-                c.mono(
-                    R(x, y + 30, 300, 22),
-                    &format!("SOURCE   •   L/R  {:+.2}", a.phase),
-                    11,
-                    c.p.dim,
-                    false,
-                );
-                let width = (w - 324).max(60) / 2;
-                for (i, peak) in a.peak.iter().enumerate() {
-                    let b = y + 12 + 22 * i as i32;
-                    let db = 20. * peak.max(1e-6).log10();
-                    c.mono(R(x + 292, b, 15, 16), ["L", "R"][i], 11, c.p.dim, false);
-                    c.pill(R(x + 311, b + 5, width, 6), c.p.track);
-                    c.pill(
-                        R(
-                            x + 311,
-                            b + 5,
-                            (width as f32 * (1. + db / 60.).clamp(0., 1.)) as i32,
-                            6,
-                        ),
-                        if db > -1. { 0xe57d53 } else { c.p.mint },
-                    );
-                }
-                let mut points = Vec::new();
-                for i in 0..=90 {
-                    let j = (i / 6).min(14);
-                    let f = crate::argus::theme::ease_move((i - j * 6) as f32 / 6.);
-                    let db =
-                        20. * ((1. - f) * a.spectrum[j].log10() + f * a.spectrum[j + 1].log10());
-                    points.push((
-                        x + w - width + width * i as i32 / 90,
-                        y + 52 - (44. * (1. + db / 80.).clamp(0., 1.)) as i32,
-                    ));
-                }
-                c.stroke(&points, 1.6, c.p.mint);
-            } else {
-                c.text(
-                    R(x, y, w, 58),
-                    if self.busy() {
-                        "正在分析源音轨…"
-                    } else {
-                        "暂无音频测量数据"
-                    },
-                    12,
-                    c.p.dim,
-                    true,
-                );
-            }
-        }
         if (cfg.flag(prefs::waveform) || cfg.flag(prefs::scenes)) && s.st.dur > 0. && w > 0 {
             let cy = bottom - 14;
             let bars = (100. * s.st.dur) as usize;
@@ -541,7 +472,7 @@ impl Session {
             .position(|t| t.get("selected").is_some_and(Value::flag))
             .unwrap_or(usize::MAX);
         let active = self.ready && self.st.dur > 0. && self.st.dur <= 86400.;
-        let video = active && self.st.fps > 0.;
+        let video = active && self.st.fps > 0. && self.seq.is_none();
         let sound = !b
             && active
             && track != usize::MAX
@@ -696,6 +627,11 @@ impl App {
                 .and_then(|tc| s.notes.items.iter().find(|n| n.frame == tc.frame(t)))
                 .map_or("", |n| n.text.as_str());
         let label = format!("{}    {}", s.st.tc_label(t), note);
+        let (file, t) = if let Some(q) = &s.seq {
+            (q.source(t).to_owned(), 0.)
+        } else {
+            (file, t)
+        };
         if let Some(out) = input::file_dialog(self.win, true, "PNG\0*.png\0", "png") {
             self.background(move || {
                 Some(match still(file, out, t, label) {

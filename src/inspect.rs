@@ -157,7 +157,14 @@ impl Session {
         self.monitor.channel = channel;
         self.monitor.interpretation = interpretation;
         self.monitor.probe = None;
-        self.monitor.filter(&self.m);
+        if let Some(seq) = &self.seq {
+            self.m
+                .command(592, &["vf", "set", &seq.filter(channel, interpretation)]);
+            seq.composite(self);
+            self.monitor.apply(&self.m);
+        } else {
+            self.monitor.filter(&self.m);
+        }
         self.notice = Some(match channel {
             Channel::AlphaOnly => "Alpha 灰度 · 白色为不透明".into(),
             Channel::Rgb => "RGB · 忽略透明度".into(),
@@ -249,10 +256,13 @@ impl Probe {
             return None;
         }
         let at = s.st.clamp(s.st.time());
-        let file = s.queue.current().unwrap().to_owned();
+        let (file, source_at) = s.seq.as_ref().map_or_else(
+            || (s.queue.current().unwrap().to_owned(), at),
+            |q| (q.source(at).to_owned(), 0.),
+        );
         let (tx, rx) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
-            let _ = tx.send(source(&file, at));
+            let _ = tx.send(source(&file, source_at));
             BUSY.store(false, Ordering::Release);
         });
         let id = 600_000_000 + NEXT.fetch_add(1, Ordering::Relaxed);
@@ -311,7 +321,7 @@ impl Probe {
             format!("    输出 RGB  {r}  {g}  {b}")
         });
         let [r, g, b, a] = raw.at(x, y);
-        format!("X {x}   Y {y}     源 RGBA  {r}  {g}  {b}  {a}  ·  8 bit{out}")
+        format!("X {x}   Y {y}     取样 RGBA  {r}  {g}  {b}  {a}  ·  8 bit{out}")
     }
 }
 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

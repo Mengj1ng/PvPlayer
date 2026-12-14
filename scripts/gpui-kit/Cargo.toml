@@ -1,0 +1,13 @@
+[package]
+name = "pvplayer-ui-assets"
+version = "0.8.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-or-later"
+
+[dependencies]
+gpui-kit = "=1.0.0"
+
+[profile.dev]
+debug = 0
+incremental = false

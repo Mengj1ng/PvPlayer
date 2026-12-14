@@ -1,3 +1,4 @@
+#include "../../../locale.h"
 #include "scope/HistogramScope.h"
 #include "util/ShaderCompiler.h"
 #include "util/PQ.h"
@@ -183,11 +184,11 @@ void HistogramScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& 
 
 void HistogramScope::DrawControls(Settings& s) {
     const float u = UiScale();
-    const char* modes[] = { "LRGB rows", "Overlay RGB", "Luma" };
-    ImGui::SetNextItemWidth(160 * u); ImGui::Combo("Mode", &s.histoMode, modes, 3);
+    const char* modes[] = { pvText("亮度与 RGB 分行","LRGB rows","LRGB 段表示","LRGB 분리"), pvText("叠加 RGB","Overlay RGB","RGB 重ね表示","RGB 중첩"), pvText("亮度","Luma","輝度","휘도") };
+    ImGui::SetNextItemWidth(160 * u); ImGui::Combo(pvText("模式","Mode","モード","모드"), &s.histoMode, modes, 3);
     UiReset(s.histoMode, UiDefaults().histoMode);
-    UiTip("LRGB rows: four stacked bands (luma, R, G, B). Overlay RGB: the channels "
-          "drawn over each other in one band. Luma: a single luminance band.");
+    UiTip(pvText("选择分行、叠加或仅查看亮度。","LRGB rows: four stacked bands (luma, R, G, B). Overlay RGB: the channels "
+          "drawn over each other in one band. Luma: a single luminance band.","段表示、重ね表示、輝度のみを選択します。","분리, 중첩 또는 휘도를 선택합니다."));
     if (s.histoMode == 1) {
         const char* names[3] = { "R", "G", "B" };
         const ImVec4 onCol[3] = { {0.9f,0.2f,0.2f,1}, {0.2f,0.85f,0.2f,1}, {0.3f,0.5f,1.0f,1} };
@@ -202,9 +203,9 @@ void HistogramScope::DrawControls(Settings& s) {
     }
     // Colorize only affects the overlay renderer; hide it in the other modes.
     if (s.histoMode == 1) {
-        ImGui::Checkbox("Colorize", &s.histoColorize);
+        ImGui::Checkbox(pvText("按源色着色","Colorize","元の色で表示","원본 색상"), &s.histoColorize);
         UiReset(s.histoColorize, UiDefaults().histoColorize);
-        UiTip("Draw each overlaid channel in its own color instead of monochrome.");
+        UiTip(pvText("按各通道颜色绘制。","Draw each overlaid channel in its own color instead of monochrome.","各チャンネルを色分けします。","채널별 색상으로 표시합니다."));
     }
     // Friendly 0..100 brightness, log-mapped to gain (wide range, low default).
     const float gmin = 2e-6f, gmax = 1e-3f;
@@ -212,15 +213,15 @@ void HistogramScope::DrawControls(Settings& s) {
     float t = (std::log10(std::clamp(s.histoGain, gmin, gmax)) - lg) / (hg - lg);
     int bri = (int)(t * 100.0f + 0.5f);
     ImGui::SetNextItemWidth(180 * u);
-    if (ImGui::SliderInt("Brightness", &bri, 0, 100))
+    if (ImGui::SliderInt(pvText("轨迹亮度","Brightness","表示輝度","표시 밝기"), &bri, 0, 100))
         s.histoGain = std::pow(10.0f, lg + (bri / 100.0f) * (hg - lg));
     UiReset(s.histoGain, UiDefaults().histoGain);
-    UiTip("How strongly pixel counts light up the plot (log scale). Raise it to see "
-          "rare values, lower it if common values bloom.");
-    ImGui::Checkbox("Zoom to SDR white", &s.histoSdrWhiteZoom);
+    UiTip(pvText("调整像素计数的显示亮度。","How strongly pixel counts light up the plot (log scale). Raise it to see "
+          "rare values, lower it if common values bloom.","画素数の表示輝度を調整します。","픽셀 수 표시 밝기를 조절합니다."));
+    ImGui::Checkbox(pvText("缩放至 SDR 白点","Zoom to SDR white","SDR 白に合わせる","SDR 화이트에 맞춤"), &s.histoSdrWhiteZoom);
     UiReset(s.histoSdrWhiteZoom, UiDefaults().histoSdrWhiteZoom);
-    UiTip("Rescale the nit axis so it ends at the current Windows SDR-white level "
-          "instead of 10,000 nits - an SDR-range view of the signal.");
+    UiTip(pvText("将亮度轴上限设为 SDR 白点。","Rescale the nit axis so it ends at the current Windows SDR-white level "
+          "instead of 10,000 nits - an SDR-range view of the signal.","輝度軸の上限を SDR 白にします。","휘도 축 상한을 SDR 화이트로 설정합니다."));
 }
 
 void HistogramScope::Shutdown() {

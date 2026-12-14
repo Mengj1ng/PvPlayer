@@ -61,7 +61,7 @@ impl Gpu {
             if module.is_null() {
                 return None;
             }
-            let Some(addr) = GetProcAddress(module, c"pv_scopes_v2".as_ptr().cast()) else {
+            let Some(addr) = GetProcAddress(module, c"pv_scopes_v3".as_ptr().cast()) else {
                 FreeLibrary(module);
                 return None;
             };
@@ -144,9 +144,10 @@ impl Gpu {
                     .clamp(1., 4.)
                     .mul_add(100., 0.) as i32
             },
+            crate::locale::language() as i32,
         ];
         let mut buf = vec![0u8; 4 * w as usize * h as usize];
-        // SAFETY: 19 consecutive 32-bit fields, validated input stride and
+        // SAFETY: 20 consecutive 32-bit fields, validated input stride and
         // tightly packed output. Pointers are borrowed until the call returns.
         let count = unsafe { (self.render)(args.as_ptr(), pixels.as_ptr(), buf.as_mut_ptr()) };
         matches!(count, 1 | 2 | 4).then_some((buf, count))

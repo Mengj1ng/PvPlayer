@@ -1,3 +1,4 @@
+#include "../../../locale.h"
 #include "scope/CIEScope.h"
 #include "scope/ChromaMath.h"
 #include "util/UiReset.h"
@@ -124,26 +125,26 @@ void CIEScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) {
 void CIEScope::DrawControls(Settings& s) {
     const float u = UiScale();
     const char* diags[] = { "xy (1931)", "u'v' (1976)" };
-    ImGui::SetNextItemWidth(150 * u); ImGui::Combo("Diagram", &s.cieDiagram, diags, 2);
+    ImGui::SetNextItemWidth(150 * u); ImGui::Combo(pvText("色度坐标","Diagram","色度座標","색도 좌표"), &s.cieDiagram, diags, 2);
     UiReset(s.cieDiagram, UiDefaults().cieDiagram);
-    UiTip("xy (1931) is the classic horseshoe diagram; u'v' (1976) spaces colors "
-          "more perceptually evenly.");
-    ImGui::SliderFloat("Brightness", &s.cieGain, 0.00005f, 1.0f, "%.5f", ImGuiSliderFlags_Logarithmic);
+    UiTip(pvText("选择 CIE 1931 xy 或 1976 u'v' 坐标。","xy (1931) is the classic horseshoe diagram; u'v' (1976) spaces colors "
+          "more perceptually evenly.","CIE 色度座標を選択します。","CIE 색도 좌표를 선택합니다."));
+    ImGui::SliderFloat(pvText("轨迹亮度","Brightness","表示輝度","표시 밝기"), &s.cieGain, 0.00005f, 1.0f, "%.5f", ImGuiSliderFlags_Logarithmic);
     UiReset(s.cieGain, UiDefaults().cieGain);
-    UiTip("How much each pixel hit brightens the plot (log scale). Raise it for "
-          "small or dark sources, lower it for busy content.");
-    ImGui::Checkbox("Colorize", &s.cieColorize);
+    UiTip(pvText("以对数刻度调整轨迹亮度。","How much each pixel hit brightens the plot (log scale). Raise it for "
+          "small or dark sources, lower it for busy content.","対数目盛りで明るさを調整します。","로그 단위로 밝기를 조절합니다."));
+    ImGui::Checkbox(pvText("按源色着色","Colorize","元の色で表示","원본 색상"), &s.cieColorize);
     UiReset(s.cieColorize, UiDefaults().cieColorize);
-    UiTip("Tint the plot with the source pixels' actual colors instead of drawing "
-          "it monochrome.");
-    ImGui::SliderInt("Dot size", &s.chromaDotRadius, 0, 6);
+    UiTip(pvText("使用源像素颜色显示。","Tint the plot with the source pixels' actual colors instead of drawing "
+          "it monochrome.","元の色で表示します。","원본 픽셀 색상을 사용합니다."));
+    ImGui::SliderInt(pvText("点大小","Dot size","点のサイズ","점 크기"), &s.chromaDotRadius, 0, 6);
     UiReset(s.chromaDotRadius, UiDefaults().chromaDotRadius);
-    UiTip("Thicken each plotted point by this many pixels - makes sparse traces "
-          "easier to see (shared with the vectorscope).");
-    ImGui::Checkbox("Extents (gamut outline)", &s.cieExtents);
+    UiTip(pvText("增大点径，让稀疏信号更清楚。","Thicken each plotted point by this many pixels - makes sparse traces "
+          "easier to see (shared with the vectorscope).","点を大きくして見やすくします。","점 크기를 키워 가독성을 높입니다."));
+    ImGui::Checkbox(pvText("显示色域轮廓","Extents (gamut outline)","色域の輪郭","색역 외곽선"), &s.cieExtents);
     UiReset(s.cieExtents, UiDefaults().cieExtents);
-    UiTip("Outline the outermost chromaticity excursions - the source's actual "
-          "gamut footprint - even where the trace is too faint to see.");
+    UiTip(pvText("勾勒实际色域范围。","Outline the outermost chromaticity excursions - the source's actual "
+          "gamut footprint - even where the trace is too faint to see.","実際の色域の輪郭を表示します。","실제 색역의 윤곽을 표시합니다."));
     if (s.cieExtents) {
         ImGui::SameLine(); ImGui::SetNextItemWidth(110 * u);
         ImGui::SliderFloat("##exop", &s.cieExtentsOpacity, 0.0f, 1.0f, "opacity %.2f");

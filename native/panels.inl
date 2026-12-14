@@ -111,7 +111,7 @@
             ImGui::PushID(3000);
             ScopeCombo("##sc0", g_set.panelScope[0], true); ImGui::PopID(); ImGui::SameLine();
         }
-        char zlbl[32]; snprintf(zlbl, sizeof(zlbl), "Zoom %.2fx", g_set.zoom[0]);
+        char zlbl[32]; snprintf(zlbl, sizeof(zlbl), pvText("缩放 %.2fx","Zoom %.2fx","倍率 %.2fx","확대 %.2fx"), g_set.zoom[0]);
         if (count > 1 || area1.x-area0.x>410*u) {
         if (ImGui::Button(zlbl)) { for (int i = 0; i < 4; ++i) { g_set.zoom[i] = 1; g_set.panX[i] = g_set.panY[i] = 0; } }
         ImGui::SameLine();
@@ -134,7 +134,7 @@
         if(UiResetClicked()) g_set.layoutStacked=!g_set.layoutStacked;
         ImGui::SetCursorScreenPos(ImVec2(area1.x-85*u,stripY));
         float ctrlBtnX=ImGui::GetCursorScreenPos().x;
-        if (ImGui::Button("Controls")) g_showControls = !g_showControls;
+        if (ImGui::Button(pvText("控制","Controls","設定","설정"))) g_showControls = !g_showControls;
         ImGui::PopStyleColor(6);
 
         // In multi-layout, each panel gets its own scope combo at its top-left.

@@ -244,6 +244,8 @@ impl Status {
     }
 }
 pub struct Session {
+    pub seq: Option<crate::sequence::Sequence>,
+    pub scan: Option<crate::sequence::IndexJob>,
     pub delta: Option<(u64, Option<crate::inspect::Pixels>)>,
     pub delta_at: Option<Instant>,
     pub use_proxy: bool,
@@ -293,6 +295,8 @@ impl Session {
             m.observe(i as u64, key, *kind)
         }
         Self {
+            seq: None,
+            scan: None,
             delta: None,
             delta_at: None,
             use_proxy: false,
@@ -446,7 +450,15 @@ impl Session {
             );
         }
     }
+    fn clear_sequence(&mut self) {
+        if self.seq.take().is_some() {
+            self.m.set("glsl-shaders", &Value::Str(String::new()));
+        }
+    }
     fn apply_background(&self) {
+        if let Some(q) = &self.seq {
+            q.composite(self);
+        }
         if self.st.has_alpha() {
             self.back.apply(&self.m);
         } else {
@@ -466,13 +478,16 @@ impl Session {
         }
     }
     pub fn enqueue(&mut self, paths: Vec<PathBuf>) -> usize {
-        let batch = PlayQueue::from_paths(paths.into_iter().flat_map(|p| {
-            if p.is_dir() {
-                media_files_in_folder(&p)
-            } else {
-                vec![p]
-            }
-        }));
+        let batch = PlayQueue::from_paths(crate::sequence::group(
+            paths.into_iter().flat_map(|p| {
+                if p.is_dir() {
+                    media_files_in_folder(&p)
+                } else {
+                    vec![p]
+                }
+            }),
+            self.audio_cfg.flag(crate::prefs::img_detect),
+        ));
         let added = self.queue.append(batch);
         if added > 0 && !self.ready && !self.loading {
             self.start(self.queue.len() - added);
@@ -503,13 +518,16 @@ impl Session {
         let q = if paths.len() == 1 && !paths[0].is_dir() {
             PlayQueue::single(paths[0].clone())
         } else {
-            PlayQueue::from_paths(paths.into_iter().flat_map(|p| {
-                if p.is_dir() {
-                    media_files_in_folder(&p)
-                } else {
-                    vec![p]
-                }
-            }))
+            PlayQueue::from_paths(crate::sequence::group(
+                paths.into_iter().flat_map(|p| {
+                    if p.is_dir() {
+                        media_files_in_folder(&p)
+                    } else {
+                        vec![p]
+                    }
+                }),
+                self.audio_cfg.flag(crate::prefs::img_detect),
+            ))
         };
         if q.is_empty() {
             self.notice = Some("未找到可播放的媒体文件".into());
@@ -523,10 +541,12 @@ impl Session {
         if index >= self.queue.len() {
             return;
         }
-        if self.loading {
+        if self.loading && self.scan.is_none() {
             self.pending = Some(index);
             return;
         }
+        self.scan = None;
+        self.clear_sequence();
         self.queue.select(index);
         self.generation += 1;
         self.seek_id += 1;
@@ -564,6 +584,11 @@ impl Session {
         self.m.set("pause", &Value::Flag(self.pause_on_start));
         // A live hwdec switch discards the reference frames of a paused long GOP.
         // mpv restores the previous file-local option before the next load.
+        if crate::sequence::image(path) {
+            self.m.command(1, &["stop"]);
+            self.scan = Some(crate::sequence::scan(path.to_owned(), self.audio_cfg));
+            return;
+        }
         if self.software {
             self.m.command(
                 101,
@@ -580,6 +605,8 @@ impl Session {
         }
     }
     pub fn stop(&mut self) {
+        self.clear_sequence();
+        self.scan = None;
         self.m.command(1, &["stop"]);
         self.pending = None;
         self.pending_sub.clear();
@@ -611,7 +638,7 @@ impl Session {
         }
     }
     pub fn poll(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = self.sequence_poll();
         while let Some(e) = self.m.next_event() {
             changed = true;
             match e {

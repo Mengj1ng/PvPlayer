@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // PvPlayer offscreen host for Shadetail/HDRScopes v1.0.7. One worker per
 // player. No Win32 backend, desktop duplication, file capture or network.
+#include "locale.h"
 #include "layout.h"
 #include "util/ShaderCompiler.h"
 
@@ -11,7 +12,7 @@ struct Frame {
     UINT width, height, pitch, depth, transfer, wide;
     UINT w, h;
     int mx, my, buttons, wheel, tx, ty;
-    UINT gain,dpi,aa,large,quality;
+    UINT gain,dpi,aa,large,quality,language;
 };
 
 struct Engine {
@@ -112,7 +113,8 @@ struct Engine {
     }
     bool render(const Frame& f, const void* pixels, unsigned char* dst) {
         if(!resize(f) || !source(f,pixels)) return false;
-        if(dpi!=f.dpi || large!=f.large){
+        if(dpi!=f.dpi || large!=f.large || pvLanguage!=f.language){
+            pvLanguage=f.language;
             dpi=f.dpi; large=f.large;
             ApplyUiScale(std::clamp(dpi/1000.f,1.f,4.f),large!=0);
             g_controlsRescale=true;
@@ -169,7 +171,7 @@ struct Engine {
 }
 
 // The Rust worker serializes calls and owns the module for the session.
-extern "C" __declspec(dllexport) int pv_scopes_v2(const Frame* f,const void* pixels,unsigned char* dst) noexcept {
+extern "C" __declspec(dllexport) int pv_scopes_v3(const Frame* f,const void* pixels,unsigned char* dst) noexcept {
     static std::unique_ptr<Engine> engine;
     try {
         if(!f){engine.reset(); return 0;}

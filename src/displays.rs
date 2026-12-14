@@ -45,14 +45,14 @@ fn create(owner: HWND, monitor: bool) -> HWND {
             ..Default::default()
         });
         let style = if monitor {
-            WS_OVERLAPPEDWINDOW
+            WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MAXIMIZEBOX | WS_MINIMIZEBOX
         } else {
             WS_CHILD | WS_DISABLED | WS_CLIPSIBLINGS
         };
         CreateWindowExW(
             0,
             class.as_ptr(),
-            wide("PvPlayer  ·  色彩监看").as_ptr(),
+            wide(locale::tr("PvPlayer  ·  色彩监看").as_ref()).as_ptr(),
             style,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -301,9 +301,58 @@ unsafe extern "system" fn display(win: HWND, msg: u32, w: usize, l: isize) -> is
         if msg == WM_ERASEBKGND {
             return 1;
         }
-        if msg == WM_GETMINMAXINFO {
-            (*(l as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: 460, y: 340 };
-            return 0;
+        if GetWindowLongW(win, GWL_STYLE) as u32 & WS_CHILD == 0 {
+            match msg {
+                WM_NCACTIVATE => return DefWindowProcW(win, msg, w, -1),
+                WM_NCCALCSIZE | WM_NCPAINT | 0x00ae | 0x00af => return 0,
+                WM_GETMINMAXINFO => {
+                    let dpi = GetDpiForWindow(win).max(96) as i32;
+                    let info = &mut *(l as *mut MINMAXINFO);
+                    info.ptMinTrackSize = POINT {
+                        x: 600 * dpi / 96,
+                        y: 350 * dpi / 96,
+                    };
+                    let m = monitor(win);
+                    let r = m.rcWork;
+                    info.ptMaxPosition = POINT {
+                        x: r.left - m.rcMonitor.left,
+                        y: r.top - m.rcMonitor.top,
+                    };
+                    info.ptMaxSize = POINT {
+                        x: r.right - r.left,
+                        y: r.bottom - r.top,
+                    };
+                    return 0;
+                }
+                WM_NCHITTEST => {
+                    let (x, y) = xy(l);
+                    let mut p = POINT { x, y };
+                    ScreenToClient(win, &mut p);
+                    let mut rect = RECT::default();
+                    GetClientRect(win, &mut rect);
+                    let dpi = GetDpiForWindow(win).max(96) as i32;
+                    let (x, y, width, height) = (
+                        p.x * 96 / dpi,
+                        p.y * 96 / dpi,
+                        rect.right * 96 / dpi,
+                        rect.bottom * 96 / dpi,
+                    );
+                    let edge = if IsZoomed(win) != 0 { 0 } else { 5 };
+                    return match (x < edge, x >= width - edge, y < edge, y >= height - edge) {
+                        (true, _, true, _) => HTTOPLEFT,
+                        (_, true, true, _) => HTTOPRIGHT,
+                        (true, _, _, true) => HTBOTTOMLEFT,
+                        (_, true, _, true) => HTBOTTOMRIGHT,
+                        (true, _, _, _) => HTLEFT,
+                        (_, true, _, _) => HTRIGHT,
+                        (_, _, true, _) => HTTOP,
+                        (_, _, _, true) => HTBOTTOM,
+                        _ if y < 42 && (x < 124 || (x >= 190 && x < width - 366)) => HTCAPTION,
+                        _ => HTCLIENT,
+                    } as isize;
+                }
+                _ => {}
+            }
         }
         if msg == WM_DPICHANGED {
             let r = *(l as *const RECT);
@@ -350,6 +399,7 @@ unsafe extern "system" fn display(win: HWND, msg: u32, w: usize, l: isize) -> is
                     dock.w = area.2;
                     dock.h = area.3;
                     dock.scale = dpi;
+                    dock.maximized = IsZoomed(win) != 0;
                     dock.scope_dock(&c, &a.session, area);
                 } else {
                     a.draw_plane(&c, area);
@@ -384,7 +434,20 @@ unsafe extern "system" fn display(win: HWND, msg: u32, w: usize, l: isize) -> is
                     }
                     let hit = dock.hit();
                     if !a.dock_mouse(msg, w, l, true) && msg == WM_LBUTTONUP && hit != Blank {
-                        if hit == ScopeExpand {
+                        if hit == Min {
+                            ShowWindow(win, SW_MINIMIZE);
+                        } else if hit == Max {
+                            ShowWindow(
+                                win,
+                                if IsZoomed(win) != 0 {
+                                    SW_RESTORE
+                                } else {
+                                    SW_MAXIMIZE
+                                },
+                            );
+                        } else if hit == Hide {
+                            a.floating(false);
+                        } else if hit == ScopeExpand {
                             a.floating(false);
                             a.action(Scopes);
                         } else {

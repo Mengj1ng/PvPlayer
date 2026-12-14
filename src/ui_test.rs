@@ -84,7 +84,8 @@ fn frame_probe(app: &mut App) -> [[u8; 4]; 3] {
         .output
         .as_ref()
         .unwrap();
-    let rgb = [shot.w / 8, shot.w / 2, shot.w * 7 / 8].map(|x| shot.at(x, shot.h / 2));
+    let rgb = [shot.w / 8, shot.w / 2, shot.w * 7 / 8]
+        .map(|x| shot.at(x, shot.h / if app.session.seq.is_some() { 4 } else { 2 }));
     eprintln!("rendered {rgb:?} {:?}", app.v.sample);
     app.event(WM_KEYUP, 88, 0);
     rgb
@@ -192,6 +193,20 @@ fn review_tools(app: &mut App, dir: &std::path::Path) {
             wait_for(app, |a| a.session.scopes.layout_for_test() == target);
         }
         eprintln!("NATIVE_LAYOUTS 4 -> 2 -> 1 -> 4");
+        if std::env::var_os("MPLAYER_TEST_FRAMES").is_some() {
+            let px = |i: i32| (i as f32 * app.v.scale).round() as isize;
+            let pt = px(right - 69) | (px(y + 42 + 13) << 16);
+            for i in 0..2 {
+                app.event(WM_MOUSEMOVE, 0, pt);
+                app.event(WM_LBUTTONDOWN, 1, pt);
+                app.event(WM_LBUTTONUP, 0, pt);
+                let prev = app.session.scopes.revision;
+                wait_for(app, |a| a.session.scopes.revision > prev + 4);
+                if i == 0 {
+                    render(app, "controls");
+                }
+            }
+        }
         app.v.mouse = (-1, -1);
         let prev = app.session.scopes.revision;
         wait_for(app, |a| a.session.scopes.revision > prev + 2);
@@ -226,6 +241,9 @@ fn review_tools(app: &mut App, dir: &std::path::Path) {
         render(app, "histogram");
         app.action(ScopeSelect(0));
         render(app, "basic");
+        app.action(ScopeSelect(1));
+        render(app, "wave-hd");
+        render(app, "detached");
         app.action(ScopeSelect(0));
         app.event(WM_KEYUP, 88, 0);
     }
@@ -287,7 +305,10 @@ fn render(app: &mut App, name: &str) {
         if name.starts_with("live-") {
             app.session.scopes.paint_test(&c, app.v.viewport());
         }
-        if matches!(name, "review" | "scopes" | "vector" | "histogram" | "basic") {
+        if matches!(
+            name,
+            "review" | "scopes" | "vector" | "histogram" | "basic" | "wave-hd"
+        ) {
             let shot = app
                 .session
                 .monitor
@@ -306,7 +327,18 @@ fn render(app: &mut App, name: &str) {
             }
             c.bitmap(app.v.viewport(), shot.w as i32, shot.h as i32, &bgra);
         }
-        app.v.paint(&c, &app.session);
+        if name == "detached" {
+            let mut v = View {
+                w: size.0,
+                h: size.1,
+                scale: 1.,
+                detached: true,
+                ..View::default()
+            };
+            v.scope_dock(&c, &app.session, R(0, 0, size.0, size.1));
+        } else {
+            app.v.paint(&c, &app.session);
+        }
         if let Some(out) = std::env::var_os("MPLAYER_TEST_FRAMES") {
             c.save_frame(PathBuf::from(out).join(format!("{name}-{}x{}.bgr", size.0, size.1)));
         }
@@ -508,6 +540,119 @@ fn app_reference() {
 fn hidden_window() {
     run_hidden(None);
 }
+
+fn check_sequences(app: &mut App) {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("samples/sequence");
+    if !dir.is_dir() {
+        return;
+    }
+    app.session.pause_on_start = true;
+    for ext in ["png16", "half", "float", "png8"] {
+        let suffix = if ext.starts_with("png") { "png" } else { "exr" };
+        let file = dir.join(format!("渲染, shot.{ext}.1001.{suffix}"));
+        let at = Instant::now();
+        app.session.open(vec![file]);
+        wait_for(app, |a| {
+            !a.session.loading
+                && (!a.session.error.is_empty()
+                    || a.session.ready
+                        && a.session.settled()
+                        && a.session.st.pause
+                        && a.session.st.w > 0)
+        });
+        let t = &app.session.st;
+        eprintln!(
+            "SEQ {ext} {} {} {} {} fps={} dur={} first={}ms error={:?}",
+            t.pix,
+            t.alpha,
+            t.gamma,
+            t.codec,
+            t.fps,
+            t.dur,
+            at.elapsed().as_millis(),
+            app.session.error
+        );
+        assert!(app.session.ready);
+        assert_eq!(app.session.seq.as_ref().unwrap().files.len(), 24);
+        app.session.backdrop(Backdrop::Black);
+        let rgb = frame_probe(app);
+        eprintln!(
+            "SEQ samples {ext} {rgb:?} target={} / {} {} premul={}",
+            app.session.st.out_gamma,
+            app.session.st.out_prim,
+            app.session.st.gamma,
+            app.session.st.alpha
+        );
+        assert_eq!(app.session.st.fps, 24.);
+        for (p, expected) in rgb
+            .into_iter()
+            .zip([0, if suffix == "png" { 59 } else { 85 }, 118])
+        {
+            assert!(
+                p[..3].iter().all(|v| v.abs_diff(expected) <= 2),
+                "{ext} {p:?}"
+            );
+        }
+        app.session.seek(0.5);
+        wait_for(app, |a| {
+            a.session.settled() && (a.session.st.time() - 0.5).abs() < 0.021
+        });
+        app.action(ChannelView(inspect::Channel::AlphaOnly));
+        let alpha = frame_probe(app);
+        eprintln!("SEQ alpha {ext} {alpha:?}");
+        for (p, expected) in alpha.into_iter().zip([0, 128, 255]) {
+            assert!(p[..3].iter().all(|v| v.abs_diff(expected) <= 1));
+        }
+        app.action(ChannelView(inspect::Channel::Rgb));
+        let rgb = frame_probe(app);
+        eprintln!("SEQ raw {ext} {rgb:?}");
+        app.action(ChannelView(inspect::Channel::Composite));
+    }
+    app.session.stop();
+    app.session.pause_on_start = false;
+    app.session.open(vec![dir.with_file_name("h264-aac.mp4")]);
+    wait_for(app, |a| {
+        a.session.ready && a.session.st.audio == "aac" && a.session.st.pos > 0.05
+    });
+    assert!(app.session.seq.is_none());
+    app.session.stop();
+    let dir = dir.with_file_name("seqbench");
+    if !dir.is_dir() {
+        return;
+    }
+    for file in ["half.1001.exr", "float.1001.exr", "png16.1001.png"] {
+        if !dir.join(file).exists() {
+            continue;
+        }
+        let open = Instant::now();
+        app.session.open(vec![dir.join(file)]);
+        wait_for(app, |a| {
+            a.session.ready && a.session.st.w > 0 && a.session.st.pos > 0.01
+        });
+        let first = open.elapsed().as_millis();
+        wait_for(app, |a| a.session.st.pos >= 2.8 || a.session.st.eof);
+        let elapsed = open.elapsed().as_millis();
+        let st = &app.session.st;
+        assert!(st.pos >= 2.8);
+        let (drops, decode, w) = (st.drops, st.decoder_drops, st.w);
+        app.session.m.set("pause", &Value::Flag(true));
+        wait_for(app, |a| a.session.st.pause);
+        let mut seeks = Vec::new();
+        for target in [0.5, 1.75, 0.25, 2., 1.] {
+            let now = Instant::now();
+            app.session.seek(target);
+            wait_for(app, |a| {
+                a.session.settled() && (a.session.st.time() - target).abs() < 0.0209
+            });
+            seeks.push(now.elapsed().as_millis());
+        }
+        eprintln!(
+            "SEQPERF {file} w={w} first={first}ms end={elapsed}ms drop={drops} dec={decode} seek={seeks:?}"
+        );
+        app.session.stop();
+    }
+}
+
 fn run_hidden(reference: Option<PathBuf>) {
     unsafe {
         let mut token = 0;
@@ -551,6 +696,14 @@ fn run_hidden(reference: Option<PathBuf>) {
         let mut app = App::create(hwnd).unwrap();
         if let Some(path) = reference {
             realtime(&mut app, path);
+            drop(app);
+            DestroyWindow(hwnd);
+            GdiplusShutdown(token);
+            return;
+        }
+        if std::env::var_os("PV_SEQ_ONLY").is_some() {
+            app.session.m.request_log_messages("warn");
+            check_sequences(&mut app);
             drop(app);
             DestroyWindow(hwnd);
             GdiplusShutdown(token);
@@ -628,6 +781,10 @@ fn run_hidden(reference: Option<PathBuf>) {
             let dialog = FindWindowExW(null_mut(), null_mut(), cls.as_ptr(), null());
             assert!(!dialog.is_null());
             assert_eq!(GetWindow(dialog, GW_OWNER), hwnd);
+            for active in [0, 1] {
+                SendMessageW(dialog, WM_NCACTIVATE, active, 0);
+                assert_eq!(SendMessageW(dialog, WM_NCPAINT, 1, 0), 0);
+            }
             let original_theme = skin::current().dark;
             if fkey == 116 {
                 SendMessageW(dialog, WM_KEYDOWN, 9, 0);
@@ -665,7 +822,24 @@ fn run_hidden(reference: Option<PathBuf>) {
         app.apply_prefs(initial, false);
         wait_for(&mut app, |a| a.session.m.sets_waiting() == 0);
         assert_eq!(app.session.m.setting_errors(), 0);
-        do_click(&mut app, Info);
+        assert!(
+            !app.v
+                .hits
+                .iter()
+                .any(|(r, act)| r.1 > app.v.h - 84
+                    && matches!(act, Open | Options(_) | Info | Alpha))
+        );
+        app.shortcut(66, false, true, false, false);
+        assert!(app.v.frameless);
+        app.key(27, false);
+        assert!(!app.v.frameless);
+        app.shortcut(87, false, false, true, false);
+        assert!(app.prefs.flag(prefs::waveform));
+        app.shortcut(87, false, false, true, false);
+        app.shortcut(77, false, false, true, false);
+        assert!(app.v.panel == Panel::Audio);
+        app.shortcut(77, false, false, true, false);
+        app.key(9, false);
         assert!(app.v.panel == Panel::Media);
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("samples");
         app.session.open(vec![dir.join("missing-file.mov")]);
@@ -752,8 +926,12 @@ fn run_hidden(reference: Option<PathBuf>) {
         app.last_move = Instant::now() - Duration::from_millis(2500);
         app.tick();
         assert!(!app.v.hidden);
+        app.event(WM_MOUSEMOVE, 0, 200 | (148 << 16));
         app.last_move = Instant::now() - Duration::from_millis(3100);
+        app.event(WM_MOUSEMOVE, 0, 200 | (148 << 16));
         wait_for(&mut app, |a| a.v.hidden);
+        app.event(WM_MOUSEMOVE, 0, 200 | (148 << 16));
+        assert!(app.v.hidden);
         app.event(WM_MOUSEMOVE, 0, 200 | (150 << 16));
         wait_for(&mut app, |a| !a.v.hidden && a.v.slide == 0.);
         app.key(27, false);
@@ -882,7 +1060,8 @@ fn run_hidden(reference: Option<PathBuf>) {
             wait_for(&mut app, |a| {
                 a.session.use_proxy && !a.session.studio.busy()
             });
-            assert_eq!(app.v.deck, 94);
+            assert_eq!(app.v.deck, 30);
+            assert!(app.v.panel == Panel::Audio);
             render(&mut app, "waveform");
             app.session.begin_drag();
             app.v.drag = Seek;
@@ -1035,6 +1214,8 @@ fn run_hidden(reference: Option<PathBuf>) {
         });
         assert_eq!(app.session.st.hw, original_hw);
         review_tools(&mut app, &dir);
+        app.apply_prefs(prefs::Prefs::default(), false);
+        check_sequences(&mut app);
         drop(app);
         DestroyWindow(hwnd);
         GdiplusShutdown(token);

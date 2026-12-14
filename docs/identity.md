@@ -16,7 +16,7 @@
 |标志底色|#113E76|#113E76|
 |播放三角|#FFFFFF|#FFFFFF|
 
-窗口和菜单保持平面填充。按钮用三次贝塞尔段过渡到直边。Windows 管理系统文件选择器。示波器固定使用暗色底和原版刻度，避免主题切换改变轨迹对比度。监看图表按原生 DPI 栅格化，面板使用系统 Segoe UI 字体，缺失时回退到 ImGui 内置字体。
+窗口和菜单保持平面填充。按钮用三次贝塞尔段过渡到直边。Windows 管理系统文件选择器。示波器固定使用暗色底和原版刻度，避免主题切换改变轨迹对比度。监看图表按原生 DPI 栅格化，控件使用系统 Segoe UI，并根据语言为中、日、韩字形合并微软雅黑、游ゴシック和 Malgun Gothic。缺失语言字体可能导致缺字。
 
 ## 字体与动画
 
@@ -33,8 +33,14 @@
 
 ## 图标
 
-遵照 [Ant Design 的 Agent 指南](https://ant.design/docs/react/for-agents-cn.md)和 [antd 技能](https://raw.githubusercontent.com/ant-design/ant-design-cli/main/skills/antd/SKILL.md)，查阅 CLI 的 Icon API、示例与设计规范。[图标文档](https://ant.design/components/icon-cn/)说明了独立图标包及主题命名。项目使用 Rust Win32，由官方 @ant-design/icons-svg 4.6.0 的 47 个矢量图形生成 GDI+ 路径。主播放键与置顶选中状态使用 Filled，其余以 Outlined 为主。停止方块和 Alpha 棋盘格保留行业通用形状。
+0.8 参照 [Argus 的图标映射与线宽](https://github.com/Ray-lea/Argus/blob/acddf326d76863180b2b4ccaf1eb55c910cc7e91/src-gpui/src/frontend/assets.rs)，使用 [GPUI Kit 1.0.0](https://crates.io/crates/gpui-kit/1.0.0) 和配套 [gpui-kit-assets](https://crates.io/crates/gpui-kit-assets/1.0.0) 内的 Lucide 1.43.0 图标。程序工具栏、设置与菜单共享 48 个不同的 SVG。播放、暂停、快进退和停止使用实心路径，其余为圆头、圆角连接，24 单位网格上线宽为 1.875。品牌标志、格式角标和示波器信号图形单独保留。
 
-标题区 11–16，菜单 15，选项分类 16，常规控制 18–20，主播放符号 24。命中区独立于图形尺寸。源码中的 assets/ant-icons.rs 已生成，用户播放和常规 Rust 构建均无需 Node。刷新资源时让 Node 可以解析 @ant-design/icons-svg@4.6.0 与 svgpath@2.6.0，再运行 node scripts/import-icons.cjs 和 cargo fmt。转换器展开相对坐标和圆弧，保留 SVG 填充规则。仅使用 CLI lint 无法验证原生绘制，仍需执行深浅两套界面测试。
+[设计规范](https://github.com/longbridge/gpui-kit/blob/v1.0.0/skills/gpui-kit-design-guides/references/design-guides.md) 的控件层级在现有 Win32 宿主中实现。标题栏工具采用 24 高的紧凑控件、4 间距和 16 图标。底栏采用 32 的操作区，分组间增加 8 的空隙。控件色彩来自 PvPlayer 的蓝色主题。播放键维持主要操作层级，循环状态只改变底色和前景。文件、设置、播放信息和透明底色入口保留在菜单及快捷键中。
+
+### 重新生成图标和尺寸
+
+常规离线构建直接读取已提交的 assets/gpui-icons.rs 和 assets/gpui-scale.rs。需要刷新时，在可访问 crates.io 的 Windows Rust 开发环境中安装 Windows SDK 和 Node 依赖 svgpath@2.6.0。令 Node 可解析该依赖，运行 `./scripts/refresh-ui.ps1`。工具通过 `gpui_kit::assets::AllAssets` 读取清单中的 SVG，通过 `SpacingTokens` 和 `TypographyTokens` 导出尺寸。Kit 的窗口事件循环和 GPU 渲染器不在播放器进程里运行。
+
+无 Windows SDK 的 LLVM-MinGW 构建机可通过 GPUI_SHADERS_DIR 指向同版本 gpui_renderer_d3d11 的预编译着色器，并使用 `-Linker <x86_64-w64-mingw32-clang.exe>`。本机使用系统 D3DCompiler 编译随包 HLSL 的 8 组顶点与像素着色器。资源导出器必须能运行并写出实际 SVG，不能仅凭 Cargo 完成链接判断安装成功。资源更新后核对 notices/Lucide.txt，并检查亮色、深色、四语、最小窗口和操作热区。
 
 菜单和子菜单原位淡入 130 ms。文字、箭头与点击位置固定。普通全屏默认静止 3 秒后收起控制栏，收起约 180 ms，唤回约 135 ms。系统关闭动画或关闭界面动画后直接显示。

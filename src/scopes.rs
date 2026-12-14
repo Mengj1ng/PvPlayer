@@ -26,6 +26,7 @@ struct Input {
     trc: &'static str,
 }
 struct Chart {
+    raster: (usize, usize),
     bins: Vec<[u32; 4]>,
     layout: i32,
     #[cfg(test)]
@@ -187,6 +188,7 @@ impl Scopes {
                     && !data.sample.full
                     && let Some(old) = &self.current
                     && old.layout == 0
+                    && old.raster == data.raster
                     && old.sample.epoch == self.epoch
                     && (old.sample.time - data.sample.time).abs() < 0.18
                 {
@@ -382,11 +384,8 @@ impl App {
         } else {
             &self.v
         };
-        let show = v.panel == Panel::Scopes
-            && !v.hidden
-            && s.ready
-            && s.st.w > 0
-            && unsafe { IsIconic(self.win) == 0 };
+        let show =
+            v.panel == Panel::Scopes && s.ready && s.st.w > 0 && unsafe { IsIconic(self.win) == 0 };
         let settled = s.settled() && !s.scrubbing;
         let scope = &mut s.scopes;
         scope.style = [
@@ -458,6 +457,30 @@ fn vector(cb: f32, cr: f32) -> (f32, f32) {
 fn index(p: f32, n: usize) -> usize {
     (p.clamp(0., 1.) * (n - 1) as f32).round() as usize
 }
+// Match the *single* view even when the operator freezes a quad and enlarges it.
+fn raster(area: R, dpi: i32) -> (usize, usize) {
+    let h = area.3 + 78;
+    let footer = if h >= 325 { 65 } else { 34 };
+    let px = |n: i32| (n as f32 * dpi as f32 / 1000.).round() as usize;
+    (
+        px(area.2 - 70).clamp(180, 2560),
+        px(h - footer - 132).clamp(96, 1440),
+    )
+}
+// A sample occupies its horizontal extent in the source. Split sub-bin energy
+// vertically; never blur a near-black trace into adjacent code values.
+#[inline]
+fn deposit(bin: &mut [f32], (w, h): (usize, usize), x: usize, end: usize, value: f32) {
+    let pos = (1. - value.clamp(0., 1.)) * (h - 1) as f32;
+    let y = pos as usize;
+    let d = pos - y as f32;
+    for u in x..end.max(x + 1) {
+        bin[y * w + u] += 1. - d;
+        if d > 0. && y + 1 < h {
+            bin[(y + 1) * w + u] += d;
+        }
+    }
+}
 fn analyze(shot: Value, sample: Input, renderer: &mut Option<Gpu>) -> Option<Chart> {
     let n = |key| usize::try_from(shot.get(key)?.int()?).ok();
     let (w, h, stride) = (n("w")?, n("h")?, n("stride")?);
@@ -498,8 +521,10 @@ fn analyze(shot: Value, sample: Input, renderer: &mut Option<Gpu>) -> Option<Cha
     }
     let native = gpu.is_some();
     let mut images = std::array::from_fn(|_| Vec::new());
-    let mut wave = vec![0u32; if native { 0 } else { W * H }];
-    let mut parade = vec![0u32; wave.len()];
+    let raster = raster(sample.display.area, sample.display.dpi);
+    let (pw, ph) = raster;
+    let mut wave = vec![0f32; if native { 0 } else { pw * ph }];
+    let mut parade = vec![0f32; wave.len()];
     let mut vectors = vec![0u32; if native { 0 } else { V * V }];
     let levels = if sample.style[0] == 1 || !sample.depth {
         256
@@ -536,10 +561,17 @@ fn analyze(shot: Value, sample: Input, renderer: &mut Option<Gpu>) -> Option<Cha
                 if native {
                     continue;
                 }
-                let u = (x - l) * W / (r - l);
-                wave[index(1. - lum, H) * W + u] += 1;
+                let u = (x - l) * pw / (r - l);
+                let end = (x + skip - l).min(r - l) * pw / (r - l);
+                deposit(&mut wave, raster, u, end, lum);
                 for k in 0..3 {
-                    parade[index(1. - rgb[k], H) * W + k * (W / 3) + u / 3] += 1;
+                    deposit(
+                        &mut parade,
+                        raster,
+                        (k * pw + u) / 3,
+                        (k * pw + end) / 3,
+                        rgb[k],
+                    );
                     bins[index(rgb[k], levels)][k] += 1;
                 }
                 bins[index(lum, levels)][3] += 1;
@@ -554,24 +586,38 @@ fn analyze(shot: Value, sample: Input, renderer: &mut Option<Gpu>) -> Option<Cha
         layout = n;
     } else {
         images = backgrounds().clone();
-        for (i, bin) in [&wave, &parade, &vectors].into_iter().enumerate() {
-            let (width, height) = if i == 2 { (V, V) } else { (W, H) };
-            // Convolve density, never the measurements. Separable kernels keep
-            // a single bright highlight visible without joining distant traces.
-            let mut buf = vec![0f32; width * height];
-            let kernel: &[f32] = if i == 2 {
-                &[1., 0.84, 0.57, 0.33, 0.16, 0.065, 0.021, 0.005]
+        let mut grid = (BASE | 0xff000000).to_le_bytes().repeat(pw * ph);
+        crate::oxi::draw_grid(&mut grid, pw as u32, ph as u32, 12, 8, [140, 122, 102, 48]);
+        crate::oxi::draw_grid(&mut grid, pw as u32, ph as u32, 6, 4, [169, 153, 136, 70]);
+        images[0] = grid.clone();
+        images[1] = grid;
+        let density = (ph as f32 * sample.gain / (b - t).div_ceil(skip) as f32).clamp(0.1, 4.);
+        for (i, bin) in [wave, parade].into_iter().enumerate() {
+            let norm = if i == 0 {
+                density * 1.45
             } else {
-                &[1., 0.80, 0.42, 0.14, 0.03]
+                density * 0.75
             };
+            for (j, v) in bin.into_iter().enumerate().filter(|(_, n)| *n > 0.) {
+                let col = if i == 0 {
+                    0xc0f4ff
+                } else {
+                    RGB[(j % pw * 3) / pw]
+                };
+                let power = (v * norm).ln_1p();
+                glow(&mut images[i], j, col, power / (power + 1.15));
+            }
+        }
+        {
+            let bin = &vectors;
+            let (width, height) = (V, V);
+            let mut buf = vec![0f32; width * height];
+            let kernel: &[f32] = &[1., 0.84, 0.57, 0.33, 0.16, 0.065, 0.021, 0.005];
             let radius = kernel.len() - 1;
-            let channel = if i == 1 { width / 3 } else { width };
             for (j, &hits) in bin.iter().enumerate().filter(|(_, n)| **n > 0) {
                 let x = j % width;
                 for dx in x.saturating_sub(radius)..=(x + radius).min(width - 1) {
-                    if dx / channel == x / channel {
-                        buf[j - x + dx] += hits as f32 * kernel[dx.abs_diff(x)];
-                    }
+                    buf[j - x + dx] += hits as f32 * kernel[dx.abs_diff(x)];
                 }
             }
             let norm = (width * height) as f32 * sample.gain / count.max(1) as f32;
@@ -584,13 +630,9 @@ fn analyze(shot: Value, sample: Input, renderer: &mut Option<Gpu>) -> Option<Cha
                 if power == 0. {
                     continue;
                 }
-                let col = match i {
-                    1 => RGB[x / channel],
-                    2 => vector_tint(x, y, sample.wide),
-                    _ => 0xc0f4ff,
-                };
+                let col = vector_tint(x, y, sample.wide);
                 let energy = (power * norm).ln_1p();
-                glow(&mut images[i], j, col, (energy / (energy + 1.3)).min(1.));
+                glow(&mut images[2], j, col, (energy / (energy + 1.3)).min(1.));
             }
         }
         let split = sample.style[1] == 1;
@@ -653,11 +695,21 @@ fn analyze(shot: Value, sample: Input, renderer: &mut Option<Gpu>) -> Option<Cha
             None
         },
         image: images,
+        raster,
         low,
         high,
         sample,
         count,
     })
+}
+#[test]
+fn physical_plot_and_trace() {
+    assert_eq!(raster(R(0, 42, 1100, 632), 1000), (1030, 513));
+    assert_eq!(raster(R(0, 42, 1100, 632), 2000), (2060, 1026));
+    let mut grid = vec![0.; 8 * 1024];
+    deposit(&mut grid, (8, 1024), 2, 5, 0.5);
+    assert_eq!(grid.iter().sum::<f32>(), 3.);
+    assert_eq!(grid.iter().filter(|v| **v > 0.).count(), 6);
 }
 fn vector_tint(x: usize, y: usize, wide: bool) -> u32 {
     let (kr, kb) = limits(wide);
@@ -709,7 +761,7 @@ fn backgrounds() -> &'static [Vec<u8>; 4] {
                 crate::oxi::blend_pixel(&mut vector, 4 * j, [153, 139, 125, intensity]);
             }
         }
-        [rect.clone(), rect.clone(), vector, rect]
+        [Vec::new(), Vec::new(), vector, rect]
     })
 }
 fn glow(buf: &mut [u8], i: usize, color: u32, a: f32) {
@@ -733,9 +785,33 @@ impl View {
             1.
         };
         let d = ((1. - p) * 12.).round() as i32;
-        c.text(R(x + 16 + d, y, 112, 44), "色彩监看", -16, c.p.ink, false);
+        let pad = if self.detached { 28 } else { 0 };
+        let buttons = if self.detached { 72 } else { 0 };
+        if self.detached {
+            c.rect(R(x, y, w, 42), c.p.bar);
+            c.logo(x + 23, y + 21, 22);
+            for (i, act) in [Max, Min].into_iter().enumerate() {
+                let cx = x + w - 60 - 36 * i as i32;
+                let col = self.button(c, R(cx - 16, y + 6, 32, 32), act, false);
+                let g = if act == Min {
+                    draw::icons::MINUS
+                } else if self.maximized {
+                    draw::icons::COPY
+                } else {
+                    draw::icons::BORDER
+                };
+                c.glyph(g, cx, y + 22, 13, col);
+            }
+        }
+        c.text(
+            R(x + 16 + pad + d, y, 112, 44),
+            "色彩监看",
+            -16,
+            c.p.ink,
+            false,
+        );
         if w >= 475 {
-            let r = R(x + 96, y + 8, 64, 28);
+            let r = R(x + 96 + pad, y + 8, 64, 28);
             let col = self.button(c, r, ScopeExpand, self.scope_expand);
             c.text(
                 r,
@@ -765,7 +841,7 @@ impl View {
             "实时"
         };
         if w >= 334 {
-            let r = R(x + w - 205, y + 8, 80, 28);
+            let r = R(x + w - 205 - buttons, y + 8, 80, 28);
             let col = self.button(c, r, ScopeGain, state.gain != 0);
             c.text(
                 r,
@@ -775,7 +851,7 @@ impl View {
                 true,
             );
         }
-        let hold = R(x + w - 118, y + 8, 70, 28);
+        let hold = R(x + w - 118 - buttons, y + 8, 70, 28);
         let col = self.button(c, hold, ScopeHold, state.frozen);
         c.circle(
             hold.0 + 9,
@@ -789,10 +865,10 @@ impl View {
         );
         c.text(R(hold.0 + 16, hold.1, 52, 28), status, 12, col, true);
         let col = self.button(c, R(x + w - 40, y + 6, 32, 32), Hide, false);
-        c.glyph(crate::draw::ant::CLOSE, x + w - 24, y + 22, 14, col);
+        c.glyph(crate::draw::icons::CLOSE, x + w - 24, y + 22, 14, col);
         let native = state.native();
         if w >= 405 {
-            let r = R(x + w - 294, y + 8, 85, 28);
+            let r = R(x + w - 294 - buttons, y + 8, 85, 28);
             let col = self.button(c, r, ScopeEngine, state.legacy);
             c.text(
                 r,
@@ -1033,7 +1109,8 @@ fn paint_plot(c: &Canvas, data: &Chart, k: usize, R(x, y, w, h): R, mouse: (i32,
         } else {
             R(x + 36, y + 32, w - 46, h - 47)
         };
-        c.bitmap(r, W as i32, H as i32, &data.image[k]);
+        let (rw, rh) = if k < 2 { data.raster } else { (W, H) };
+        c.bitmap(r, rw as i32, rh as i32, &data.image[k]);
         if k != 3 {
             for (j, l) in ["1023", "768", "512", "256", "0"].iter().enumerate() {
                 if h < 130 && j % 2 == 1 {

@@ -1,0 +1,708 @@
+基本	General	一般	일반
+界面与窗口	Interface & window	表示とウィンドウ	화면 및 창
+鼠标与键盘	Mouse & keys	マウスとキー	마우스 및 키
+常用操作	Mouse & keyboard	マウスとキーボード	마우스 및 키보드
+播放	Playback	再生	재생
+播放行为	Playback	再生動作	재생 동작
+时间线	Timeline	タイムライン	타임라인
+定位与预览	Seeking & preview	シークとプレビュー	탐색 및 미리보기
+字幕	Subtitles	字幕	자막
+显示与排版	Subtitle layout	字幕の表示	자막 표시
+滤镜	Filters	フィルター	필터
+解码与图像处理	Decoding & filters	デコードとフィルター	디코딩 및 필터
+视频	Video	映像	비디오
+色彩与透明通道	Color & alpha	カラーとアルファ	색상 및 알파
+声音	Audio	オーディオ	오디오
+声音与监听	Audio monitoring	オーディオモニター	오디오 모니터링
+快捷键	Shortcuts	ショートカット	단축키
+播放器快捷键	Keyboard shortcuts	キー設定	키보드 단축키
+控制面板	Adjustments	調整	보정
+画面调节	Image adjustments	映像調整	화면 보정
+审片	Review	レビュー	검토
+审片与性能	Review & performance	レビューと性能	검토 및 성능
+文件关联	File types	ファイル関連付け	파일 연결
+文件关联与图标	File types & icons	関連付けとアイコン	파일 연결 및 아이콘
+图像序列	Sequences	連番画像	이미지 시퀀스
+图像序列与色彩解释	Image sequences	連番画像の読み込み	이미지 시퀀스 해석
+智能预览调度	Adaptive preview	自動プレビュー	적응형 미리보기
+掉帧或缓存紧张时复用缩略图	Reuse thumbnails under load	高負荷時はサムネイルを再利用	부하가 높을 때 썸네일 재사용
+镜头色带	Color strip	カラーバー	색상 띠
+播放时自动采样，暂停后加速	Sample faster when paused	一時停止中は高速化	일시 정지 시 더 빠르게 분석
+色带采样上限	Strip samples	サンプル上限	색상 샘플 한도
+短片最多采到每个原始帧	Up to one per source frame	各フレーム最大 1 回	원본 프레임당 최대 1개
+保存帧批注	Save frame notes	注釈を保存	프레임 메모 저장
+仅保存到本地，关闭后停止读写	Local storage only	この端末のみに保存	이 기기에만 저장
+界面语言	Language	言語	언어
+简体中文	简体中文	简体中文	简体中文
+日本語	日本語	日本語	日本語
+无边框模式	Borderless	フレームレス	테두리 없음
+隐藏标题栏 · Ctrl+B，Esc 退出	Ctrl+B to hide title, Esc to exit	Ctrl+B で非表示、Esc で戻る	Ctrl+B로 숨기기, Esc로 종료
+外观	Appearance	外観	테마
+默认跟随 Windows 应用颜色	Match Windows app colors	Windows の配色に合わせる	Windows 앱 색상 사용
+系统	System	自動	시스템
+浅色	Light	ライト	밝게
+深色	Dark	ダーク	어둡게
+界面动画	Motion	アニメーション	애니메이션
+遵循 Windows 减少动态效果设置	Respect Windows motion settings	Windows の設定に従う	Windows 동작 설정 사용
+窗口置顶	Always on top	常に手前に表示	항상 위
+在其他窗口上方播放	Keep above other windows	他のウィンドウより手前に表示	다른 창보다 위에 표시
+显示按钮提示	Tooltips	ヒント	도구 설명
+悬停时显示操作和快捷键	Show actions and shortcuts	操作とキーを表示	동작 및 단축키 표시
+全屏自动隐藏控制栏	Auto-hide controls	操作バーを自動で隠す	컨트롤 자동 숨김
+停止操作后以动画收起控制栏	In fullscreen and borderless mode	全画面とフレームレスで有効	전체 화면 및 테두리 없음 모드
+单击画面播放或暂停	Click to play or pause	クリックで再生と停止	클릭으로 재생 및 일시 정지
+关闭可减少高码率文件的解码负载	Disable to reduce decoding load	オフでデコード負荷を軽減	끄면 디코딩 부하 감소
+关闭后仍可使用空格键	Space always works	スペースキーは常に有効	스페이스바는 항상 사용 가능
+双击画面切换全屏	Double-click for fullscreen	ダブルクリックで全画面	더블 클릭으로 전체 화면
+也可使用 Enter 键	Also available with Enter	Enter でも切り替え	Enter 키로도 전환
+鼠标滚轮	Mouse wheel	ホイール	마우스 휠
+时间线上始终逐帧定位	Timeline always steps by frame	タイムライン上ではコマ送り	타임라인에서는 프레임 이동
+音量	Volume	音量	음량
+跳转	Seek	シーク	이동
+关闭	Off	オフ	끔
+方向键跳转	Arrow key step	矢印キーの移動量	방향키 이동 간격
+左、右方向键的跳转距离	Left and right arrows	左右キーで移動	왼쪽 및 오른쪽 키
+秒	s	秒	초
+自动连续播放	Play next	連続再生	연속 재생
+当前文件结束后播放列表下一项	Continue through playlist	リストの次の項目を再生	목록의 다음 항목 재생
+打开文件后暂停	Pause on open	開いたら一時停止	열 때 일시 정지
+停在第一帧，方便核对素材	Hold the first frame	最初のフレームで停止	첫 프레임에서 정지
+单个文件循环	Repeat one	1 項目をリピート	한 파일 반복
+优先于自动连续播放	Overrides play next	連続再生より優先	연속 재생보다 우선
+播放速度	Speed	再生速度	재생 속도
+切换文件时保留当前速度	Keep speed across files	次のファイルでも速度を維持	다음 파일에도 속도 유지
+显示时间线缩略图	Thumbnails	サムネイルを表示	썸네일 표시
+后台生成关键帧与定点预览	Build previews in background	バックグラウンド生成	백그라운드 미리보기 생성
+拖动时更新主画面	Live scrubbing	ドラッグ中も映像を更新	드래그 중 화면 갱신
+时间显示	Time display	時間表示	시간 표시
+源时码采用摄影机起始标记	Use camera start timecode	カメラの開始タイムコードを使用	카메라 시작 타임코드 사용
+进度	Time	時間	시간
+源时码	Src TC	元 TC	원본 TC
+片内帧	Clip TC	相対 TC	클립 TC
+显示字幕	Show subtitles	字幕を表示	자막 표시
+隐藏时保留已选择的字幕轨	Keep selected track when hidden	非表示でも選択を保持	숨겨도 트랙 선택 유지
+自动加载同名外挂字幕	Load matching subtitles	同名の字幕を読み込む	같은 이름의 자막 로드
+下次打开文件时生效	Applies on next open	次回から有効	다음에 열 때 적용
+字幕缩放	Subtitle scale	字幕サイズ	자막 크기
+调整文字字幕相对大小	Relative text size	文字の相対サイズ	상대 글자 크기
+字幕位置	Position	字幕位置	자막 위치
+调整字幕距画面底部的距离	Distance from bottom	下端からの距離	하단과의 거리
+底部	Bottom	下	하단
+稍高	Raised	少し上	약간 위
+居中	Center	中央	중앙
+硬件解码	Hardware decoding	ハードウェアデコード	하드웨어 디코딩
+下次打开文件时生效，Ctrl+Y 重开	Ctrl+Y to reopen	Ctrl+Y で再読込	Ctrl+Y로 다시 열기
+自动	Auto	自動	자동
+软件	CPU	ソフト	소프트웨어
+去色带	Deband	バンディング除去	디밴딩
+减少渐变断层，增加 GPU 负载	Reduce banding with extra GPU work	GPU 負荷と引き換えに階調を改善	GPU 부하 증가, 계조 개선
+画面锐化	Sharpen	シャープネス	선명도
+原样模式不额外锐化	No added sharpening in original mode	オリジナルではシャープ化なし	원본에는 추가 처리 없음
+原样	Original	原画	원본
+轻微	Light	弱	약하게
+增强	Strong	強	강하게
+输出目标	Output target	出力先	출력 대상
+HDR10 仅用于已开启 HDR 的兼容屏幕	HDR10 requires an active HDR display	HDR10 は HDR 有効時のみ	HDR 디스플레이 필요
+透明背景	Alpha background	透明部分の背景	투명 배경
+用于检查带 Alpha 通道的 MOV	Check transparent media	アルファ付き素材の確認	알파 채널 확인
+棋盘	Grid	格子	격자
+黑	Black	黒	검정
+白	White	白	흰색
+绿	Green	緑	녹색
+画面比例	Aspect ratio	縦横比	화면비
+覆盖素材的显示宽高比	Override display aspect	表示比率を指定	표시 비율 변경
+原始	Native	元の比率	원본
+旋转画面	Rotation	回転	회전
+叠加到源文件的旋转标记	Added to source rotation	元の回転に追加	기존 회전에 추가
+启动音量	Start volume	初期音量	시작 음량
+应用后也会更新当前音量	Also changes current volume	現在の音量にも適用	현재 음량에도 적용
+调节步长	Volume step	音量の調整幅	음량 단계
+上下方向键与音量滚轮	Arrow keys and mouse wheel	上下キーとホイール	위아래 키 및 휠
+声音延迟	Audio delay	音声遅延	오디오 지연
+正值会延后声音，单位为毫秒	Positive values delay audio in ms	正の値で音声を遅延します	양수는 오디오 지연, ms
+亮度	Brightness	明るさ	밝기
+调整黑电平	Black level	黒レベル	블랙 레벨
+对比度	Contrast	コントラスト	대비
+调整明暗对比	Light and shade	明暗差	명암 차이
+饱和度	Saturation	彩度	채도
+调整色彩浓度	Color intensity	色の濃さ	색 강도
+伽马	Gamma	ガンマ	감마
+调整中间调	Midtones	中間調	중간톤
+全屏隐藏延时	Auto-hide delay	非表示までの時間	숨김 지연
+鼠标静止后自动收起播放器控件	Hide controls when pointer is still	マウス静止後に非表示	마우스가 멈추면 숨김
+2 秒	2 s	2 秒	2초
+3 秒	3 s	3 秒	3초
+8 秒	8 s	8 秒	8초
+拖动精度	Scrub precision	ドラッグ精度	드래그 정밀도
+按住 Shift 可逐帧微调	Hold Shift for fine seeking	Shift で微調整	Shift로 미세 조정
+每像素 1 帧	1 px/frame	1 px/コマ	1 px/프레임
+2 像素	2 px	2 px	2 px
+4 像素	4 px	4 px	4 px
+缩略图精度	Preview precision	プレビュー精度	미리보기 정밀도
+悬停立即精确或停稳后精确	Exact on hover or after settling	即時または静止後に正確に表示	즉시 또는 정지 후 정확하게
+自适应	Adaptive	適応	적응형
+精确帧	Exact	正確	정밀
+文字大小	Text size	文字サイズ	글자 크기
+按显示器 DPI 调整	Scaled to monitor DPI	DPI に合わせる	모니터 DPI 기준
+标准	Normal	標準	표준
+中号	Medium	中	중간
+大号	Large	大	크게
+设置密度	Density	表示密度	밀도
+适应小尺寸屏幕	Adapt to smaller displays	小画面に合わせる	작은 화면에 맞춤
+紧凑	Compact	詰める	촘촘하게
+宽松	Relaxed	広め	넓게
+工作区	Workspace	ワークスペース	작업 공간
+打开面板与辅助工具的组合	Panels and tools	パネルとツールの組み合わせ	패널 및 도구 조합
+日常播放	Playback	再生	재생
+专业审片	Review	レビュー	검토
+色彩监看	Scopes	スコープ	스코프
+音频检查	Audio QC	音声検査	오디오 검사
+新文件打开方式	Open files	ファイルを開く方法	파일 열기
+从资源管理器启动时	From File Explorer	エクスプローラーから開く時	탐색기에서 열 때
+多窗口	New	新規	새 창
+复用窗口	Reuse	再利用	재사용
+添加到队列	Queue	追加	목록 추가
+启动检查更新	Check at launch	起動時に更新を確認	시작 시 업데이트 확인
+私有仓库需已登录的 GitHub CLI	Private repos need GitHub CLI login	非公開には GitHub CLI 認証が必要	비공개 저장소는 GitHub CLI 로그인 필요
+检查新版本	Check for updates	更新を確認	업데이트 확인
+打开项目的最新版本页面	Open the latest release	最新リリースを開く	최신 릴리스 열기
+精细同步	Fine sync	同期の微調整	정밀 동기화
+输入 −5000 至 5000 毫秒，叠加至声音延迟	Add −5000 to 5000 ms	遅延に ±5000 ms を加算	지연에 ±5000 ms 추가
+数字直通	Passthrough	パススルー	패스스루
+直通时旁路混音和均衡器，需兼容设备	Bypass mixing and EQ	ミックスと EQ を無効化	믹싱 및 EQ 우회
+HDMI 高清	HDMI HD	HDMI HD	HDMI HD
+监听模式	Monitor mode	モニターモード	모니터 모드
+单声道和声道交换使用双声道输出	Mono and swap require stereo	モノラルと反転はステレオ出力	모노 및 바꾸기는 스테레오 출력
+单声道	Mono	モノラル	모노
+左右交换	Swap L/R	左右反転	좌우 바꿈
+只听左	Left	左のみ	왼쪽만
+只听右	Right	右のみ	오른쪽만
+左右平衡	Balance	バランス	균형
+按比例衰减另一侧	Reduce opposite channel	反対側を減衰	반대 채널 감쇠
+左 100%	L 100%	左 100%	왼쪽 100%
+左 50%	L 50%	左 50%	왼쪽 50%
+右 50%	R 50%	右 50%	오른쪽 50%
+右 100%	R 100%	右 100%	오른쪽 100%
+中置增益	Center gain	センターゲイン	센터 게인
+适用含中置声道的素材	For tracks with a center channel	センターチャンネル使用時	센터 채널 포함 시
+环绕增益	Surround gain	サラウンドゲイン	서라운드 게인
+适用 5.1 / 7.1	For 5.1 and 7.1	5.1 と 7.1 用	5.1 및 7.1
+LFE 增益	LFE gain	LFE ゲイン	LFE 게인
+适用带低频声道的素材	For tracks with LFE	LFE チャンネル使用時	LFE 채널 포함 시
+动态范围压缩	Compression	ダイナミックレンジ圧縮	동적 범위 압축
+控制强弱段落的音量差	Reduce dynamic range	音量差を抑える	음량 차이 감소
+轻度	Mild	弱	약하게
+夜间	Night	夜間	야간
+动态响度归一化	Loudness normalization	ラウドネス正規化	음량 정규화
+使用 EBU R128 滤镜，增加音频延时	EBU R128 adds latency	EBU R128 による遅延あり	EBU R128 지연 추가
+峰值限制器	Peak limiter	ピークリミッター	피크 리미터
+防止均衡、混音后过载	Avoid overload after EQ and mixing	EQ とミックス後の過大入力を防止	EQ와 믹싱 후 과부하 방지
+图示均衡器	Equalizer	イコライザー	이퀄라이저
+十段独立调节，单位 dB	Ten independent bands in dB	10 バンドを個別に調整	10밴드 개별 조절
+增益 · dB	Gain · dB	ゲイン · dB	게인 · dB
+操作预设	Key preset	キープリセット	키 프리셋
+自定义优先于预设	Custom keys take precedence	カスタムキー優先	사용자 키 우선
+剪辑 JKL	JKL edit	JKL 編集	JKL 편집
+响度与频谱	Audio meters	ラウドネスと周波数	음량 및 스펙트럼
+右侧显示源音轨分析 · Shift+M	Source analysis on right · Shift+M	右に音声分析を表示 · Shift+M	오른쪽 원본 분석 · Shift+M
+目标响度	Target loudness	目標ラウドネス	목표 음량
+仅用于对照，不改变播放增益	Reference only, no gain change	参照のみ、ゲイン変更なし	기준값, 게인 변경 없음
+音频波形	Waveform	音声波形	오디오 파형
+沿进度条显示峰值 · Shift+W	Timeline peaks · Shift+W	ピーク表示 · Shift+W	타임라인 피크 · Shift+W
+自动检测切镜	Detect cuts	カット検出	장면 전환 감지
+橙色标记，单击可定位	Click an orange mark to seek	オレンジの印で移動	주황색 표시 클릭으로 이동
+切镜阈值	Cut threshold	検出しきい値	감지 임계값
+越低越灵敏	Lower values increase sensitivity	低いほど高感度	낮을수록 민감
+低	Low	低	낮음
+高	High	高	높음
+逐帧代理	Frame proxy	プロキシ	프레임 프록시
+仅预览使用，源文件不会被修改	Preview only, source unchanged	プレビュー専用、原本を維持	미리보기 전용, 원본 유지
+代理缓存上限	Proxy limit	キャッシュ上限	프록시 한도
+自动清除最早生成的缓存	Remove oldest files first	古いものから削除	오래된 순서로 삭제
+代理位置	Proxy folder	保存先	프록시 위치
+仅清理 PvPlayer 生成的缓存	Clear only PvPlayer cache	PvPlayer のキャッシュのみ削除	PvPlayer 캐시만 정리
+本机缓存	Local	ローカル	로컬
+程序目录	App folder	アプリ内	앱 폴더
+基础直方图	Histogram bins	ヒストグラム階級	히스토그램 구간
+按回读精度选择统计档位	Match readback precision	読取精度に合わせる	읽기 정밀도에 맞춤
+基础直方图通道	Histogram channels	表示チャンネル	히스토그램 채널
+独立亮度或 RGB 监看	Luma or RGB	輝度または RGB	휘도 또는 RGB
+RGB 叠加	RGB mix	RGB 合成	RGB 중첩
+分离	Split	分離	분리
+直方图纵轴	Histogram Y axis	縦軸	히스토그램 Y축
+对数适合观察暗部细节	Log reveals shadow details	対数で暗部を確認	로그로 암부 확인
+对数	Log	対数	로그
+线性	Linear	リニア	선형
+基础视图余辉	Persistence	残光	잔광
+仅平滑显示轨迹，暂停后恢复	Cleared on pause	一時停止で解除	일시 정지 시 해제
+短	Short	短	짧게
+长	Long	長	길게
+画面辅助线	Guides	ガイド	안내선
+叠加在监看区，保留源信号	Overlay without changing source	映像を変えずに重ねる	원본 변경 없이 표시
+安全框	Safe	安全枠	안전 영역
+三分线	Thirds	三分割	삼분할
+组合	Both	両方	모두
+自动识别序列	Detect sequences	連番を自動検出	시퀀스 자동 감지
+按目录、前后缀和编号位数归组	Match folder, name and padding	フォルダー、名前、桁数で判定	폴더, 이름, 자릿수 일치
+序列帧率	Frame rate	フレームレート	프레임 속도
+按渲染或合成项目的帧率解释	Match the source composition	コンポジションに合わせる	컴포지션에 맞춤
+输入传递函数	Input transfer	入力伝達関数	입력 전달 함수
+自动按 EXR 线性、其他 sRGB 解释	Auto uses linear EXR, sRGB otherwise	EXR はリニア、他は sRGB	EXR은 선형, 기타는 sRGB
+Alpha 解释	Alpha type	アルファの解釈	알파 해석
+EXR 默认黑底预乘，PNG 默认直通	EXR premultiplied, PNG straight	EXR は乗算済み、PNG はストレート	EXR은 사전 곱셈, PNG는 직선
+直通	Straight	ストレート	직선
+预乘	Premul	乗算済み	사전 곱셈
+Alpha 合成空间	Blend space	合成空間	합성 공간
+自动随输入，线性合成在显示转换前完成	Linear blends before display transform	リニアでは表示変換前に合成	선형은 디스플레이 변환 전 합성
+显示	Display	表示	표시
+显示变换	Display transform	表示変換	디스플레이 변환
+sRGB 输出使用 Rec.709 原色	sRGB uses Rec.709 primaries	sRGB は Rec.709 原色	sRGB는 Rec.709 원색 사용
+跟随色彩管理	Player	再生設定	플레이어
+帧号不连续	Missing frames	欠番	누락 프레임
+保持上一帧可保留原始时间长度	Hold preserves duration	保持で元の長さを維持	유지 시 재생 시간 보존
+保持	Hold	保持	유지
+跳过	Skip	スキップ	건너뛰기
+报错	Error	エラー	오류
+前向缓存	Read-ahead cache	先読みキャッシュ	미리 읽기 캐시
+仅对图像序列生效，另有一半用于回看	Sequences only, half extra for rewind	連番専用、逆方向に半分追加	시퀀스 전용, 뒤로 절반 추가
+选择视频及音频格式，管理文件图标	Choose file types and icons	形式とアイコンを選択	형식 및 아이콘 선택
+管理关联	Manage types	関連付けを管理	연결 관리
+系统默认应用	Default apps	既定のアプリ	기본 앱
+由 Windows 确认默认应用	Confirm choices in Windows	Windows で設定	Windows에서 확인
+打开系统设置	Open settings	設定を開く	설정 열기
+预读时长	Read-ahead time	先読み時間	미리 읽기 시간
+调整文件解复用预读目标	Demuxer read-ahead target	デマルチプレクサーの先読み	디먹서 미리 읽기
+1.5 秒	1.5 s	1.5 秒	1.5초
+6 秒	6 s	6 秒	6초
+反交错	Deinterlace	インターレース解除	디인터레이스
+按素材场序处理隔行画面	Use source field order	素材のフィールド順を使用	원본 필드 순서 사용
+关	Off	オフ	끔
+开	On	オン	켬
+音画同步	A/V sync	映像と音声の同期	오디오 및 영상 동기화
+一般使用音频时钟，校片可选显示同步	Choose audio or display clock	音声または表示に同期	오디오 또는 화면에 동기화
+音频	Audio	音声	오디오
+重采样	Resample	再標本化	리샘플
+调速	Speed	速度	속도
+丢帧	Drop	コマ落ち	드롭
+时间插值	Interpolation	フレーム補間	프레임 보간
+仅在显示同步下有效，逐帧审片建议关闭	Display sync only, disable for QC	表示同期のみ、検査時はオフ	화면 동기화 전용, 검토 시 끄기
+放大算法	Upscaling	拡大処理	확대 방식
+高阶滤镜需要更多 GPU 资源	Advanced filters use more GPU	高品質設定では負荷が増加	고급 필터는 GPU 부하 증가
+双线性	Bilinear	バイリニア	이중 선형
+双三次	Bicubic	バイキュービック	바이큐빅
+样条	Spline	スプライン	스플라인
+缩小算法	Downscaling	縮小処理	축소 방식
+缩小高分辨率素材时使用	Reduce high resolution sources	高解像度の縮小用	고해상도 축소용
+色度重建	Chroma scaling	色差補間	색차 보간
+控制 4:2:0 和 4:2:2 的色度放大	Upsample 4:2:0 and 4:2:2	4:2:0 と 4:2:2 の色差を拡大	4:2:0 및 4:2:2 색차 확대
+默认	Default	既定	기본
+解复用缓存大小上限	Maximum demuxer cache	キャッシュの上限	디먹서 캐시 한도
+后向缓存	Back buffer	後方キャッシュ	이전 캐시
+用于回看与定位	For rewind and seeking	巻き戻しとシーク用	되감기 및 탐색
+HDR 色调映射	HDR tone mapping	HDR トーンマッピング	HDR 톤 매핑
+输出动态范围低于素材时生效	For lower dynamic range displays	出力のレンジが狭い時に使用	출력 범위가 좁을 때
+色域映射	Gamut mapping	色域マッピング	색역 매핑
+处理目标色域外的颜色	Handle out-of-gamut colors	色域外の色を処理	색역 밖 색상 처리
+感知	Perceptual	知覚的	지각
+相对	Relative	相対	상대
+裁切	Clip	クリップ	클립
+HDR 动态峰值检测	HDR peak detection	HDR ピーク検出	HDR 피크 감지
+开启可能增加 GPU 开销	May increase GPU load	GPU 負荷が増加します	GPU 부하 증가 가능
+抖动目标位深	Dither bit depth	ディザ深度	디더링 비트 심도
+按显示链路选择输出位深	Match display bit depth	表示機器の深度に合わせる	디스플레이에 맞춤
+HDR10 峰值亮度	HDR10 peak luminance	HDR10 ピーク輝度	HDR10 최대 휘도
+仅适用于 HDR10 输出，单位 nit	HDR10 output in nits	HDR10 出力用、単位 nit	HDR10 출력 전용, 니트
+画面缩放	Zoom	ズーム	확대
+只改变显示比例，可能裁切画面	Display only, may crop edges	表示のみ、端が切れる場合あり	표시만 변경, 가장자리 잘릴 수 있음
+填满画面	Fill view	画面を埋める	화면 채우기
+保持比例，按需裁掉画面边缘	Crop while retaining aspect ratio	比率を保って切り抜く	비율 유지 및 가장자리 자르기
+显示输出范围	RGB range	出力レンジ	RGB 범위
+桌面通常使用全范围 RGB	Normally full on desktop	通常の PC はフルレンジ	데스크톱은 일반적으로 전체
+全范围	Full	フル	전체
+有限	Limited	制限	제한
+输出设备	Output device	出力デバイス	출력 장치
+按设备 ID 记忆，支持热插拔	Remember device ID, hot-plug enabled	機器 ID を記憶、接続変更に対応	장치 ID 기억, 핫플러그 지원
+系统默认	Default	既定	기본
+设备与格式	Device and format	デバイスと形式	장치 및 형식
+更新设备列表和实际输出参数	Refresh devices and current output	デバイス一覧と現在の出力を更新	장치 목록 및 출력 갱신
+刷新设备	Refresh	更新	새로 고침
+输出声道	Channels	出力チャンネル	출력 채널
+保留布局或强制混音，重开音轨生效	Keep or mix on track reopen	再読込時にミックス	트랙 다시 열 때 적용
+立体声	Stereo	ステレオ	스테레오
+输出采样率	Sample rate	サンプルレート	샘플 속도
+单位 kHz，实际取决于音频设备	In kHz, depends on device	機器によって異なります、kHz	장치에 따라 다름, kHz
+音频采样格式	Sample format	サンプル形式	샘플 형식
+重启播放器后按设备能力协商	Negotiate on restart	再起動時に決定	재시작 후 협상
+浮点	Float	浮動小数	부동 소수
+WASAPI 独占输出	Exclusive WASAPI	WASAPI 排他	WASAPI 단독
+可能阻止其他程序发声，重开设备后生效	May block audio in other apps	他のアプリの音声に影響	다른 앱 소리 차단 가능
+混音防削波	Prevent clipping	クリッピング防止	클리핑 방지
+降低多声道合并为立体声时的溢出风险	Protect stereo downmix	ステレオ変換時の過大入力を防止	스테레오 다운믹스 보호
+回放增益	ReplayGain	再生ゲイン	재생 게인
+基于文件内的 ReplayGain 标签	Use embedded ReplayGain tags	ReplayGain タグを使用	ReplayGain 태그 사용
+按曲目	Track	曲単位	트랙
+按专辑	Album	アルバム	앨범
+音频缓冲	Audio buffer	音声バッファ	오디오 버퍼
+单位毫秒，低缓冲适合定位	Lower ms for faster seeks	短いほどシークが速い、ms	낮을수록 빠른 탐색, ms
+无缝音频衔接	Gapless playback	ギャップレス再生	끊김 없는 재생
+仅对兼容音频参数的连续播放有效	For compatible tracks only	互換性のある音源のみ	호환 트랙 전용
+弱	Weak	弱	약함
+开启	On	オン	켬
+字幕同步	Subtitle delay	字幕の遅延	자막 지연
+单位毫秒，负值提前显示	Negative ms show earlier	負の値で早める、ms	음수는 빠르게, ms
+字幕水平对齐	Alignment	字幕の配置	자막 정렬
+适用于文本字幕	Text subtitles only	テキスト字幕用	텍스트 자막 전용
+居左	Left	左	왼쪽
+居右	Right	右	오른쪽
+字幕描边	Outline	縁取り	윤곽선
+ASS 内嵌样式可能优先生效	Embedded ASS styles may override	ASS のスタイルが優先される場合あり	ASS 내장 스타일 우선 가능
+无	None	なし	없음
+细	Thin	細	얇게
+粗	Thick	太	두껍게
+字幕柔化	Soft edges	字幕をぼかす	자막 부드럽게
+轻微柔化文字边缘	Soften text edges	文字の縁を滑らかにする	글자 가장자리 부드럽게
+中等	Medium	中	중간
+示波器刷新上限	Scope refresh limit	最大更新頻度	스코프 갱신 한도
+根据播放负载自适应降频	Reduce frequency under load	高負荷時は自動で低下	부하 시 자동 감소
+示波器回读	Scope readback	スコープ読取精度	스코프 읽기
+高精度优先使用 16 位，暂停始终优先 16 位	Prefer 16-bit when paused	停止中は 16 ビット優先	일시 정지 시 16비트 우선
+16 位	16-bit	16 ビット	16비트
+8 位	8-bit	8 ビット	8비트
+示波器平滑	Scope anti-aliasing	アンチエイリアス	스코프 앤티앨리어싱
+播放时抗锯齿质量，暂停使用高质量	High quality when paused	停止中は高品質	일시 정지 시 고품질
+性能	Fast	速度	속도
+均衡	Balanced	標準	균형
+精细	Fine	精細	정밀
+示波器文字大小	Scope text size	スコープ文字サイズ	스코프 글자 크기
+按屏幕 DPI 原生绘制	Render at native DPI	画面 DPI に合わせる	화면 DPI에 맞춤
+较大	Larger	大きめ	크게
+变速保持音调	Preserve pitch	ピッチを維持	음높이 유지
+改变播放速度时修正音调	Correct pitch as speed changes	速度変更時に音程を補正	속도 변경 시 음높이 보정
+播放或暂停	Play or pause	再生と一時停止	재생 또는 일시 정지
+上一帧	Previous frame	前のコマ	이전 프레임
+下一帧	Next frame	次のコマ	다음 프레임
+静音	Mute	ミュート	음소거
+定位	Seek	移動	탐색
+新建批注	New note	注釈を追加	메모 추가
+音轨	Audio track	音声トラック	오디오 트랙
+播放列表	Playlist	プレイリスト	재생 목록
+选项	Settings	設定	설정
+系统默认设备	System default	システムの既定	시스템 기본 장치
+解码方式将在下次打开时生效  ·  Ctrl+Y 重开	Reopen with Ctrl+Y to apply	Ctrl+Y で適用	Ctrl+Y로 다시 열어 적용
+采样格式将在重启 PvPlayer 后生效	Restart to apply format	再起動で適用	재시작 시 형식 적용
+正在刷新设备	Refreshing devices	デバイスを更新中	장치 새로 고침 중
+当前分类已重置，应用后保存	Category reset, apply to save	項目をリセット、適用で保存	범주 초기화, 적용 시 저장
+全部重置，应用后保存	Reset all, apply to save	全項目をリセット、適用で保存	전체 초기화, 적용 시 저장
+已应用	Applied	適用済み	적용됨
+搜索设置	Find settings	設定を検索	설정 검색
+恢复全部默认	Reset all	すべてリセット	모두 초기화
+设备离线 · 系统默认	Device offline · Default	オフライン · 既定	오프라인 · 기본값
+按下新键	Press a key	キーを押す	키 입력
+没有匹配的选项	No settings found	該当する設定なし	일치하는 설정 없음
+PvPlayer    /    偏好设置	PvPlayer    /    Settings	PvPlayer    /    設定	PvPlayer    /    설정
+搜索结果	Results	検索結果	검색 결과
+重置此分类	Reset section	項目をリセット	범주 초기화
+取消	Cancel	キャンセル	취소
+应用	Apply	適用	적용
+确定	OK	OK	확인
+关闭字幕	Hide subtitles	字幕を隠す	자막 끄기
+加载字幕	Load subtitles	字幕を読み込む	자막 열기
+没有可用音轨	No audio tracks	音声なし	오디오 트랙 없음
+打开色彩测试片	Open color chart	テストチャートを開く	색상 차트 열기
+Rec.709 · 有限范围	Rec.709 · Limited	Rec.709 · 制限	Rec.709 · 제한
+Rec.709 · 全范围	Rec.709 · Full	Rec.709 · フル	Rec.709 · 전체
+BT.2020 · PQ 阶梯	BT.2020 · PQ steps	BT.2020 · PQ 階調	BT.2020 · PQ 계단
+BT.2020 · HLG 阶梯	BT.2020 · HLG steps	BT.2020 · HLG 階調	BT.2020 · HLG 계단
+监看 LUT	Monitor LUT	モニター LUT	모니터 LUT
+通道与取样	Channels & sampler	チャンネルと測定	채널 및 샘플
+合成	Composite	合成	합성
+仅 Alpha · 灰度	Alpha only	アルファのみ	알파만
+仅 RGB · 忽略透明度	RGB only	RGB のみ	RGB만
+自动解释	Auto detect	自動判定	자동 감지
+按直通合成	Straight alpha	ストレート	직선 알파
+按预乘合成	Premultiplied alpha	乗算済み	사전 곱셈 알파
+暂停后取样	Pause and sample	停止して測定	정지 후 샘플
+载入 3D LUT	Load 3D LUT	3D LUT を開く	3D LUT 열기
+启用监看 LUT	Enable LUT	LUT を使用	LUT 사용
+卸载 LUT	Remove LUT	LUT を解除	LUT 제거
+选择对比视频 B	Choose clip B	映像 B を選択	B 영상 선택
+左右并排	Side by side	左右比較	나란히
+绝对差值 · RGB	RGB difference	RGB 差分	RGB 차이
+划像 · 拖动分界线	Wipe · drag divider	ワイプ比較	와이프 비교
+仅看 A	A only	A のみ	A만
+仅看 B	B only	B のみ	B만
+瞬切 A / B	Switch A/B	A/B 切替	A/B 전환
+设置 B 偏移帧数	B frame offset	B のオフセット	B 프레임 오프셋
+结束对比	End comparison	比較を終了	비교 종료
+添加或编辑当前帧	Edit current frame note	現在の注釈を編集	현재 프레임 메모 편집
+导出原片帧 · 时码与批注 PNG	Export frame with notes	注釈付きフレームを書き出す	메모 포함 프레임 내보내기
+导出 CSV	Export CSV	CSV 出力	CSV 내보내기
+清除该片批注	Clear clip notes	注釈を消去	메모 지우기
+独立监看窗口	Float scopes	スコープを分離	스코프 분리
+双片对比	Compare clips	映像比較	영상 비교
+帧批注	Frame notes	注釈	프레임 메모
+分析与代理	Analysis & proxies	解析とプロキシ	분석 및 프록시
+逐帧代理预览	Proxy preview	プロキシ再生	프록시 미리보기
+清空预览、代理与色带缓存	Clear preview caches	プレビューキャッシュを消去	미리보기 캐시 지우기
+播放诊断	Diagnostics	再生診断	재생 진단
+审片设置	Review settings	レビュー設定	검토 설정
+导出当前源画面	Export source frame	元のフレームを保存	원본 프레임 저장
+导出显示画面	Export displayed frame	表示フレームを保存	표시 프레임 저장
+设定起点	Set in	開始点	시작점 지정
+设定止点	Set out	終了点	끝점 지정
+清除区段	Clear range	区間を解除	구간 해제
+区段循环	Loop range	区間リピート	구간 반복
+暂无视频轨	No video track	映像なし	영상 트랙 없음
+添加帧批注	Add note	注釈を追加	메모 추가
+章节	Chapters	チャプター	챕터
+打开文件	Open file	ファイルを開く	파일 열기
+打开	Open	開く	열기
+打开文件夹	Open folder	フォルダーを開く	폴더 열기
+重新打开	Reopen	再読込	다시 열기
+关闭播放	Stop	再生終了	정지
+暂停	Pause	一時停止	일시 정지
+上一个文件	Previous file	前のファイル	이전 파일
+下一个文件	Next file	次のファイル	다음 파일
+转到时间码	Go to timecode	タイムコードへ移動	타임코드 이동
+单个循环	Repeat one	リピート	한 곡 반복
+章节与书签	Chapters & bookmarks	チャプターとブックマーク	챕터 및 북마크
+切换时间显示	Time display	時間表示	시간 표시
+播放设置	Playback settings	再生設定	재생 설정
+选择字幕	Select subtitles	字幕を選択	자막 선택
+提前 0.5 秒	Earlier 0.5 s	0.5 秒早める	0.5초 빠르게
+延后 0.5 秒	Later 0.5 s	0.5 秒遅らせる	0.5초 느리게
+重置同步	Reset sync	同期をリセット	동기화 초기화
+字幕设置	Subtitle settings	字幕設定	자막 설정
+选择图像	Video track	映像トラック	영상 트랙
+截取画面	Save frame	フレームを保存	프레임 저장
+色彩管理与 HDR	Color & HDR	カラーと HDR	색상 및 HDR
+顺时针旋转 90°	Rotate clockwise 90°	右へ 90° 回転	시계 방향 90° 회전
+视频设置	Video settings	映像設定	영상 설정
+选择音轨	Select audio	音声を選択	오디오 선택
+增加音量	Volume up	音量を上げる	음량 높이기
+减小音量	Volume down	音量を下げる	음량 낮추기
+声音设置	Audio settings	音声設定	오디오 설정
+自动硬解（下次打开）	Auto decode on next open	次回ハードウェア自動選択	다음에 자동 디코딩
+滤镜设置	Filter settings	フィルター設定	필터 설정
+保持原始比例	Keep aspect	元の比率を維持	원래 비율 유지
+窗口尺寸	Window size	ウィンドウサイズ	창 크기
+视频尺寸的 50%	50% of source	元の 50%	원본 50%
+原始尺寸	Original size	元のサイズ	원본 크기
+视频尺寸的 150%	150% of source	元の 150%	원본 150%
+视频尺寸的 200%	200% of source	元の 200%	원본 200%
+最大化 / 还原	Maximize / restore	最大化・元に戻す	최대화 또는 복원
+全屏	Fullscreen	全画面	전체 화면
+总在最前	Always on top	常に手前に表示	항상 위
+播放信息	Media info	メディア情報	미디어 정보
+关于 PvPlayer	About PvPlayer	PvPlayer について	PvPlayer 정보
+退出	Quit	終了	종료
+打开文件夹   F2	Open folder   F2	フォルダー   F2	폴더 열기   F2
+或将视频、音频、文件夹拖到这里	Or drop files and folders here	ファイルやフォルダーをドロップ	파일이나 폴더를 여기에 놓으세요
+色彩	Color	カラー	색상
+监看	Scopes	計測	스코프
+响度	Meters	音量計	음량
+波形	Wave	波形	파형
+媒体信息	Media info	メディア情報	미디어 정보
+拖入文件或文件夹	Drop files or folders	ファイルをドロップ	파일 또는 폴더 놓기
+缓冲	Buffer	バッファ	버퍼
+当前	Now	現在	현재
+秒前	s ago	秒前	초 전
+近	Last	直近	최근
+定位耗时	Seek time	移動時間	탐색 시간
+预览调度	Preview	プレビュー	미리보기
+手动常开	Always	常時	항상
+降载	Reduced	低負荷	부하 감소
+仅缓存	Cache only	キャッシュのみ	캐시만
+文件	File	ファイル	파일
+画面	Image	映像	화면
+解码	Decoder	デコード	디코더
+视频码率	Video rate	映像レート	영상 비트율
+音频码率	Audio rate	音声レート	음성 비트율
+总平均码率	Avg bitrate	平均レート	평균 비트율
+帧率	Frame rate	フレーム率	프레임 속도
+时间码	Timecode	時間コード	타임코드
+帧序号	Frame	フレーム	프레임
+底	BG	背景	배경
+未检测到	None	なし	없음
+源信号	Source	入力	원본
+矩阵	Matrix	マトリクス	행렬
+监看变换	Transform	変換	변환
+灰度旁路	Bypass	バイパス	우회
+渲染目标	Target	出力	출력
+色彩管理	Color management	カラー管理	색상 관리
+请先打开文件	Open a file first	ファイルを開いてください	먼저 파일을 여세요
+审片工具	Review tools	レビューツール	검토 도구
+切换响度参考值	Change target	目標を変更	목표 변경
+展开 / 恢复监看区	Expand or restore	拡大と復元	확장 및 복원
+切换 HDRScopes / 基础分量视图	Switch scope engine	表示を切り替え	스코프 엔진 전환
+冻结 / 恢复示波器	Freeze or resume	固定と再開	고정 및 재개
+调整轨迹亮度	Trace brightness	軌跡の明るさ	궤적 밝기
+上一个	Previous	前へ	이전
+下一个	Next	次へ	다음
+单曲循环	Repeat one	リピート	한 곡 반복
+亮度波形	Luma waveform	輝度波形	휘도 파형
+RGB 分量	RGB parade	RGB パレード	RGB 퍼레이드
+矢量图	Vectorscope	ベクトル	벡터스코프
+直方图	Histogram	ヒストグラム	히스토그램
+停靠	Dock	戻す	도킹
+收起	Reduce	縮小	축소
+展开	Expand	拡大	확장
+无信号	No input	入力なし	신호 없음
+回读失败	Error	失敗	오류
+已冻结	Frozen	固定	고정
+降频	Slow	低速	저속
+实时	Live	ライブ	실시간
+基础视图	Basic	基本	기본
+四分屏	Quad	4 分割	4분할
+分量	Parade	分量	분리
+矢量	Vector	ベクトル	벡터
+回读不可用	Readback failed	読取失敗	읽기 실패
+采集中	Sampling	計測中	측정 중
+输出	Out	出力	출력
+全量	Full	全画素	전체
+抽样	Sample	間引き	샘플
+播放器输出	Player output	再生出力	출력
+色彩设置	Color	色設定	색상 설정
+开关面板	Toggle panel	表示切替	패널 전환
+单击图表放大	Click plot to enlarge	クリックで拡大	클릭하여 확대
+媒体文件与字幕	Media and subtitles	メディアと字幕	미디어 및 자막
+所有文件	All files	全ファイル	모든 파일
+选择媒体文件夹	Choose folder	フォルダーを選択	폴더 선택
+定点预览	Frame	フレーム	프레임
+关键帧预览	Keyframe	キーフレーム	키프레임
+预览降载中	Reduced preview	低負荷表示	부하 감소
+无预览	No preview	プレビューなし	미리보기 없음
+读取中	Reading	読込中	읽는 중
+后退	Back	戻る	뒤로
+前进	Forward	進む	앞으로
+播放进度	Elapsed	経過	경과
+色相	Hue	色相	색조
+单曲循环开启	Repeat on	リピート有効	반복 켬
+单曲循环关闭	Repeat off	リピート無効	반복 끔
+缺	Missing	欠番	누락
+帧	frames	コマ	프레임
+频谱	Spectrum	スペクトル	스펙트럼
+目标	Target	目標	목표
+正在分析源音轨	Analyzing track	音声解析中	원본 분석 중
+当前没有音轨	No audio track	音声なし	오디오 없음
+音频分析需要	Audio analysis needs	音声解析に必要	오디오 분석 필요
+暂无源音轨数据	No measurements	測定値なし	측정값 없음
+源音轨	Source	原音	원본
+瞬时	Momentary	瞬間	순간
+短时	Short	短期	단기
+综合	Integrated	統合	통합
+立体声相关度	Correlation	相関	상관도
+瞬时响度	Momentary	瞬間音量	순간 음량
+最近	Last	直近	최근
+切换	Toggle	切替	전환
+偏好设置	Settings	設定	설정
+正在打开	Opening	読込中	여는 중
+打开失败	Open failed	読込失敗	열기 실패
+自动匹配	Auto	自動	자동
+当前媒体没有有效帧率	No valid frame rate	フレームレート不明	프레임 속도 없음
+请结束对比后取样	End comparison before sampling	比較を終了してください	비교를 종료한 후 측정하세요
+已暂停	Paused	一時停止中	일시 정지
+再按	Press again	再度押す	다시 누르기
+取样	Sample	測定	측정
+已加载监看	Loaded monitor	モニター読込済み	모니터 로드됨
+已到列表边界	End of playlist	リストの端です	목록 끝
+时码无效或超出片段范围	Invalid timecode or out of range	タイムコードが範囲外です	잘못된 타임코드
+图像属性已复位	Image reset	映像をリセット	영상 초기화됨
+色带已开启	Color strip on	色帯を表示	색상 띠 켜짐
+后台渐进采样	Sampling in background	背景で計測中	백그라운드 샘플링
+色带已隐藏	Color strip hidden	色帯を隠しました	색상 띠 숨김
+源时码 · 无源标记时从零计算	Source TC · zero if missing	元の TC、なければ 0	원본 TC, 없으면 0
+片内帧时码 · 从零计算	Clip timecode · from zero	相対 TC、0 から	클립 타임코드, 0부터
+当前画面未检测到	Not detected	検出なし	감지되지 않음
+没有新增可播放的文件	No new media	新しい素材はありません	추가할 파일 없음
+已追加	Added	追加	추가됨
+项	items	項目	항목
+请先打开视频	Open a video first	映像を開いてください	먼저 영상을 여세요
+未找到可播放的媒体文件	No playable media	再生可能な素材がありません	재생할 파일 없음
+读取批注失败	Cannot read notes	注釈読取失敗	메모 읽기 실패
+无法切换通道	Cannot switch channels	切替失敗	채널 변경 실패
+不可用	Unavailable	使用不可	사용 불가
+所选音频设备已断开，回到系统默认设备	Device lost, using system default	機器が外れたため既定に戻しました	장치 연결 해제, 기본 장치로 전환
+定位失败	Seek failed	移動に失敗	탐색 실패
+无法播放	Cannot play	再生不可	재생 불가
+无法打开	Cannot open	開けません	열기 실패
+操作失败	Action failed	操作失敗	작업 실패
+未标记	Untagged	未指定	태그 없음
+旁路	Bypass	バイパス	우회
+需要	Requires	必要	필요
+请选择	Choose	選択	선택
+以内的	or smaller	以下	이하
+无效的	Invalid	無効	잘못된
+支持	Supports	対応	지원
+至	to	から	에서
+阶	points	段	단계
+当前素材没有 Alpha 通道	No alpha channel	アルファなし	알파 채널 없음
+灰度	Gray	グレー	그레이
+白色为不透明	White is opaque	白は不透明	흰색은 불투명
+忽略透明度	Ignore alpha	透明度を無視	투명도 무시
+正在读取源像素	Reading pixel	画素を読取中	픽셀 읽는 중
+无法读取像素	Pixel unavailable	画素読取失敗	픽셀 읽기 실패
+将指针移到画面内取样	Point at image to sample	映像上で測定	영상 위에서 측정
+黑边区域	Outside	枠外	영역 밖
+移至有效画面	Move over video	映像上に移動	화면 위로 이동
+原色	Raw	元の色	원본
+自动旁路	Auto bypass	自動バイパス	자동 우회
+无法创建第二画面	Cannot open second view	比較画面を作成できません	두 번째 화면 열기 실패
+请先打开主视频	Open clip	映像を開く	영상 열기
+左右	Side by side	左右	좌우
+差值	Difference	差分	차이
+划像	Wipe	ワイプ	와이프
+仅	Only	のみ	전용
+加载失败	Load failed	読込失敗	로드 실패
+加载	Load	読込	로드
+无重合	No overlap	重複なし	겹침 없음
+逐帧定位	Frame seek	コマ移動	프레임 이동
+对齐中	Syncing	同期中	동기화 중
+源时码对齐	TC sync	TC 同期	TC 동기화
+按片内时间	Clip time	相対時間	클립 시간
+异帧率	Mixed fps	異なる fps	다른 fps
+找不到	Missing	見つかりません	찾을 수 없음
+此音轨无法分析	Cannot analyze audio	音声解析失敗	오디오 분석 실패
+镜头检测失败	Cut detection failed	検出失敗	감지 실패
+无本机缓存路径	Missing cache folder	保存先なし	캐시 폴더 없음
+代理索引损坏	Bad proxy index	索引破損	인덱스 손상
+已取消代理	Proxy cancelled	作成中止	프록시 취소
+代理帧异常	Invalid proxy frame	不正なプロキシ	프록시 프레임 오류
+超过代理容量，请调高限额	Raise proxy cache limit	キャッシュ上限を増やしてください	프록시 한도를 높이세요
+代理生成失败	Proxy failed	作成失敗	프록시 생성 실패
+逐帧代理已就绪	Proxy ready	プロキシ準備完了	프록시 준비됨
+请选择另一个 PNG 文件名	Choose a different PNG name	別の PNG 名を選択	다른 PNG 이름 선택
+已导出时码批注	Exported annotated	注釈を出力	메모 내보냄
+序列超过 50 万帧，请分段打开	Split sequences over 500k frames	50 万コマ超は分割してください	50만 프레임 이상은 분할하세요
+序列缺失	Missing	欠番	누락
+请检查文件编号	Check numbering	連番を確認	번호 확인
+编号跨度过大，可在设置中选择跳过缺帧	Large gap. Select Skip in settings.	欠番が多いためスキップを選択	누락이 많아 건너뛰기를 선택하세요
+序列路径无法转换为	Cannot encode path as	パスを変換できません	경로 변환 실패
+序列单帧路径过长或含换行	Invalid or overly long path	パスが長すぎるか無効です	잘못되었거나 긴 경로
+序列索引已中止	Indexing stopped	索引作成中止	인덱싱 중지
+检测到	Found	検出	감지
+个缺帧位置	missing frames	欠番	누락 프레임
+批注	Note	注釈	메모
+保存	Save	保存	저장
+清空后保存可删除	Save empty to delete	空欄で削除	빈 메모 저장 시 삭제
+偏移帧数	Offset	オフセット	오프셋
+正数提前读取	Positive advances	正で先読み	양수는 앞당김
+已删除该帧批注	Note removed	注釈を削除	메모 삭제됨
+批注已保存	Note saved	注釈を保存	메모 저장됨
+保存失败	Save failed	保存に失敗	저장 실패
+打开本地批注失败	Failed to open notes	注釈を開けません	메모를 열 수 없음
+已清空预览、代理与色带缓存	Preview caches cleared	キャッシュを消去しました	미리보기 캐시 삭제됨
+已清除批注	Notes cleared	注釈を消去	메모 삭제됨
+请先恢复实时监看，再调节轨迹亮度	Resume live scopes before adjusting brightness	再開してから明るさを調整してください	밝기 변경 전 스코프 재개
+打开测试片将切换文件，当前未保存的批注会丢失。继续？	Open test clip and discard unsaved notes?	テスト映像を開き、未保存の注釈を破棄しますか？	테스트 영상을 열고 저장하지 않은 메모를 삭제할까요?
+清除当前素材的全部帧批注和已保存副本？	Delete notes and saved copies for this clip?	この映像の注釈と保存済みコピーを削除しますか？	현재 영상의 메모와 저장 사본을 삭제할까요?
+请先载入	Load first	先に読込	먼저 로드
+后缀	extension	拡張子	확장자
+文件名	File name	ファイル名	파일 이름
+已导出	Exported	出力済み	내보냄
+请使用	Use	使用	사용
+请选择媒体文件夹	Select media folder	フォルダーを選択	미디어 폴더 선택
+测试片	Test clip	テスト映像	테스트 영상
+请核对色彩目标并旁路监看	Check target and bypass	出力先を確認してバイパス	출력 대상 확인 후 우회
+未找到	Not found	見つかりません	찾을 수 없음
+测试片目录	chart folder	テストフォルダー	테스트 폴더

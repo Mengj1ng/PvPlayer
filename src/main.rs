@@ -18,7 +18,9 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+mod locale;
 mod preview;
+mod sequence;
 mod session;
 mod studio;
 mod view;
@@ -140,6 +142,7 @@ struct App {
     session: Session,
     v: View,
     last_move: Instant,
+    pointer: Option<(i32, i32)>,
     restore: RECT,
     last_monitor_paint: Option<Instant>,
     clip: Option<(i32, i32)>,
@@ -168,8 +171,10 @@ fn monitor(hwnd: HWND) -> MONITORINFO {
 fn select_files(win: HWND) -> Vec<PathBuf> {
     unsafe {
         let filter = wide(format!(
-            "媒体文件与字幕\0{}\0所有文件\0*.*\0",
-            media_dialog_filter_spec()
+            "{}\0{}\0{}\0*.*\0",
+            locale::tr("媒体文件与字幕"),
+            media_dialog_filter_spec(),
+            locale::tr("所有文件")
         ));
         let mut buf = vec![0u16; 65536];
         let mut ofn = OPENFILENAMEW {
@@ -220,7 +225,7 @@ fn select_folder(owner: HWND) -> Vec<PathBuf> {
     };
     unsafe {
         let init = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
-        let title = wide("选择媒体文件夹");
+        let title = wide(locale::tr("选择媒体文件夹").as_ref());
         let mut name = [0u16; 260];
         let info = BROWSEINFOW {
             hwndOwner: owner,
@@ -303,6 +308,7 @@ impl App {
                 ..Default::default()
             },
             last_move: Instant::now(),
+            pointer: None,
             restore: RECT::default(),
             last_monitor_paint: None,
             clip: None,
@@ -337,7 +343,7 @@ impl App {
                 px(y + h).min(rect.bottom) - px(y),
             );
             // A fixed video surface avoids a swapchain resize on every frame of the transition.
-            let clip = (self.v.full
+            let clip = ((self.v.full || self.v.frameless)
                 && self.compare.is_none()
                 && self.v.panel == Panel::None
                 && self.v.sample.is_none()
@@ -477,7 +483,7 @@ impl App {
             self.hide_preview();
             return;
         }
-        let Some(path) = s.queue.current() else {
+        let Some(path) = s.playback_path() else {
             return;
         };
         let t = if self.v.drag == Seek {
@@ -562,6 +568,23 @@ impl App {
         if let Some(b) = &mut self.compare {
             dirty |= b.b.studio_tick(self.prefs, true);
         }
+        if let Some(q) = &self.session.seq
+            && self.v.banner.is_none()
+            && !self.v.full
+            && !self.v.frameless
+        {
+            self.v.banner = Some([
+                q.label(if self.v.drag == Seek {
+                    self.v.seek
+                } else {
+                    self.session.st.time()
+                }),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+            ]);
+        }
         self.inspect_tick();
         dirty |= old_banner != self.v.banner || old_sample != self.v.sample;
         if self
@@ -593,7 +616,10 @@ impl App {
         let resolution = [384, 768, 1536][self.prefs[prefs::density]];
         dirty |= s.strip.tick(
             s.generation,
-            s.queue.current(),
+            s.seq
+                .as_ref()
+                .map(|q| q.path.as_path())
+                .or_else(|| s.queue.current()),
             s.st.dur,
             s.st.fps,
             resolution,
@@ -634,14 +660,12 @@ impl App {
             }
         }
         let hide = self.input.is_none()
-            && self.v.banner.is_none()
             && self.v.sample.is_none()
             && self.popup.is_none()
             && self.prefs.flag(prefs::hide)
-            && self.v.full
+            && (self.v.full || self.v.frameless)
             && self.session.ready
             && self.session.st.w > 0
-            && self.v.panel == Panel::None
             && self.v.drag == Blank
             && self.v.entry.is_none()
             && self.last_move.elapsed()
@@ -676,6 +700,7 @@ impl App {
             || self.session.monitor.probing
             || anim
             || (self.v.slide > 0. && self.v.slide < 1.)
+            || self.session.scan.is_some()
             || self.session.studio.busy()
             || self.prefs.flag(prefs::audio_meter) && playing
             || self.preview.active
@@ -687,7 +712,7 @@ impl App {
             if self.session.st.pause { 48 } else { 16 }
         } else if self.session.strip_enabled && self.session.strip.busy() {
             33
-        } else if self.v.full && !hide {
+        } else if (self.v.full || self.v.frameless) && !hide {
             100
         } else {
             200
@@ -698,7 +723,7 @@ impl App {
                 SetTimer(self.win, 1, interval, None);
             }
         }
-        if dirty && !hide && unsafe { IsIconic(self.win) == 0 } {
+        if dirty && (!hide || self.v.side() > 0) && unsafe { IsIconic(self.win) == 0 } {
             if self.v.panel == Panel::Scopes && playing && !anim && self.v.drag == Blank {
                 if self
                     .last_monitor_paint
@@ -813,6 +838,18 @@ impl App {
         let s = &mut self.session;
         match a {
             ExportFrame => self.export_frame(),
+            AudioDock => {
+                let mut cfg = self.prefs;
+                let open = self.v.panel != Panel::Audio;
+                cfg[prefs::audio_meter] = usize::from(open);
+                self.apply_prefs(cfg, false);
+                self.v.panel = if open { Panel::Audio } else { Panel::None };
+            }
+            LoudTarget => {
+                let mut cfg = self.prefs;
+                cfg[prefs::loud_target] = (cfg[prefs::loud_target] + 1) % 4;
+                self.apply_prefs(cfg, false);
+            }
             StudioToggle(i) => {
                 let mut cfg = self.prefs;
                 cfg[i] = if cfg.flag(i) { 0 } else { 1 };
@@ -874,8 +911,13 @@ impl App {
                         let ok = unsafe {
                             MessageBoxW(
                                 self.win,
-                                wide("打开测试片将切换文件，当前未保存的批注会丢失。继续？")
-                                    .as_ptr(),
+                                wide(
+                                    locale::tr(
+                                        "打开测试片将切换文件，当前未保存的批注会丢失。继续？",
+                                    )
+                                    .as_ref(),
+                                )
+                                .as_ptr(),
                                 wide("PvPlayer").as_ptr(),
                                 MB_YESNO | MB_DEFBUTTON2,
                             )
@@ -965,7 +1007,8 @@ impl App {
                     let ok = unsafe {
                         MessageBoxW(
                             self.win,
-                            wide("清除当前素材的全部帧批注和已保存副本？").as_ptr(),
+                            wide(locale::tr("清除当前素材的全部帧批注和已保存副本？").as_ref())
+                                .as_ptr(),
                             wide("PvPlayer").as_ptr(),
                             MB_YESNO | MB_DEFBUTTON2,
                         )
@@ -1099,9 +1142,12 @@ impl App {
                     self.prefs[prefs::sub] = 1;
                 }
             }
-            About => unsafe {
-                MessageBoxW(self.win,wide("PvPlayer   0.7.0   ·   Rust + libmpv\n\n包含 Argus contributors 的主题和动效代码，按 GNU AGPL v3 或更高版本提供，无担保。可按该许可再分发。\n\nHDRScopes v1.0.7 渲染模块按 GPLv3 提供，基础视图含 OxiMedia 代码。许可全文见 notices。源码和第三方信息见 source 目录和 THIRD_PARTY.md。").as_ptr(),wide("关于 PvPlayer").as_ptr(),MB_OK);
-            },
+            About => prefs::open(self.win, self.prefs, prefs::ABOUT),
+            Frameless => {
+                let mut cfg = self.prefs;
+                cfg[prefs::frameless] = usize::from(!self.v.frameless);
+                self.apply_prefs(cfg, false);
+            }
             Time => {
                 self.v.tc_mode = (self.v.tc_mode + 1) % 3;
                 self.prefs[prefs::tc] = self.v.tc_mode;
@@ -1397,6 +1443,7 @@ impl App {
                 self.show_menu(menu::captures());
                 return;
             }
+            66 if ctrl => Frameless,
             112 if ctrl => Info,
             84 if ctrl => Pin,
             89 if ctrl => Reload,
@@ -1409,6 +1456,13 @@ impl App {
             }
             13 if ctrl => Full,
             _ if ctrl => return,
+            87 if shift && !ctrl && !alt => {
+                if repeat {
+                    return;
+                }
+                StudioToggle(prefs::waveform)
+            }
+            77 if shift && !ctrl && !alt => AudioDock,
             121 if shift => Menu,
             66 if shift => CompareOpen,
             86 if shift => CompareFlip,
@@ -1422,7 +1476,7 @@ impl App {
             119 => Review,
             120 if shift => FloatScope,
             120 => Scopes,
-            112 => About,
+
             113 => Folder,
             114 => Open,
             115 => Stop,
@@ -1500,6 +1554,7 @@ impl App {
             34 => Next,
             27 if self.v.panel != Panel::None => Hide,
             27 if self.v.full => Full,
+            27 if self.v.frameless => Frameless,
             37 => Step(-1),
             39 => Step(1),
             38 => Gain(1),
@@ -1636,6 +1691,7 @@ impl App {
                     if self.v.drag != Blank {
                         return Some(0);
                     }
+                    self.pointer = None;
                     self.v.mouse = (-1, -1);
                     self.v.hover = None;
                     self.hide_preview();
@@ -1661,7 +1717,10 @@ impl App {
                         (_, true, _, _) => HTRIGHT,
                         (_, _, true, _) => HTTOP,
                         (_, _, _, true) => HTBOTTOM,
-                        _ if !v.full && y < 46 && !v.hits.iter().any(|(r, _)| r.hit((x, y))) => {
+                        _ if !v.full
+                            && y < if v.frameless { 30 } else { 46 }
+                            && !v.hits.iter().any(|(r, a)| *a != Screen && r.hit((x, y))) =>
+                        {
                             HTCAPTION
                         }
                         _ => HTCLIENT,
@@ -1726,6 +1785,10 @@ impl App {
                 }
                 WM_RBUTTONUP | WM_NCRBUTTONUP => self.action(Menu),
                 WM_MOUSEMOVE => {
+                    // Moving a child video HWND can synthesize WM_MOUSEMOVE at a stationary pointer.
+                    if self.pointer.replace(xy(l)) == Some(xy(l)) && self.v.drag == Blank {
+                        return Some(0);
+                    }
                     let a = self.v.hit();
                     TrackMouseEvent(&mut TRACKMOUSEEVENT {
                         cbSize: size_of::<TRACKMOUSEEVENT>() as u32,

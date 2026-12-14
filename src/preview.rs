@@ -260,7 +260,9 @@ fn make_scaled(path: &Path, strip: bool) -> Option<Mpv> {
         ],
     )
     .ok()?;
-    engine::load(&m, path, 81);
+    if !crate::sequence::preview(&m, path) {
+        engine::load(&m, path, 81);
+    }
     wait(&mut m, false)?;
     Some(m)
 }

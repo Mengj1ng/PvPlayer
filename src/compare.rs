@@ -61,6 +61,7 @@ impl Compare {
         m.set("mute", &Value::Flag(true));
         m.set("sub-visibility", &Value::Flag(false));
         let mut b = Session::new(m);
+        b.audio_cfg = a.audio_cfg;
         b.pause_on_start = true;
         b.continue_playing = false;
         b.back = a.back;

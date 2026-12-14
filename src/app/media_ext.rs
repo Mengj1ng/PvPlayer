@@ -20,6 +20,13 @@ pub const SUPPORTED_MEDIA_EXTENSIONS: &[&str] = &[
     "mka", "wma", "aiff", "alac", "ac3", "m2v", "m2t", "f4v",
 ];
 
+pub const SEQUENCE_IMAGES: &[&str] = &[
+    "png", "exr", "tif", "tiff", "dpx", "tga", "jpg", "jpeg", "bmp",
+];
+pub fn is_sequence_image(path: &Path) -> bool {
+    extension_matches(path, SEQUENCE_IMAGES)
+}
+
 /// Subtitle sidecar extensions. These appear in the open dialog filter but are
 /// excluded from play-queue entries (a subtitle is not a thing to "play next").
 pub const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "ass", "ssa", "vtt", "sub", "sup"];
@@ -27,7 +34,7 @@ pub const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "ass", "ssa", "vtt", "sub", "s
 /// Whether `path`'s extension is a supported playable-media extension
 /// (case-insensitive). Subtitles are intentionally *not* supported media.
 pub fn is_supported_media(path: &Path) -> bool {
-    extension_matches(path, SUPPORTED_MEDIA_EXTENSIONS)
+    extension_matches(path, SUPPORTED_MEDIA_EXTENSIONS) || is_sequence_image(path)
 }
 
 /// Whether `path`'s extension is a subtitle sidecar (case-insensitive).
@@ -51,6 +58,7 @@ fn extension_matches(path: &Path, extensions: &[&str]) -> bool {
 pub fn media_dialog_filter_spec() -> String {
     SUPPORTED_MEDIA_EXTENSIONS
         .iter()
+        .chain(SEQUENCE_IMAGES.iter())
         .chain(SUBTITLE_EXTENSIONS.iter())
         .map(|ext| format!("*.{ext}"))
         .collect::<Vec<_>>()
@@ -90,7 +98,7 @@ mod tests {
         assert_eq!(
             media_dialog_filter_spec(),
             "*.mp4;*.mkv;*.avi;*.mov;*.webm;*.wmv;*.flv;*.m4v;*.ts;*.mpg;*.mpeg;*.mp3;\
-             *.flac;*.wav;*.ogg;*.aac;*.m4a;*.opus;*.mxf;*.m2ts;*.mts;*.qt;*.vob;*.ogv;*.rmvb;*.3gp;*.mka;*.wma;*.aiff;*.alac;*.ac3;*.m2v;*.m2t;*.f4v;*.srt;*.ass;*.ssa;*.vtt;*.sub;*.sup"
+             *.flac;*.wav;*.ogg;*.aac;*.m4a;*.opus;*.mxf;*.m2ts;*.mts;*.qt;*.vob;*.ogv;*.rmvb;*.3gp;*.mka;*.wma;*.aiff;*.alac;*.ac3;*.m2v;*.m2t;*.f4v;*.png;*.exr;*.tif;*.tiff;*.dpx;*.tga;*.jpg;*.jpeg;*.bmp;*.srt;*.ass;*.ssa;*.vtt;*.sub;*.sup"
         );
     }
 }

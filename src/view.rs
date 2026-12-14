@@ -5,6 +5,9 @@ use crate::argus::{
 use crate::{draw::*, session::Session};
 use pvplayer::engine::clock;
 use std::time::Instant;
+#[path = "../assets/gpui-scale.rs"]
+mod kit;
+use kit::{CAPTION, LG, MD, MONO, SM, TEXT, TITLE, XL, XS, XXL, XXS};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Action {
     #[default]
@@ -12,6 +15,8 @@ pub enum Action {
     ChannelView(crate::inspect::Channel),
     Interpret(crate::inspect::Interpretation),
     Pixel,
+    AudioDock,
+    LoudTarget,
     StudioToggle(crate::prefs::Key),
     LutOpen,
     LutSwitch,
@@ -70,6 +75,7 @@ pub enum Action {
     Hardware,
     Deband,
     About,
+    Frameless,
     Step(i32),
     Jump,
     LoopAB,
@@ -95,6 +101,7 @@ pub enum Panel {
     None,
     Queue,
     Media,
+    Audio,
     Scopes,
 }
 #[derive(Default)]
@@ -129,6 +136,7 @@ pub struct View {
     pub scale: f32,
     pub full: bool,
     pub hidden: bool,
+    pub frameless: bool,
     pub slide: f32,
     pub slide_at: Option<Instant>,
     pub pinned: bool,
@@ -166,10 +174,12 @@ impl View {
         })
     }
     pub fn side(&self) -> i32 {
-        if self.panel == Panel::None || self.hidden {
+        if self.panel == Panel::None {
             0
         } else {
-            if self.panel == Panel::Scopes {
+            if self.panel == Panel::Audio {
+                (self.w / 3).clamp(320, 420).min(self.w / 2)
+            } else if self.panel == Panel::Scopes {
                 if self.scope_expand {
                     (self.w * 72 / 100).min(1720)
                 } else {
@@ -183,7 +193,7 @@ impl View {
     pub fn controls(&mut self, hide: bool) -> bool {
         let target = if hide { 1. } else { 0. };
         let prev = self.slide;
-        if !self.motion || !self.full {
+        if !self.motion || !self.full && !self.frameless {
             self.slide = target;
         } else if prev != target {
             let now = Instant::now();
@@ -202,15 +212,16 @@ impl View {
     }
     fn offset(&self) -> i32 {
         let t = self.slide;
-        ((96 + self.deck) as f32 * theme::ease_move(t)).round() as i32
+        ((84 + self.deck) as f32 * theme::ease_move(t)).round() as i32
     }
     pub fn viewport(&self) -> R {
-        let top = if self.full { 0 } else { 46 } + if self.banner.is_some() { 32 } else { 0 };
+        let top = if self.full || self.frameless { 0 } else { 46 }
+            + if self.banner.is_some() { 32 } else { 0 };
         R(
             0,
             top,
             self.w - self.side(),
-            self.h - top - 96 - self.deck + self.offset(),
+            self.h - top - 84 - self.deck + self.offset(),
         )
     }
     pub fn rows(&self) -> usize {
@@ -243,9 +254,9 @@ impl View {
         if hover || active {
             c.round(
                 r,
-                10,
+                SM,
                 if a == Close {
-                    blend(c.p.bar, 0xc84459, self.reveal)
+                    blend(c.p.bar, c.p.danger, self.reveal)
                 } else if active {
                     c.p.active
                 } else {
@@ -281,7 +292,7 @@ impl View {
             Pin => Motion::of("PinIcon"),
             Prev | BackFrame => Motion::Nudge(-2., 0.),
             Next | ForwardFrame => Motion::of("ArrowRightIcon"),
-            Repeat => Motion::of("RefreshIcon"),
+            Repeat => return None,
             Menu => Motion::of("ChevronDown"),
             _ => Motion::Pop,
         };
@@ -440,7 +451,7 @@ impl View {
                     let fg = blend(c.p.on, c.p.floor, actions);
                     c.round(btn, 13, bg);
                     c.icon(bx + 25, by + 23, self.pose(Open), |_| {
-                        c.glyph(ant::PLAY_CIRCLE, bx + 25, by + 23, 19, fg)
+                        c.glyph(icons::PLAY_CIRCLE, bx + 25, by + 23, 19, fg)
                     });
                     c.text(R(bx + 37, by, 74, 46), "打开文件", -15, fg, true);
                     c.round(R(bx + 118, by + 11, 33, 24), 8, blend(bg, fg, 0.12));
@@ -456,7 +467,7 @@ impl View {
                     );
                     c.icon(bx + 199, by + 23, self.pose(Folder), |_| {
                         c.glyph(
-                            ant::FOLDER,
+                            icons::FOLDER,
                             bx + 199,
                             by + 23,
                             19,
@@ -482,7 +493,7 @@ impl View {
                         true,
                     );
                 } else {
-                    c.text(R(20, word_y, vw - 40, 42), &s.title, -22, c.p.ink, true);
+                    c.raw_text(R(20, word_y, vw - 40, 42), &s.title, -22, c.p.ink, true);
                     c.mono(
                         R(16, word_y + 48, vw - 32, 26),
                         &format!("{}    /    {} Hz", s.st.audio.to_uppercase(), s.st.hz),
@@ -493,96 +504,88 @@ impl View {
                 }
             }
         }
-        if self.hidden {
-            return;
-        }
-        if !self.full {
+        if !self.full && !self.frameless {
             c.rect(R(0, 0, w, 46), c.p.bar);
             let color = self.button(c, R(7, 6, 144, 34), Menu, false);
             c.logo(28, 23, 26);
-            c.text(R(48, 0, 78, 46), "PvPlayer", -15, c.p.ink, false);
+            c.text(R(48, 0, 78, 46), "PvPlayer", -TITLE, c.p.ink, false);
             c.icon(136, 23, self.pose(Menu), |_| {
-                c.glyph(ant::DOWN, 136, 23, 11, color)
+                c.glyph(icons::DOWN, 136, 23, 11, color)
             });
-            let mut end = w - 225;
-            if w >= 810 {
-                let cw = if s.ready { 178 } else { 96 };
-                let r = R(end - cw, 8, cw, 30);
-                if s.ready {
-                    let tag = format!("{}  ·  {}", s.st.hdr(), s.profile.label());
-                    self.hits.push((r, Color));
-                    c.round(
-                        r,
-                        12,
-                        if r.hit(self.mouse) {
-                            c.p.active
-                        } else {
-                            c.p.hot
-                        },
-                    );
-                    c.circle(r.0 + 14, 23, 4, c.p.mint);
-                    c.text(R(r.0 + 23, 8, cw - 27, 30), &tag, 12, c.p.accent, false);
-                } else {
-                    let col = self.button(c, r, Color, false);
-                    c.icon(r.0 + 16, 23, self.pose(Color), |_| {
-                        c.glyph(ant::BG_COLORS, r.0 + 16, 23, 16, col)
-                    });
-                    c.text(R(r.0 + 28, 8, 61, 30), "色彩管理", 13, col, true);
+            let mut end = w - 160;
+            // A compact tool cluster. Keep the file name readable at small widths.
+            if w >= 680 {
+                let labels = w >= 1020;
+                for (act, title, glyph, active) in [
+                    (
+                        Color,
+                        "色彩",
+                        icons::BG_COLORS,
+                        s.st.hdr() != "SDR" && s.ready,
+                    ),
+                    (
+                        Scopes,
+                        "监看",
+                        icons::LINE_CHART,
+                        self.panel == Panel::Scopes,
+                    ),
+                    (AudioDock, "响度", icons::SOUND, self.panel == Panel::Audio),
+                    (
+                        StudioToggle(crate::prefs::waveform),
+                        "波形",
+                        icons::WAVE,
+                        s.audio_cfg.flag(crate::prefs::waveform),
+                    ),
+                    (Review, "审片", icons::EYE, false),
+                ] {
+                    let ww = if labels { 3 * XL } else { XXL };
+                    let r = R(end - ww, 23 - XL / 2, ww, XL);
+                    let col = self.button(c, r, act, active);
+                    let x = r.0 + LG;
+                    c.icon(x, 23, self.pose(act), |_| c.glyph(glyph, x, 23, LG, col));
+                    if labels {
+                        c.text(
+                            R(r.0 + XL, 23 - XL / 2, 2 * XL, XL),
+                            title,
+                            CAPTION,
+                            col,
+                            true,
+                        );
+                    }
+                    end -= ww + XS;
                 }
-                end -= cw + 8;
-            }
-            if w >= 930 {
-                let r = R(end - 78, 8, 74, 30);
-                let col = self.button(c, r, Scopes, self.panel == Panel::Scopes);
-                c.icon(r.0 + 15, 23, self.pose(Scopes), |_| {
-                    c.glyph(ant::LINE_CHART, r.0 + 15, 23, 16, col)
-                });
-                c.text(R(r.0 + 25, 8, 46, 30), "监看", 13, col, true);
-                end -= 80;
-            }
-            if w >= 790 {
-                let r = R(end - 78, 8, 74, 30);
-                let col = self.button(c, r, Review, false);
-                c.icon(r.0 + 17, 23, self.pose(Review), |_| {
-                    c.glyph(ant::EYE, r.0 + 17, 23, 17, col)
-                });
-                c.text(R(r.0 + 25, 8, 46, 30), "审片", 13, col, true);
-                end -= 86;
             }
             let left = (1. - theme::ease_enter(self.entry_progress())).max(0.);
-            c.text(
+            c.raw_text(
                 R(157 + (left * 13.) as i32, 0, end - 162, 46),
                 &s.title,
                 13,
                 blend(c.p.dim, c.p.bar, left * 0.7),
                 false,
             );
-            for (i, a) in [Close, Full, Max, Min, Pin].into_iter().enumerate() {
-                let x = w - 25 - 43 * i as i32;
-                let color = self.button(c, R(x - 20, 6, 40, 34), a, a == Pin && self.pinned);
+            for (i, a) in [Close, Max, Min, Pin].into_iter().enumerate() {
+                let x = w - XL - (XXL + XS) * i as i32;
+                let color =
+                    self.button(c, R(x - LG, 23 - LG, XXL, XXL), a, a == Pin && self.pinned);
                 let glyph = match a {
-                    Full => ant::FULLSCREEN,
-                    Min => ant::MINUS,
-                    Max if self.maximized => ant::COPY,
-                    Max => ant::BORDER,
-                    Close => ant::CLOSE,
-                    Pin if self.pinned => ant::PUSHPIN_FILLED,
-                    Pin => ant::PUSHPIN,
+                    Full => icons::FULLSCREEN,
+                    Min => icons::MINUS,
+                    Max if self.maximized => icons::COPY,
+                    Max => icons::BORDER,
+                    Close => icons::CLOSE,
+                    Pin if self.pinned => icons::PUSHPIN_FILLED,
+                    Pin => icons::PUSHPIN,
                     _ => unreachable!(),
                 };
                 c.icon(x, 23, self.pose(a), |_| {
-                    c.glyph(
-                        glyph,
-                        x,
-                        23,
-                        if matches!(a, Pin | Full) { 16 } else { 13 },
-                        color,
-                    )
+                    c.glyph(glyph, x, 23, if a == Pin { LG } else { TEXT }, color)
                 });
             }
         }
         if self.side() > 0 && self.panel == Panel::Scopes {
             self.scope_dock(c, s, R(vw, top, self.side(), vh));
+        } else if self.panel == Panel::Audio {
+            s.studio.meters(self, c, s, R(vw, top, self.side(), vh));
         } else if self.side() > 0 {
             let sw = self.side();
             c.rect(R(vw, top, sw, vh), c.p.floor);
@@ -630,7 +633,7 @@ impl View {
                 c.p.mint,
             );
             let color = self.button(c, R(w - 42, top + 9, 32, 32), Hide, false);
-            c.glyph(ant::CLOSE, w - 26, top + 25, 13, color);
+            c.glyph(icons::CLOSE, w - 26, top + 25, 13, color);
             if self.panel == Panel::Queue {
                 if s.queue.is_empty() {
                     c.text(
@@ -660,7 +663,7 @@ impl View {
                         if active { c.p.mint } else { c.p.dim },
                         true,
                     );
-                    c.text(
+                    c.raw_text(
                         R(vw + 54, y, sw - 74, 38),
                         &p.file_name().unwrap_or_default().to_string_lossy(),
                         13,
@@ -902,18 +905,21 @@ impl View {
                 }
             }
         }
+        if self.hidden {
+            return;
+        }
         let h = h + self.offset();
         if self.deck > 0 {
-            s.studio.paint(self, c, s, h - 96);
+            s.studio.paint(self, c, s, h - 84);
         }
-        c.rect(R(0, h - 96, w, 96), c.p.bar);
+        c.rect(R(0, h - 84, w, 84), c.p.bar);
         if let Some(label) = &self.input {
-            self.hits.retain(|(r, _)| r.1 < h - 96);
+            self.hits.retain(|(r, _)| r.1 < h - 84);
             c.text(R(32, h - 88, w - 64, 30), label, 13, c.p.dim, false);
             c.round(R(18, h - 55, w - 36, 42), 13, c.p.layer);
             return;
         }
-        let y = h - 75;
+        let y = h - 63;
         let mid = w / 2;
         let t = &s.st;
         let time = if self.drag == Seek {
@@ -927,7 +933,7 @@ impl View {
             0.
         };
         let show_tc = (self.tc_mode != 0 || self.drag == Seek) && t.timeline().is_some();
-        let pad = 18;
+        let pad = LG;
         let len = w - 2 * pad;
         let dx = (pct * len as f64) as i32;
         let seek_area = R(pad, y - 11, len, 22);
@@ -984,22 +990,22 @@ impl View {
             5 + (self.seek_hover * 3.).round() as i32,
             c.p.accent,
         );
-        let y = h - 34;
-        let wide = w >= 875;
-        let r = R(16, y - 20, 40, 40);
+        let y = h - 30;
+        let wide = w >= 780;
+        let r = R(LG, y - LG, XXL, XXL);
         self.hits.push((r, Play));
         let bg = if r.hit(self.mouse) {
             blend(c.p.accent, c.p.ink, 0.12 * self.reveal)
         } else {
             c.p.accent
         };
-        c.circle(36, y, 20, bg);
-        c.icon(36, y, self.pose(Play), |alpha| {
+        c.circle(XXL, y, LG, bg);
+        c.icon(XXL, y, self.pose(Play), |alpha| {
             let col = blend(bg, c.p.on, alpha);
             if s.ready && !t.pause && !t.eof {
-                c.glyph(ant::PAUSE, 36, y, 20, col);
+                c.glyph(icons::PAUSE, XXL, y, LG, col);
             } else {
-                c.glyph(ant::CARET_RIGHT_FILLED, 37, y, 24, col);
+                c.glyph(icons::CARET_RIGHT_FILLED, XXL, y, LG, col);
             }
         });
         for (i, a) in [Stop, Prev, Next, BackFrame, ForwardFrame, Repeat]
@@ -1009,24 +1015,24 @@ impl View {
             if !wide && i >= 3 {
                 break;
             }
-            let x = 78 + i as i32 * 36;
-            let col = self.button(c, R(x - 17, y - 17, 34, 34), a, a == Repeat && s.repeat);
+            let x = 68 + i as i32 * XXL + if i >= 3 { SM } else { 0 };
+            let col = self.button(c, R(x - LG, y - LG, XXL, XXL), a, a == Repeat && s.repeat);
             c.icon(x, y, self.pose(a), |_| {
                 match a {
                     // A solid transport stop square is distinct from the prohibition sign.
-                    Stop => c.round(R(x - 6, y - 6, 12, 12), 3, col),
-                    Prev => c.glyph(ant::FAST_BACKWARD, x, y, 20, col),
-                    Next => c.glyph(ant::FAST_FORWARD, x, y, 20, col),
-                    BackFrame => c.glyph(ant::STEP_BACKWARD, x, y, 20, col),
-                    ForwardFrame => c.glyph(ant::STEP_FORWARD, x, y, 20, col),
-                    Repeat => c.glyph(ant::RETWEET, x, y, 18, col),
+                    Stop => c.glyph(icons::STOP, x, y, MD, col),
+                    Prev => c.glyph(icons::FAST_BACKWARD, x, y, 14, col),
+                    Next => c.glyph(icons::FAST_FORWARD, x, y, 14, col),
+                    BackFrame => c.glyph(icons::STEP_BACKWARD, x, y, 16, col),
+                    ForwardFrame => c.glyph(icons::STEP_FORWARD, x, y, 16, col),
+                    Repeat => c.glyph(icons::RETWEET, x, y, 16, col),
                     _ => unreachable!(),
                 }
             });
         }
-        let tx = if wide { 286 } else { 170 };
-        let vx = w - if wide { 375 } else { 335 };
-        let counter = R(tx, y - 17, vx - tx - if w >= 1010 { 66 } else { 20 }, 34);
+        let tx = if wide { 268 } else { 160 };
+        let vx = w - if wide { 254 } else { 220 };
+        let counter = R(tx, y - 17, vx - tx - 24, 34);
         self.hits.push((counter, Time));
         let tag = if show_tc {
             if self.tc_mode == 1 && t.timeline().is_some_and(|tc| tc.sourced) {
@@ -1076,7 +1082,7 @@ impl View {
                 line,
             ),
             &label,
-            14,
+            MONO,
             if show_tc { c.p.accent } else { c.p.ink },
             false,
         );
@@ -1119,90 +1125,39 @@ impl View {
         let col = self.button(c, R(vx - 16, y - 17, 32, 34), Mute, t.mute);
         c.icon(vx, y, self.pose(Mute), |_| {
             let icon = if t.mute || t.vol == 0. {
-                ant::MUTED
+                icons::MUTED
             } else {
-                ant::SOUND
+                icons::SOUND
             };
-            if t.mute || t.vol == 0. {
-                c.stroke(
-                    &[
-                        (vx - 9, y - 3),
-                        (vx - 6, y - 3),
-                        (vx - 2, y - 7),
-                        (vx - 2, y + 7),
-                        (vx - 6, y + 3),
-                        (vx - 9, y + 3),
-                        (vx - 9, y - 3),
-                    ],
-                    1.55,
-                    col,
-                );
-                c.stroke(&[(vx + 2, y - 3), (vx + 8, y + 3)], 1.7, col);
-                c.stroke(&[(vx + 8, y - 3), (vx + 2, y + 3)], 1.7, col);
-            } else {
-                c.glyph(icon, vx, y, 18, col);
-            }
+            c.glyph(icon, vx, y, 17, col);
         });
-        let len = if wide { 88 } else { 56 };
-        let x = vx + 24;
+        let len = if wide { 86 } else { 52 };
+        let x = vx + 20;
         self.hits.push((R(x, y - 12, len, 24), Volume));
         let vol = (len as f64 * t.vol / 100.) as i32;
-        c.pill(R(x, y - 2, len, 4), c.p.track);
+        c.pill(R(x, y - XXS, len, XS), c.p.track);
         c.pill(
             R(x, y - 2, vol, 4),
             if t.mute { c.p.dim } else { c.p.accent },
         );
         c.circle(x + vol, y, 5, if t.mute { c.p.dim } else { c.p.accent });
-        if w >= 1010 {
-            let x = w - 418;
-            let col = self.button(c, R(x - 18, y - 17, 36, 34), Open, false);
-            c.icon(x, y, self.pose(Open), |_| {
-                c.glyph(ant::FOLDER_OPEN, x, y, 18, col)
-            });
-        }
-        for (i, a) in [List, Options(0), Full, Info, Alpha, Speed]
-            .into_iter()
-            .enumerate()
-        {
-            let x = w - 28 - 38 * i as i32 - if a == Speed { 6 } else { 0 };
-            let active = match a {
-                List => self.panel == Panel::Queue,
-                Info => self.panel == Panel::Media,
-                Alpha => t.has_alpha(),
-                _ => false,
-            };
-            let wid = if a == Speed { 46 } else { 34 };
-            let r = R(x - wid / 2, y - 17, wid, 34);
-            let col = self.button(c, r, a, active);
+        for (i, a) in [List, Full, Speed].into_iter().enumerate() {
+            let x = w - XXL - XXL * i as i32 - if a == Speed { SM + XS } else { 0 };
+            let width = if a == Speed { 2 * XL } else { XXL };
+            let r = R(x - width / 2, y - LG, width, XXL);
+            let col = self.button(c, r, a, a == List && self.panel == Panel::Queue);
             c.icon(x, y, self.pose(a), |_| match a {
-                Speed => c.text(r, &format!("{}×", t.rate), -13, col, true),
-                Alpha => {
-                    for i in 0..3 {
-                        for j in 0..3 {
-                            c.round(
-                                R(x - 8 + i * 6, y - 8 + j * 6, 5, 5),
-                                2,
-                                if (i + j) % 2 == 0 {
-                                    col
-                                } else {
-                                    blend(col, c.p.bar, 0.66)
-                                },
-                            );
-                        }
-                    }
-                }
-                List => c.glyph(ant::UNORDERED_LIST, x, y, 18, col),
-                Info => c.glyph(ant::INFO_CIRCLE, x, y, 18, col),
-                Options(_) => c.glyph(ant::SETTING, x, y, 18, col),
+                Speed => c.text(r, &format!("{}×", t.rate), -12, col, true),
+                List => c.glyph(icons::UNORDERED_LIST, x, y, 17, col),
                 Full => c.glyph(
                     if self.full {
-                        ant::FULLSCREEN_EXIT
+                        icons::FULLSCREEN_EXIT
                     } else {
-                        ant::FULLSCREEN
+                        icons::FULLSCREEN
                     },
                     x,
                     y,
-                    18,
+                    16,
                     col,
                 ),
                 _ => {}
@@ -1218,6 +1173,9 @@ impl View {
             List => "播放列表  F6",
             Info => "播放信息  Tab",
             Review => "审片工具  F8",
+            AudioDock => "响度与频谱  Shift+M",
+            LoudTarget => "切换响度参考值",
+            StudioToggle(crate::prefs::waveform) => "音频波形  Shift+W",
             Scopes => "色彩监看  F9",
             ScopeExpand => "展开 / 恢复监看区",
             ScopeEngine => "切换 HDRScopes / 基础分量视图",
