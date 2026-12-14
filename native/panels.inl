@@ -94,11 +94,11 @@
         // clearly over the scope graphs instead of being semi-transparent).
         auto pushOpaqueWidgets = [] {
             ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(.028f,.035f,.05f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(.018f,.119f,.105f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(.003f,.21f,.15f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(.03f,.11f,.25f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(.02f,.12f,.32f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_FrameBg,        ImVec4(.023f,.029f,.042f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(.041f,.055f,.073f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_FrameBgActive,  ImVec4(.013f,.126f,.09f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_FrameBgActive,  ImVec4(.007f,.07f,.19f, 1.0f));
         };
 
         // Top-right strip: (single layout) [scope combo] [Zoom] [1][2][4][Controls].
@@ -118,17 +118,17 @@
         }
         // Right-clicking 2 or 4 flips the stacked option (same as Controls > Layout).
         ImGui::SetCursorScreenPos(ImVec2(area1.x-157*u,stripY));
-        if(count==1) ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(.002f,.158f,.125f,1));
+        if(count==1) ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(.006f,.049f,.181f,1));
         if(ImGui::Button("1",ImVec2(20*u,21*u))) g_set.layout=LayoutMode::Single;
         if(count==1) ImGui::PopStyleColor();
 
         ImGui::SetCursorScreenPos(ImVec2(area1.x-134*u,stripY));
-        if(count==2) ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(.002f,.158f,.125f,1));
+        if(count==2) ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(.006f,.049f,.181f,1));
         if(ImGui::Button("2",ImVec2(20*u,21*u))) g_set.layout=LayoutMode::SideBySide;
         if(count==2) ImGui::PopStyleColor();
         if(UiResetClicked()) g_set.layoutStacked=!g_set.layoutStacked;
         ImGui::SetCursorScreenPos(ImVec2(area1.x-111*u,stripY));
-        if(count==4) ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(.002f,.158f,.125f,1));
+        if(count==4) ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(.006f,.049f,.181f,1));
         if(ImGui::Button("4",ImVec2(20*u,21*u))) g_set.layout=LayoutMode::Quad;
         if(count==4) ImGui::PopStyleColor();
         if(UiResetClicked()) g_set.layoutStacked=!g_set.layoutStacked;

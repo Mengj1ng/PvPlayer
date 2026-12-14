@@ -4,6 +4,7 @@ use super::*;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     Side,
+    Diff,
     Wipe,
     A,
     B,
@@ -28,7 +29,7 @@ pub struct Compare {
     pub matched: bool,
     pub synced: bool,
     last_seek: Option<Instant>,
-    last_target: Option<f64>,
+    pub last_target: Option<f64>,
     running: bool,
     dragging: bool,
     speed: f64,
@@ -132,7 +133,7 @@ impl Compare {
                 let pos = u.snap(target);
                 if released {
                     self.b.seek(pos);
-                } else {
+                } else if !a.use_proxy {
                     self.b.drag_seek(pos);
                 }
                 self.last_target = Some(target);
@@ -253,6 +254,7 @@ impl App {
             b.sync(s);
             let mode = match b.mode {
                 Mode::Side => "左右",
+                Mode::Diff => "差值 |A − B|",
                 Mode::Wipe => "划像",
                 Mode::A => "仅 A",
                 Mode::B => "仅 B",

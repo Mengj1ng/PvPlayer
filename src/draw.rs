@@ -17,6 +17,13 @@ enum Role {
     Cjk,
     Mono,
 }
+thread_local! {static TEXT_DELTA: std::cell::Cell<i32>=const{std::cell::Cell::new(0)};}
+pub fn set_font(n: usize) {
+    TEXT_DELTA.set([0, 1, 2][n]);
+}
+fn font_delta() -> i32 {
+    TEXT_DELTA.get()
+}
 fn face(dc: HDC, role: Role) -> &'static str {
     use std::sync::OnceLock;
     static FACES: OnceLock<[&str; 4]> = OnceLock::new();
@@ -268,6 +275,51 @@ impl Canvas {
                 right: f(x + w),
                 bottom: f(y + h),
             };
+            // Load only our bundled module. A GDI fallback keeps portable builds usable.
+            type Text = unsafe extern "system" fn(
+                HDC,
+                *const RECT,
+                *const u16,
+                *const u16,
+                i32,
+                i32,
+                i32,
+                u32,
+            ) -> i32;
+            static RENDER: std::sync::OnceLock<Option<Text>> = std::sync::OnceLock::new();
+            let render = RENDER.get_or_init(|| {
+                use windows_sys::Win32::System::LibraryLoader::*;
+                let file = std::env::current_exe().ok()?.with_file_name("PvScopes.dll");
+                let module = LoadLibraryExW(
+                    wide(file).as_ptr(),
+                    null_mut(),
+                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+                );
+                if module.is_null() {
+                    return None;
+                }
+                let proc = GetProcAddress(module, c"pv_text_v1".as_ptr().cast())?;
+                Some(std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    Text,
+                >(proc))
+            });
+            let extra = if size.abs() <= 17 { font_delta() } else { 0 };
+            let size = size.signum() * (size.abs() + extra);
+            if let Some(draw) = render
+                && draw(
+                    self.dc,
+                    &r,
+                    wide(face(self.dc, role)).as_ptr(),
+                    wide(text).as_ptr(),
+                    f(size.abs()),
+                    if size < 0 { 600 } else { 400 },
+                    center as i32,
+                    c,
+                ) != 0
+            {
+                return;
+            }
             let font = *self
                 .fonts
                 .borrow_mut()
@@ -393,9 +445,53 @@ impl Canvas {
     pub fn matches(&self, size: (i32, i32), scale: f32) -> bool {
         self.size == size && self.scale == scale && self.p == skin::current()
     }
+    pub fn jpeg(&self, r: R, bytes: &[u8]) {
+        unsafe {
+            let stream = windows_sys::Win32::UI::Shell::SHCreateMemStream(
+                bytes.as_ptr(),
+                bytes.len() as u32,
+            );
+            if stream.is_null() {
+                return;
+            }
+            let mut img = std::ptr::null_mut();
+            if GdipLoadImageFromStream(stream, &mut img) == 0 {
+                GdipDrawImageRectI(self.g, img, r.0, r.1, r.2, r.3);
+                GdipDisposeImage(img);
+            }
+            let vtable = *(stream as *const *const *const std::ffi::c_void);
+            let release: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32 =
+                std::mem::transmute(*vtable.add(2));
+            release(stream);
+        }
+    }
     pub fn image(&self, img: &crate::preview::Image) {
         let (w, h) = (img.width, img.height);
         self.bitmap(R(118 - w / 2, 69 - h / 2, w, h), w, h, &img.pixels)
+    }
+    pub fn clipped_bitmap(&self, r: R, width: i32, pixels: &[u8]) {
+        let f = |v| (v as f32 * self.scale).round() as i32;
+        unsafe {
+            GdipFlush(self.g, FlushIntentionSync);
+            let state = SaveDC(self.dc);
+            if state == 0 {
+                return;
+            }
+            let region = CreateRoundRectRgn(
+                f(r.0),
+                f(r.1),
+                f(r.0 + r.2) + 1,
+                f(r.1 + r.3) + 1,
+                f(r.3),
+                f(r.3),
+            );
+            if !region.is_null() {
+                ExtSelectClipRgn(self.dc, region, RGN_AND);
+                DeleteObject(region);
+                self.bitmap(r, width, 1, pixels);
+            }
+            RestoreDC(self.dc, state);
+        }
     }
     pub fn bitmap(&self, dest: R, w: i32, h: i32, pixels: &[u8]) {
         if w <= 0 || h <= 0 || pixels.len() < w as usize * h as usize * 4 {

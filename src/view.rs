@@ -12,11 +12,14 @@ pub enum Action {
     ChannelView(crate::inspect::Channel),
     Interpret(crate::inspect::Interpretation),
     Pixel,
+    StudioToggle(crate::prefs::Key),
     LutOpen,
     LutSwitch,
     LutRemove,
     Review,
     Scopes,
+    ExportFrame,
+    FloatScope,
     ScopeHold,
     ScopeGain,
     ScopeEngine,
@@ -96,6 +99,8 @@ pub enum Panel {
 }
 #[derive(Default)]
 pub struct View {
+    pub deck: i32,
+    pub detached: bool,
     pub scope_expand: bool,
     pub banner: Option<[String; 5]>,
     pub sample: Option<String>,
@@ -197,7 +202,7 @@ impl View {
     }
     fn offset(&self) -> i32 {
         let t = self.slide;
-        (96. * t * t * (3. - 2. * t)).round() as i32
+        ((96 + self.deck) as f32 * theme::ease_move(t)).round() as i32
     }
     pub fn viewport(&self) -> R {
         let top = if self.full { 0 } else { 46 } + if self.banner.is_some() { 32 } else { 0 };
@@ -205,7 +210,7 @@ impl View {
             0,
             top,
             self.w - self.side(),
-            self.h - top - 96 + self.offset(),
+            self.h - top - 96 - self.deck + self.offset(),
         )
     }
     pub fn rows(&self) -> usize {
@@ -494,8 +499,8 @@ impl View {
         if !self.full {
             c.rect(R(0, 0, w, 46), c.p.bar);
             let color = self.button(c, R(7, 6, 144, 34), Menu, false);
-            c.logo(33, 23, 34);
-            c.text(R(54, 0, 79, 46), "PvPlayer", -15, c.p.ink, false);
+            c.logo(28, 23, 26);
+            c.text(R(48, 0, 78, 46), "PvPlayer", -15, c.p.ink, false);
             c.icon(136, 23, self.pose(Menu), |_| {
                 c.glyph(ant::DOWN, 136, 23, 11, color)
             });
@@ -898,6 +903,9 @@ impl View {
             }
         }
         let h = h + self.offset();
+        if self.deck > 0 {
+            s.studio.paint(self, c, s, h - 96);
+        }
         c.rect(R(0, h - 96, w, 96), c.p.bar);
         if let Some(label) = &self.input {
             self.hits.retain(|(r, _)| r.1 < h - 96);
@@ -926,9 +934,9 @@ impl View {
         self.hits.push((seek_area, Seek));
         if s.strip_enabled {
             let width = s.strip.colors.len() as i32;
-            c.rect(R(pad, y - 17, len, 9), c.p.track);
+            c.pill(R(pad, y - 17, len, 9), c.p.track);
             if width > 0 {
-                c.bitmap(R(pad, y - 17, len, 9), width, 1, &s.strip.raster);
+                c.clipped_bitmap(R(pad, y - 17, len, 9), width, &s.strip.raster);
                 if s.strip.busy() {
                     c.rect(
                         R(pad, y - 19, len * s.strip.done as i32 / width, 1),
@@ -1115,7 +1123,25 @@ impl View {
             } else {
                 ant::SOUND
             };
-            c.glyph(icon, vx, y, 18, col);
+            if t.mute || t.vol == 0. {
+                c.stroke(
+                    &[
+                        (vx - 9, y - 3),
+                        (vx - 6, y - 3),
+                        (vx - 2, y - 7),
+                        (vx - 2, y + 7),
+                        (vx - 6, y + 3),
+                        (vx - 9, y + 3),
+                        (vx - 9, y - 3),
+                    ],
+                    1.55,
+                    col,
+                );
+                c.stroke(&[(vx + 2, y - 3), (vx + 8, y + 3)], 1.7, col);
+                c.stroke(&[(vx + 8, y - 3), (vx + 2, y + 3)], 1.7, col);
+            } else {
+                c.glyph(icon, vx, y, 18, col);
+            }
         });
         let len = if wide { 88 } else { 56 };
         let x = vx + 24;

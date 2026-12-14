@@ -1,12 +1,12 @@
 //! Owned preferences window. Changes are staged until Apply or OK.
 use super::*;
-use crate::{argus::theme, draw::*, view::blend};
+use crate::{argus::theme, draw::*};
 use std::io::{self, Write};
 
-const WIDTH: i32 = 744;
-const HEIGHT: i32 = 524;
+const WIDTH: i32 = 820;
+const HEIGHT: i32 = 610;
 
-const PAGES: [(&str, &str); 11] = [
+const PAGES: [(&str, &str); 12] = [
     ("基本", "界面与窗口"),
     ("鼠标与键盘", "常用操作"),
     ("播放", "播放行为"),
@@ -14,10 +14,11 @@ const PAGES: [(&str, &str); 11] = [
     ("字幕", "显示与排版"),
     ("滤镜", "解码与图像处理"),
     ("视频", "色彩与透明通道"),
-    ("声音", "音量与音频同步"),
+    ("声音", "声音与监听"),
     ("快捷键", "播放器快捷键"),
     ("控制面板", "画面调节"),
     ("审片", "审片与性能"),
+    ("文件关联", "文件关联与图标"),
 ];
 struct Field {
     page: usize,
@@ -79,6 +80,48 @@ settings! {
     idle_delay,3,"全屏隐藏延时","鼠标静止后自动收起播放器控件",&["2 秒","3 秒","5 秒","8 秒"],1;
     precision,3,"拖动精度","按住 Shift 可逐帧微调",&["每像素 1 帧","2 像素","4 像素"],0;
     thumb,3,"缩略图精度","悬停立即精确或停稳后精确",&["自适应","精确帧"],0;
+    ui_size,0,"文字大小","按显示器 DPI 调整",&["标准","中号","大号"],0;
+    compact,0,"设置密度","适应小尺寸屏幕",&["紧凑","宽松"],0;
+    workspace,0,"工作区","打开面板与辅助工具的组合",&["日常播放","专业审片","色彩监看","音频检查"],0;
+    instances,0,"新文件打开方式","从资源管理器启动时",&["多窗口","复用窗口","添加到队列"],0;
+    updates,0,"启动检查更新","私有仓库需已登录的 GitHub CLI",&[],0;
+    checknow,0,"检查新版本","打开项目的最新版本页面",&["GitHub Releases"],0;
+    offset_ms,7,"精细同步","输入 −5000 至 5000 毫秒，叠加至声音延迟",&["0 ms"],0;
+    bitstream,7,"数字直通","直通时旁路混音和均衡器，需兼容设备",&["PCM","AC3 / DTS","HDMI 高清"],0;
+    mix,7,"监听模式","单声道和声道交换使用双声道输出",&["原样","单声道","左右交换","只听左","只听右"],0;
+    balance,7,"左右平衡","按比例衰减另一侧",&["左 100%","左 50%","居中","右 50%","右 100%"],2;
+    center_mix,7,"中置增益","适用含中置声道的素材",&["−12 dB","−6 dB","0 dB","+3 dB","+6 dB"],2;
+    surround_mix,7,"环绕增益","适用 5.1 / 7.1",&["−12 dB","−6 dB","0 dB","+3 dB","+6 dB"],2;
+    bass_mix,7,"LFE 增益","适用带低频声道的素材",&["−12 dB","−6 dB","0 dB","+3 dB","+6 dB"],2;
+    compress,7,"动态范围压缩","控制强弱段落的音量差",&["关闭","轻度","夜间"],0;
+    loudnorm,7,"动态响度归一化","使用 EBU R128 滤镜，增加音频延时",&["关闭","−23 LUFS","−16 LUFS","−14 LUFS"],0;
+    limit,7,"峰值限制器","防止均衡、混音后过载",&[],0;
+    eq,7,"图示均衡器","十段独立调节，单位 dB",&[],0;
+    band0,7,"31 Hz","增益 · dB",&["−12","−9","−6","−3","0","+3","+6","+9","+12"],4;
+    band1,7,"63 Hz","增益 · dB",&["−12","−9","−6","−3","0","+3","+6","+9","+12"],4;
+    band2,7,"125 Hz","增益 · dB",&["−12","−9","−6","−3","0","+3","+6","+9","+12"],4;
+    band3,7,"250 Hz","增益 · dB",&["−12","−9","−6","−3","0","+3","+6","+9","+12"],4;
+    band4,7,"500 Hz","增益 · dB",&["−12","−9","−6","−3","0","+3","+6","+9","+12"],4;
+    band5,7,"1000 Hz","增益 · dB",&["−12","−9","−6","−3","0","+3","+6","+9","+12"],4;
+    band6,7,"2000 Hz","增益 · dB",&["−12","−9","−6","−3","0","+3","+6","+9","+12"],4;
+    band7,7,"4000 Hz","增益 · dB",&["−12","−9","−6","−3","0","+3","+6","+9","+12"],4;
+    band8,7,"8000 Hz","增益 · dB",&["−12","−9","−6","−3","0","+3","+6","+9","+12"],4;
+    band9,7,"16000 Hz","增益 · dB",&["−12","−9","−6","−3","0","+3","+6","+9","+12"],4;
+    control,8,"操作预设","自定义优先于预设",&["PotPlayer","剪辑 JKL"],0;
+    audio_meter,10,"音频监看","离线源信号分析，播放时跟随时间轴",&[],0;
+    waveform,3,"音频波形","沿进度条显示峰值",&[],0;
+    scenes,3,"自动检测切镜","橙色标记，单击可定位",&[],0;
+    sensitivity,3,"切镜阈值","越低越灵敏",&["低","标准","高"],1;
+    proxy,3,"逐帧代理","仅预览使用，源文件不会被修改",&["关闭","360p","540p"],0;
+    quota,3,"代理缓存上限","自动清除最早生成的缓存",&["1 GB","4 GB","12 GB","32 GB"],1;
+    storage,3,"代理位置","仅清理 PvPlayer 生成的缓存",&["本机缓存","程序目录"],0;
+    scope_bins,10,"基础直方图","按回读精度选择统计档位",&["自动","256","1024"],0;
+    scope_kind,10,"基础直方图通道","独立亮度或 RGB 监看",&["RGB 叠加","分离","亮度"],0;
+    scope_log,10,"直方图纵轴","对数适合观察暗部细节",&["对数","线性"],0;
+    persist,10,"基础视图余辉","仅平滑显示轨迹，暂停后恢复",&["关闭","短","长"],0;
+    guides,10,"画面辅助线","叠加在监看区，保留源信号",&["关闭","安全框","三分线","组合"],0;
+    format_manage,11,"文件关联","选择视频及音频格式，管理文件图标",&["管理关联"],0;
+    format_default,11,"系统默认应用","由 Windows 确认默认应用",&["打开系统设置"],0;
     prefetch,3,"预读时长","调整文件解复用预读目标",&["1.5 秒","3 秒","6 秒","10 秒"],0;
     deinterlace,5,"反交错","按素材场序处理隔行画面",&["关","自动","开"],0;
     sync_mode,5,"音画同步","一般使用音频时钟，校片可选显示同步",&["音频","重采样","调速","丢帧"],0;
@@ -96,8 +139,10 @@ settings! {
     video_zoom,6,"画面缩放","只改变显示比例，可能裁切画面",&["100%","125%","150%","200%"],0;
     pan_fit,6,"填满画面","保持比例，按需裁掉画面边缘",&[],0;
     video_range,6,"显示输出范围","桌面通常使用全范围 RGB",&["自动","全范围","有限"],0;
+    endpoint,7,"输出设备","按设备 ID 记忆，支持热插拔",&["系统默认"],0;
+    refresh_ao,7,"设备与格式","更新设备列表和实际输出参数",&["刷新设备"],0;
     channels,7,"输出声道","保留布局或强制混音，重开音轨生效",&["自动","立体声","5.1","7.1"],0;
-    sample_rate,7,"输出采样率","单位 kHz，实际取决于音频设备",&["自动","44.1","48","96","192"],0;
+    sample_rate,7,"输出采样率","单位 kHz，实际取决于音频设备",&["自动","44.1","48","96","192","88.2","176.4"],0;
     audio_format,7,"音频采样格式","重启播放器后按设备能力协商",&["自动","16 bit","32 bit","浮点"],0;
     exclusive,7,"WASAPI 独占输出","可能阻止其他程序发声，重开设备后生效",&[],0;
     normalize_mix,7,"混音防削波","降低多声道合并为立体声时的溢出风险",&[],1;
@@ -115,10 +160,73 @@ settings! {
     pitch,7,"变速保持音调","改变播放速度时修正音调",&[],1;
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Prefs([usize; FIELDS.len()]);
+pub struct Prefs([usize; FIELDS.len()], u64, [u8; 12], i32);
+const KEYS: [(&str, u8); 12] = [
+    ("播放或暂停", 32),
+    ("上一帧", 68),
+    ("下一帧", 70),
+    ("静音", 77),
+    ("定位", 71),
+    ("审片", 119),
+    ("色彩监看", 120),
+    ("新建批注", 78),
+    ("音轨", 65),
+    ("字幕", 76),
+    ("播放列表", 117),
+    ("选项", 116),
+];
+fn keyname(k: u8) -> String {
+    match k {
+        32 => "Space".into(),
+        112..=123 => format!("F{}", k - 111),
+        _ => char::from(k).into(),
+    }
+}
+thread_local! {static OUTPUTS:RefCell<Vec<(String,String)>>=const{RefCell::new(Vec::new())};static ACTUAL:RefCell<String>=const{RefCell::new(String::new())};}
+fn device_id(name: &str) -> u64 {
+    if name == "auto" {
+        return 0;
+    }
+    name.bytes().fold(14695981039346656037u64, |h, b| {
+        (h ^ b as u64).wrapping_mul(1099511628211)
+    })
+}
+fn devices() -> Vec<(String, String)> {
+    let mut d = vec![("auto".into(), "系统默认设备".into())];
+    OUTPUTS.with(|v| d.extend_from_slice(&v.borrow()));
+    d
+}
+pub fn enumerate_outputs(list: &Value) {
+    let v = list
+        .list()
+        .iter()
+        .filter_map(|v| {
+            let name = v.get("name")?.string()?;
+            (name != "auto" && name != "null" && !name.contains("pcm/")).then(|| {
+                (
+                    name.to_string(),
+                    v.get("description")
+                        .and_then(Value::string)
+                        .unwrap_or(name)
+                        .to_string(),
+                )
+            })
+        })
+        .collect();
+    OUTPUTS.with(|x| *x.borrow_mut() = v);
+}
+pub fn actual(s: &str) {
+    ACTUAL.with(|x| *x.borrow_mut() = s.to_string())
+}
+
 impl Default for Prefs {
     fn default() -> Self {
-        Self(std::array::from_fn(|i| FIELDS[i].default))
+        Self(
+            std::array::from_fn(|i| FIELDS[i].default),
+            0,
+            KEYS.map(|(_, v)| v),
+            0,
+        )
     }
 }
 impl std::ops::Index<Key> for Prefs {
@@ -133,6 +241,102 @@ impl std::ops::IndexMut<Key> for Prefs {
     }
 }
 impl Prefs {
+    pub fn remap(self, key: usize) -> usize {
+        if let Some(k) = self.2.iter().position(|v| *v as usize == key) {
+            KEYS[k].1 as usize
+        } else if KEYS.iter().any(|(_, v)| *v as usize == key) {
+            0
+        } else {
+            key
+        }
+    }
+    pub fn sync(self) -> f64 {
+        [-0.1, -0.05, 0., 0.05, 0.1][self[delay]] + self.3 as f64 / 1000.
+    }
+    pub fn choose(self) -> String {
+        devices()
+            .into_iter()
+            .find(|d| device_id(&d.0) == self.1)
+            .map_or_else(|| "auto".into(), |d| d.0)
+    }
+    pub fn filters(self, layout: &str) -> String {
+        if self[bitstream] != 0 {
+            return String::new();
+        }
+        let mut af = Vec::new();
+        let db = |k| [-12, -6, 0, 3, 6][self[k]];
+        if (layout.contains("5.1") || layout.contains("7.1"))
+            && (self[center_mix] != 2 || self[surround_mix] != 2 || self[bass_mix] != 2)
+        {
+            let factor = |k| 10_f64.powf(db(k) as f64 / 20.);
+            let n = if layout.contains("7.1") { 8 } else { 6 };
+            let mut pan = format!("pan={n}c|c0=c0|c1=c1");
+            for i in 2..n {
+                let k = match i {
+                    2 => center_mix,
+                    3 => bass_mix,
+                    _ => surround_mix,
+                };
+                pan.push_str(&format!("|c{i}={:.5}*c{i}", factor(k)));
+            }
+            af.push(pan);
+        }
+        if self[mix] != 0 || self[balance] != 2 {
+            af.push("aformat=channel_layouts=stereo".into());
+            let (l, r) = [
+                ("c0", "c1"),
+                ("0.5*c0+0.5*c1", "0.5*c0+0.5*c1"),
+                ("c1", "c0"),
+                ("c0", "c0"),
+                ("c1", "c1"),
+            ][self[mix]];
+            af.push(format!("pan=stereo|c0={l}|c1={r}"));
+            let b = self[balance] as f64 / 2. - 1.;
+            af.push(format!(
+                "pan=stereo|c0={}*c0|c1={}*c1",
+                1. - b.max(0.),
+                1. + b.min(0.)
+            ));
+        }
+        if self.flag(eq) {
+            for (band, f) in [
+                band0, band1, band2, band3, band4, band5, band6, band7, band8, band9,
+            ]
+            .into_iter()
+            .zip([31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000])
+            {
+                let g = self[band] as i32 * 3 - 12;
+                if g != 0 {
+                    af.push(format!("equalizer=f={f}:t=o:w=1:g={g}"));
+                }
+            }
+        }
+        if self[compress] > 0 {
+            af.push(
+                if self[compress] == 1 {
+                    "acompressor=threshold=0.25:ratio=2:makeup=1.4"
+                } else {
+                    "acompressor=threshold=0.1:ratio=5:makeup=2"
+                }
+                .to_string(),
+            );
+        }
+        if self[loudnorm] != 0 {
+            af.push(format!(
+                "loudnorm=I=-{}:TP=-1.5:LRA=11",
+                [0, 23, 16, 14][self[loudnorm]]
+            ));
+        }
+        if self.flag(limit) {
+            af.push("alimiter=limit=0.92:level=0".into());
+        }
+        if af.is_empty() {
+            String::new()
+        } else {
+            format!("lavfi=[{}]", af.join(","))
+        }
+    }
+
     #[cfg(test)]
     pub fn exercise(mut self, step: usize) -> Self {
         for (k, f) in FIELDS.iter().enumerate().skip(prefetch as usize) {
@@ -170,6 +374,22 @@ impl Prefs {
     fn parse(data: &str) -> Self {
         let mut value = Self::default();
         for line in data.lines() {
+            if let Some(s) = line.strip_prefix("device_id=") {
+                value.1 = s.parse().unwrap_or(0);
+            }
+            if let Some(s) = line.strip_prefix("sync_ms=") {
+                value.3 = s.parse::<i32>().unwrap_or(0).clamp(-5000, 5000);
+            }
+            if let Some(s) = line.strip_prefix("bindings=") {
+                let b: Vec<_> = s.split(',').filter_map(|v| v.parse::<u8>().ok()).collect();
+                if b.len() == 12
+                    && b.iter()
+                        .enumerate()
+                        .all(|(i, k)| matches!(*k,32|65..=90|112..=123) && !b[..i].contains(k))
+                {
+                    value.2.copy_from_slice(&b);
+                }
+            }
             if let Some((key, v)) = line.split_once('=')
                 && let Some(i) = FIELDS.iter().position(|f| f.key == key)
                 && let Ok(n) = v.parse::<usize>()
@@ -181,11 +401,22 @@ impl Prefs {
         value
     }
     fn encode(self) -> String {
-        FIELDS
+        let mut out: String = FIELDS
             .iter()
             .zip(self.0)
             .map(|(f, v)| format!("{}={v}\n", f.key))
-            .collect()
+            .collect();
+        out.push_str(&format!(
+            "device_id={}\nsync_ms={}\nbindings={}\n",
+            self.1,
+            self.3,
+            self.2
+                .iter()
+                .map(u8::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        ));
+        out
     }
     fn save(self) -> io::Result<()> {
         self.save_to(&Self::path()?)
@@ -202,6 +433,8 @@ impl Prefs {
 impl App {
     pub fn apply_prefs(&mut self, cfg: Prefs, first: bool) {
         let old = self.prefs;
+        draw::set_font(cfg[ui_size]);
+        self.v.deck = studio::Studio::height(cfg);
         self.prefs = cfg;
         let changed = |k| {
             if first {
@@ -210,6 +443,13 @@ impl App {
                 cfg[k] != old[k]
             }
         };
+        if changed(workspace) {
+            self.v.panel = if cfg[workspace] == 2 {
+                Panel::Scopes
+            } else {
+                Panel::None
+            };
+        }
         if first || changed(appearance) {
             skin::select(cfg[appearance]);
             skin::frame(self.win, false);
@@ -247,6 +487,25 @@ impl App {
         }
         let s = &mut self.session;
         let m = &s.m;
+        s.output_id = cfg.1;
+        if first || old.1 != cfg.1 {
+            s.device_name = cfg.choose();
+            m.set("audio-device", &Value::Str(s.device_name.clone()));
+        }
+        if changed(bitstream) {
+            m.set(
+                "audio-spdif",
+                &Value::Str(["", "ac3,dts", "ac3,eac3,dts,dts-hd,truehd"][cfg[bitstream]].into()),
+            );
+        }
+        if first || changed(delay) || cfg.3 != old.3 {
+            m.set("audio-delay", &Value::Double(cfg.sync()));
+        }
+        let graph = cfg.filters(&s.layout);
+        if graph != old.filters(&s.layout) || first && !graph.is_empty() {
+            m.set("af", &Value::Str(graph));
+        }
+        s.audio_cfg = cfg;
         for (k, key) in [
             (sub, "sub-visibility"),
             (deband, "deband"),
@@ -273,7 +532,6 @@ impl App {
             (sub_pos, "sub-pos", &[100., 90., 50.]),
             (speed, "speed", &RATES),
             (sharp, "sharpen", &[0., 0.25, 0.55]),
-            (delay, "audio-delay", &[-0.1, -0.05, 0., 0.05, 0.1]),
             (volume, "volume", &[25., 50., 75., 100.]),
         ] {
             if changed(k) {
@@ -361,7 +619,7 @@ impl App {
             (
                 sample_rate,
                 "audio-samplerate",
-                &["0", "44100", "48000", "96000", "192000"],
+                &["0", "44100", "48000", "96000", "192000", "88200", "176400"],
             ),
             (audio_buffer, "audio-buffer", &["0.2", "0.05", "0.1", "0.4"]),
             (replay_gain, "replaygain", &["no", "track", "album"]),
@@ -422,97 +680,235 @@ impl App {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Hit {
     Page(usize),
-    Turn(i32),
-    Fold(usize),
     Select(usize, usize),
     Reset,
     Ok,
     Cancel,
     Apply,
+    Search,
+    Clear,
+    Expand(usize),
+    Bind(usize),
+    Scroll,
+    Category,
+    CloseList,
 }
 struct Editor {
-    part: usize,
     page: usize,
     draft: Prefs,
     applied: Prefs,
-    folded: [bool; 2],
     hits: Vec<(R, Hit)>,
     pressed: Option<Hit>,
     mouse: (i32, i32),
     start: Instant,
     anim: bool,
     focus: Option<usize>,
-    change: Option<(usize, usize, Instant)>,
     message: String,
     scale: f32,
+    query: String,
+    typing: bool,
+    expanded: Option<usize>,
+    record: Option<usize>,
+    number: Option<String>,
+    offset: f32,
+    target: f32,
+    max: i32,
+    positions: [f32; 12],
+    last: Instant,
+    w: i32,
+    h: i32,
+    nav: i32,
+    move_from: f32,
+    move_at: Instant,
 }
 impl Editor {
     fn new(draft: Prefs, page: usize, scale: f32) -> Self {
         Self {
+            page,
             draft,
             applied: draft,
-            part: 0,
-            page,
-            folded: [false; 2],
+            hits: vec![],
             pressed: None,
             mouse: (-1, -1),
-            hits: vec![],
             start: Instant::now(),
             anim: draft.flag(motion) && motion_allowed(),
             focus: None,
-            change: None,
             message: String::new(),
             scale,
+            query: String::new(),
+            typing: false,
+            expanded: None,
+            record: None,
+            number: None,
+            offset: 0.,
+            target: 0.,
+            max: 0,
+            positions: [0.; 12],
+            last: Instant::now(),
+            w: WIDTH,
+            h: HEIGHT,
+            nav: 0,
+            move_from: page as f32,
+            move_at: Instant::now(),
         }
     }
-    fn pages(&self) -> usize {
-        FIELDS
+    fn row(&self) -> i32 {
+        if self.draft[compact] == 0 { 46 } else { 58 }
+    }
+    fn visible(&self) -> Vec<usize> {
+        let q = self.query.to_lowercase();
+        let mut list = FIELDS
             .iter()
-            .filter(|f| f.page == self.page)
-            .count()
-            .div_ceil(4)
-            .max(1)
+            .enumerate()
+            .filter(|(_, f)| {
+                if q.is_empty() {
+                    f.page == self.page
+                } else {
+                    [f.title, f.desc, f.key, PAGES[f.page].0]
+                        .iter()
+                        .any(|s| s.to_lowercase().contains(&q))
+                }
+            })
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>();
+        list.sort_by_key(|&i| match i {
+            i if i == endpoint as usize => 0,
+            i if i == refresh_ao as usize => 1,
+            i if i == exclusive as usize => 2,
+            i if i == channels as usize => 3,
+            i if i == sample_rate as usize => 4,
+            i if i == audio_format as usize => 5,
+            i if i == bitstream as usize => 6,
+            i if i == offset_ms as usize => 7,
+            i if i == balance as usize || i >= mix as usize && i <= band9 as usize => 1000 + i,
+            _ => 20 + i,
+        });
+        list
+    }
+    fn scroll(&mut self, n: f32) {
+        self.target = (self.target + n).clamp(0., self.max as f32);
+        if !self.anim {
+            self.offset = self.target;
+        }
+    }
+    fn finish_number(&mut self) {
+        if let Some(n) = self.number.take()
+            && let Ok(x) = n.parse::<i32>()
+        {
+            self.draft.3 = x.clamp(-5000, 5000);
+        }
     }
     fn select(&mut self, cmd: Hit) -> bool {
+        self.message.clear();
+        self.finish_number();
+        self.typing = cmd == Hit::Search;
+        self.record = None;
+        if !matches!(cmd, Hit::Expand(_) | Hit::Scroll) {
+            self.expanded = None;
+        }
         match cmd {
-            Hit::Turn(d) => {
-                self.part = (self.part as i32 + d).rem_euclid(self.pages() as i32) as usize;
+            Hit::Search => {}
+            Hit::Scroll => {}
+            Hit::CloseList => {}
+            Hit::Bind(i) => self.record = Some(i),
+            Hit::Clear => {
+                self.query.clear();
+                self.target = 0.;
+                self.offset = 0.;
                 self.focus = None;
-                self.change = None;
-                self.start = Instant::now();
             }
             Hit::Page(i) => {
-                self.part = 0;
-                self.page = i;
-                self.focus = None;
-                self.start = Instant::now();
-                self.change = None;
-                if i < 4 {
-                    self.folded[i / 2] = false;
+                if self.query.is_empty() {
+                    self.positions[self.page] = self.target;
                 }
+                self.move_from = self.nav_pos();
+                self.move_at = Instant::now();
+                self.page = i;
+                self.query.clear();
+                self.target = self.positions[i];
+                self.offset = self.target;
+                self.start = Instant::now();
+                self.focus = None;
             }
-            Hit::Fold(i) => {
-                self.folded[i] = !self.folded[i];
-                if self.folded[i] && self.page == i * 2 + 1 {
-                    self.page = i * 2;
-                    self.part = 0;
-                    self.focus = None;
+            Hit::Expand(i) => {
+                self.focus = Some(i);
+                self.expanded = if self.expanded == Some(i) {
+                    None
+                } else {
+                    Some(i)
+                };
+                if self.expanded.is_some()
+                    && let Some((r, _)) = self.hits.iter().find(|(_, v)| *v == Hit::Expand(i))
+                {
+                    self.target = (self.offset + (r.1 - 99) as f32).max(0.);
                 }
             }
             Hit::Select(i, n) => {
                 self.focus = Some(i);
-                self.change = Some((i, self.draft.0[i], Instant::now()));
-                self.draft.0[i] = n;
+                if i == workspace as usize {
+                    self.draft[workspace] = n;
+                    self.draft[guides] = if n == 1 { 3 } else { 0 };
+                    self.draft[audio_meter] = (n == 3) as usize;
+                    self.draft[waveform] = matches!(n, 1 | 3) as usize;
+                    self.draft[strip] = (n == 1) as usize;
+                } else if i == endpoint as usize {
+                    if let Some((id, _)) = devices().get(n) {
+                        self.draft.1 = device_id(id);
+                    }
+                } else if i == refresh_ao as usize {
+                    APP.with(|a| {
+                        if let Some(app) = a.borrow().as_ref() {
+                            app.session.m.get(
+                                43,
+                                "audio-device-list",
+                                pvplayer::mpv::sys::MPV_FORMAT_NODE,
+                            );
+                        }
+                    });
+                    self.message = "正在刷新设备".into();
+                } else if i == offset_ms as usize {
+                    self.number = Some(String::new());
+                } else if [format_manage, format_default, checknow]
+                    .iter()
+                    .any(|v| *v as usize == i)
+                {
+                    self.message = crate::integration::launch(if i == checknow as usize {
+                        "updates"
+                    } else if i == format_manage as usize {
+                        "manage"
+                    } else {
+                        "defaults"
+                    });
+                } else {
+                    self.draft.0[i] = n;
+                }
+            }
+            Hit::Category => {
+                let original = self.draft;
+                for (i, f) in FIELDS.iter().enumerate() {
+                    if f.page == self.page {
+                        self.draft.0[i] = f.default;
+                    }
+                }
+                if self.page == 7 {
+                    self.draft.1 = 0;
+                    self.draft.3 = 0;
+                }
+                if self.page == 8 {
+                    self.draft.2 = Prefs::default().2;
+                }
+                if self.draft != original {
+                    self.message = "当前分类已重置，应用后保存".into();
+                }
             }
             Hit::Reset => {
                 self.draft = Prefs::default();
-                self.message = "点击应用后恢复默认值".into();
-                self.change = None;
+                self.message = "全部重置，应用后保存".into();
             }
             Hit::Cancel => return true,
             Hit::Ok | Hit::Apply => {
-                if let Err(e) = self.draft.save() {
-                    self.message = format!("保存失败 · {e}");
+                if let Err(err) = self.draft.save() {
+                    self.message = format!("保存失败 {err}");
                     return false;
                 }
                 self.applied = self.draft;
@@ -526,54 +922,103 @@ impl Editor {
             }
         }
         self.anim = self.draft.flag(motion) && motion_allowed();
-        if !matches!(cmd, Hit::Reset | Hit::Apply) {
-            self.message.clear();
-        }
         false
     }
+    fn character(&mut self, ch: char) {
+        if let Some(n) = &mut self.number {
+            if ch == '\u{8}' {
+                n.pop();
+            } else if (ch.is_ascii_digit() || ch == '-' && n.is_empty()) && n.len() < 5 {
+                n.push(ch);
+            }
+        } else if self.typing {
+            if ch == '\u{8}' {
+                self.query.pop();
+            } else if !ch.is_control() && self.query.chars().count() < 32 {
+                self.query.push(ch);
+            }
+            self.focus = None;
+            self.expanded = None;
+            self.offset = 0.;
+            self.target = 0.;
+        }
+    }
     fn key(&mut self, k: usize) -> bool {
-        let list = FIELDS
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| f.page == self.page)
-            .map(|(i, _)| i)
-            .collect::<Vec<_>>();
-        let n = list.len();
-        match k {
-            27 => return true,
-            13 => return self.select(Hit::Ok),
-            33 | 34 => return self.select(Hit::Turn(if k == 33 { -1 } else { 1 })),
-            9 if n > 0 => {
-                self.focus = match self.focus {
-                    None => Some(list[0]),
-                    Some(i) => list.iter().copied().find(|v| *v > i),
+        if let Some(i) = self.record {
+            self.record = None;
+            if matches!(k,32|65..=90|112..=123) {
+                if let Some(j) = self.draft.2.iter().position(|v| *v as usize == k) {
+                    self.draft.2.swap(i, j);
+                } else {
+                    self.draft.2[i] = k as u8;
                 }
             }
-            38 | 40 => {
-                let d = if k == 38 { -1 } else { 1 };
-                if let Some(i) = self.focus.and_then(|f| list.iter().position(|&id| id == f)) {
-                    self.focus = Some(list[(i as i32 + d).rem_euclid(n as i32) as usize]);
-                } else {
-                    self.select(Hit::Page(
-                        (self.page as i32 + d).rem_euclid(PAGES.len() as i32) as usize,
-                    ));
+            return false;
+        }
+        if self.number.is_some() {
+            if k == 27 {
+                self.number = None;
+            } else if k == 13 {
+                self.finish_number();
+            }
+            return false;
+        }
+        if self.typing {
+            if k == 27 {
+                self.select(Hit::Clear);
+            } else if k == 13 {
+                self.typing = false;
+            }
+            return false;
+        }
+        let list = self.visible();
+        match k {
+            27 if self.expanded.is_some() => return self.select(Hit::CloseList),
+            27 => return true,
+            13 => return self.select(Hit::Ok),
+            33 | 34 => self.scroll((self.h - 186) as f32 * if k == 33 { -1. } else { 1. }),
+            9 | 38 | 40 => {
+                let sign = if k == 38 { -1 } else { 1 };
+                if self.focus.is_none() && k != 9 {
+                    let i = (self.page as i32 + sign).rem_euclid(PAGES.len() as i32) as usize;
+                    return self.select(Hit::Page(i));
+                }
+                let focus_idx = self
+                    .focus
+                    .and_then(|f| list.iter().position(|v| *v == f))
+                    .map_or(0, |i| i as i32 + sign);
+                self.focus = list.get(focus_idx as usize).copied();
+                self.expanded = None;
+                if self.focus.is_some() {
+                    let y = (focus_idx * self.row()) as f32;
+                    self.target = self
+                        .target
+                        .min(y)
+                        .max(y + self.row() as f32 - (self.h - 164) as f32);
                 }
             }
             37 | 39 | 32 => {
                 if let Some(i) = self.focus {
-                    let len = FIELDS[i].options.len().max(2);
-                    self.select(Hit::Select(
+                    let count = if i == endpoint as usize {
+                        devices().len()
+                    } else {
+                        FIELDS[i].options.len().max(2)
+                    };
+                    let old = if i == endpoint as usize {
+                        devices()
+                            .iter()
+                            .position(|d| device_id(&d.0) == self.draft.1)
+                            .unwrap_or(0)
+                    } else {
+                        self.draft.0[i]
+                    };
+                    return self.select(Hit::Select(
                         i,
-                        (self.draft.0[i] + if k == 37 { len - 1 } else { 1 }) % len,
+                        (old + if k == 37 { count - 1 } else { 1 }) % count,
                     ));
-                } else if n > 0 {
-                    self.focus = Some(list[0]);
                 }
             }
             _ => {}
-        }
-        if let Some(i) = self.focus.and_then(|k| list.iter().position(|v| *v == k)) {
-            self.part = i / 4;
         }
         false
     }
@@ -582,30 +1027,84 @@ impl Editor {
             .iter()
             .rev()
             .find(|(r, _)| r.hit(self.mouse))
-            .map(|(_, a)| *a)
+            .map(|e| e.1)
     }
-    fn paint(&mut self, c: &Canvas) {
-        self.hits.clear();
-        c.rect(R(0, 0, WIDTH, HEIGHT), c.p.floor);
-        c.rect(R(0, 0, 194, HEIGHT), c.p.bar);
-        c.logo(30, 25, 33);
-        c.text(R(55, 0, 138, 48), "PvPlayer   选项", -14, c.p.ink, false);
-        let close = R(WIDTH - 46, 1, 45, 43);
-        self.hits.push((close, Hit::Cancel));
-        if close.hit(self.mouse) {
-            c.round(close, 5, 0xb83238);
-        }
-        c.glyph(
-            ant::CLOSE,
-            WIDTH - 23,
-            22,
-            13,
-            if close.hit(self.mouse) {
-                0xffffff
+    fn nav_pos(&self) -> f32 {
+        let t = if self.anim {
+            theme::ease_move((self.move_at.elapsed().as_secs_f32() / 0.19).min(1.))
+        } else {
+            1.
+        };
+        self.move_from + (self.page as f32 - self.move_from) * t
+    }
+    fn action_btn(&mut self, c: &Canvas, r: R, st: &str, a: Hit) {
+        self.hits.push((r, a));
+        let primary = a == Hit::Ok;
+        let hot = r.hit(self.mouse);
+        c.round(
+            r,
+            8,
+            if primary {
+                c.p.accent
+            } else if hot {
+                c.p.active
+            } else {
+                c.p.chip
+            },
+        );
+        c.text(
+            r,
+            st,
+            -13,
+            if primary {
+                c.p.on
+            } else if hot {
+                c.p.accent
             } else {
                 c.p.ink
             },
+            true,
         );
+    }
+    fn paint(&mut self, c: &Canvas) {
+        self.hits.clear();
+        let (w, h) = (self.w, self.h);
+        let left = 190;
+        let mut x = left + 18;
+        let top = 86;
+        let bottom = h - 63;
+        let rows = self.visible();
+        let keys = self.page == 8 && self.query.is_empty();
+        let height = self.row();
+        let choices = |i: usize| {
+            if i == endpoint as usize {
+                devices().into_iter().map(|d| d.1).collect::<Vec<_>>()
+            } else {
+                FIELDS[i].options.iter().map(|s| s.to_string()).collect()
+            }
+        };
+        let extra = self.expanded.map_or(0, |i| choices(i).len() as i32 * 32);
+        self.max =
+            (rows.len() as i32 * height + extra + if keys { KEYS.len() as i32 * 40 } else { 0 }
+                - (bottom - top)
+                + 8)
+            .max(0);
+        self.target = self.target.clamp(0., self.max as f32);
+        let dt = self.last.elapsed().as_secs_f32().clamp(0.001, 0.045);
+        self.last = Instant::now();
+        self.offset += (self.target - self.offset) * (1. - (-28. * dt).exp());
+        if !self.anim || (self.offset - self.target).abs() < 0.45 {
+            self.offset = self.target;
+        }
+        let dy = if self.anim {
+            (8. * (1. - theme::ease_enter((self.start.elapsed().as_secs_f32() / 0.18).min(1.))))
+                as i32
+        } else {
+            0
+        };
+        let mut y = top + 4 - self.offset.round() as i32 + dy;
+        c.rect(R(0, 0, w, h), c.p.floor);
+        c.rect(R(0, 0, left, h), c.p.bar);
         let icons = [
             ant::DESKTOP,
             ant::AIM,
@@ -618,248 +1117,292 @@ impl Editor {
             ant::THUNDERBOLT,
             ant::SLIDERS,
             ant::EYE,
+            ant::SETTING,
         ];
-        let mut y = 66;
-        for (i, (name, _)) in PAGES.iter().enumerate() {
-            let child = i == 1 || i == 3;
-            if child && self.folded[i / 2] {
+        let line = 33.min((h - 128) / 12).max(27);
+        self.nav = self.nav.clamp(0, (12 * line - h + 128).max(0));
+        if self.query.is_empty() {
+            c.round(
+                R(
+                    10,
+                    85 + (line as f32 * self.nav_pos()).round() as i32 - self.nav,
+                    170,
+                    line - 2,
+                ),
+                8,
+                c.p.active,
+            );
+        }
+        for (i, (label, _)) in PAGES.iter().enumerate() {
+            let sy = 85 + i as i32 * line - self.nav;
+            if sy < 55 || sy >= h - 31 {
                 continue;
             }
-            let r = R(10, y, 174, 35);
-            self.hits.push((r, Hit::Page(i)));
-            if i == self.page || r.hit(self.mouse) {
-                c.round(r, 11, if i == self.page { c.p.active } else { c.p.hot });
+            let r = R(10, sy, 170, line - 2);
+            if sy >= 82 {
+                self.hits.push((r, Hit::Page(i)));
             }
-            let tint = if i == self.page { c.p.accent } else { c.p.icon };
-            let inset = if child { 20 } else { 0 };
-            c.glyph(icons[i], 33 + inset, y + 19, 16, tint);
-            if i == 0 || i == 2 {
-                self.hits.push((R(148, y, 36, 38), Hit::Fold(i / 2)));
-                c.glyph(
-                    if self.folded[i / 2] {
-                        ant::RIGHT
-                    } else {
-                        ant::DOWN
-                    },
-                    165,
-                    y + 19,
-                    11,
-                    tint,
-                );
+            let on = i == self.page && self.query.is_empty();
+            if !on && r.hit(self.mouse) {
+                c.round(r, 8, c.p.hot);
             }
-            if child {
-                c.stroke(&[(32, y + 9), (32, y + 19), (38, y + 19)], 1., c.p.faint);
-            }
-            c.text(R(53 + inset, y, 94, 38), name, 14, tint, false);
-            y += 36;
+            let col = if on { c.p.accent } else { c.p.icon };
+            c.glyph(icons[i], 30, r.mid().1, 15, col);
+            c.text(
+                R(48, sy, 130, line - 2),
+                label,
+                if on { -14 } else { 14 },
+                col,
+                false,
+            );
         }
-
-        let t = if self.anim {
-            (self.start.elapsed().as_secs_f32() * 1000. / 146.).min(1.)
-        } else {
-            1.
-        };
-        let dy = ((1. - theme::ease_enter(t)) * 10.).round() as i32;
+        c.rect(R(0, 0, left, 82), c.p.bar);
+        c.logo(27, 23, 26);
+        c.text(R(48, 0, 134, 46), "PvPlayer", -15, c.p.ink, false);
+        let search = R(11, 46, 168, 31);
+        c.round(search, 8, if self.typing { c.p.active } else { c.p.floor });
+        self.hits.push((search, Hit::Search));
         c.text(
-            R(218, 62 + dy, 400, 42),
-            PAGES[self.page].1,
-            -24,
+            R(22, 46, 130, 31),
+            if self.query.is_empty() {
+                if self.typing { "│" } else { "搜索设置" }
+            } else {
+                &self.query
+            },
+            13,
+            c.p.icon,
+            false,
+        );
+        if !self.query.is_empty() {
+            c.glyph(ant::CLOSE, 163, 61, 11, c.p.icon);
+            self.hits.push((R(148, 46, 30, 31), Hit::Clear));
+        }
+        c.rect(R(0, h - 41, left, 41), c.p.bar);
+        let reset = R(13, h - 37, 163, 30);
+        c.text(reset, "恢复全部默认", 13, c.p.dim, true);
+        self.hits.push((reset, Hit::Reset));
+        let width = w - x - 24;
+        let control_w = (width * 42 / 100).clamp(182, 344);
+        let cx = x + width - control_w - 12;
+        let pane = R(x, top, width, bottom - top);
+        c.round(pane, 12, c.p.layer);
+        for (n, i) in rows.into_iter().enumerate() {
+            let field = &FIELDS[i];
+            let sz = field.options.len();
+            let idx = self.draft.0[i];
+            let show = y + height > top && y < bottom;
+            let eligible = y + height / 2 >= top && y + height / 2 < bottom;
+            let hot = R(x, y, width, height).hit(self.mouse);
+            if show {
+                if hot || self.focus == Some(i) {
+                    c.round(
+                        R(x + 4, y, width - 8, height - 1),
+                        8,
+                        if hot { c.p.hot } else { c.p.floor },
+                    );
+                } else if n > 0 {
+                    c.rect(R(x + 14, y, width - 28, 1), c.p.chip);
+                }
+                let center = y + height / 2;
+                let detail = if i == refresh_ao as usize {
+                    ACTUAL.with(|a| a.borrow().clone())
+                } else {
+                    field.desc.to_string()
+                };
+                c.text(
+                    R(x + 15, center - 21, cx - x - 23, 22),
+                    field.title,
+                    -14,
+                    c.p.ink,
+                    false,
+                );
+                c.text(
+                    R(x + 15, center, cx - x - 23, 20),
+                    &detail,
+                    12,
+                    c.p.dim,
+                    false,
+                );
+                if sz == 0 {
+                    let on = idx != 0;
+                    let right = x + width - 17;
+                    c.pill(
+                        R(right - 36, center - 10, 36, 20),
+                        if on { c.p.accent } else { c.p.track },
+                    );
+                    c.circle(
+                        right - if on { 10 } else { 26 },
+                        center,
+                        8,
+                        if on { c.p.on } else { c.p.bar },
+                    );
+                    if eligible {
+                        self.hits
+                            .push((R(x, y, width, height), Hit::Select(i, 1 - idx)));
+                    }
+                } else if (2..=4).contains(&sz)
+                    && field
+                        .options
+                        .iter()
+                        .all(|s| s.chars().count() as i32 * 13 + 11 <= control_w / sz as i32)
+                {
+                    c.round(R(cx, center - 15, control_w, 30), 8, c.p.chip);
+                    for (j, title) in field.options.iter().enumerate() {
+                        let x0 = cx + j as i32 * control_w / sz as i32;
+                        let r = R(x0 + 2, center - 13, control_w / sz as i32 - 3, 26);
+                        if j == idx {
+                            c.round(r, 6, c.p.selected);
+                        }
+                        c.text(
+                            r,
+                            title,
+                            13,
+                            if j == idx { c.p.accent } else { c.p.icon },
+                            true,
+                        );
+                        if eligible {
+                            self.hits.push((r, Hit::Select(i, j)));
+                        }
+                    }
+                } else {
+                    let r = R(cx, center - 15, control_w, 30);
+                    let drop = i == endpoint as usize || sz > 1;
+                    let text = if i == endpoint as usize {
+                        devices()
+                            .into_iter()
+                            .find(|d| device_id(&d.0) == self.draft.1)
+                            .map_or("设备离线 · 系统默认".into(), |d| d.1)
+                    } else if i == offset_ms as usize {
+                        self.number
+                            .as_ref()
+                            .map_or_else(|| format!("{} ms", self.draft.3), |n| format!("{n}│"))
+                    } else {
+                        field.options[idx].to_owned()
+                    };
+                    c.round(r, 7, c.p.chip);
+                    c.text(
+                        R(cx + 12, r.1, control_w - 36, 30),
+                        &text,
+                        13,
+                        if drop { c.p.ink } else { c.p.accent },
+                        false,
+                    );
+                    if drop {
+                        c.glyph(ant::DOWN, cx + control_w - 16, center, 11, c.p.icon);
+                    }
+                    if eligible {
+                        self.hits.push((
+                            r,
+                            if drop {
+                                Hit::Expand(i)
+                            } else {
+                                Hit::Select(i, 0)
+                            },
+                        ));
+                    }
+                }
+            }
+            y += height;
+            if self.expanded == Some(i) {
+                let names = choices(i);
+                for (j, label) in names.iter().enumerate() {
+                    let r = R(x + 8, y, width - 16, 32);
+                    if y + 16 >= top && y + 16 < bottom {
+                        let on = if i == endpoint as usize {
+                            devices()
+                                .get(j)
+                                .is_some_and(|d| device_id(&d.0) == self.draft.1)
+                        } else {
+                            idx == j
+                        };
+                        if on || r.hit(self.mouse) {
+                            c.round(r, 7, if on { c.p.active } else { c.p.hot });
+                        }
+                        c.text(
+                            R(x + 24, y, width - 44, 32),
+                            label,
+                            13,
+                            if on { c.p.accent } else { c.p.icon },
+                            false,
+                        );
+                        self.hits.push((r, Hit::Select(i, j)));
+                    }
+                    y += 32;
+                }
+            }
+        }
+        if keys {
+            for (i, (name, _)) in KEYS.iter().enumerate() {
+                if y + 20 >= top && y + 20 < bottom {
+                    c.text(R(x + 16, y, width - 174, 40), name, 14, c.p.ink, false);
+                    self.action_btn(
+                        c,
+                        R(x + width - 144, y + 4, 128, 31),
+                        &if self.record == Some(i) {
+                            "按下新键…".into()
+                        } else {
+                            keyname(self.draft.2[i])
+                        },
+                        Hit::Bind(i),
+                    );
+                }
+                y += 40;
+            }
+        }
+        if !self.query.is_empty() && self.visible().is_empty() {
+            c.text(pane, "没有匹配的选项", 14, c.p.dim, true);
+        }
+        c.rect(R(left, 0, w - left, top), c.p.floor);
+        c.rect(R(left, bottom, w - left, h - bottom), c.p.floor);
+        c.text(
+            R(x + 3, 9, 230, 28),
+            "PvPlayer    /    偏好设置",
+            12,
+            c.p.dim,
+            false,
+        );
+        c.text(
+            R(x + 2, 37 + dy, width - 124, 38),
+            if self.query.is_empty() {
+                PAGES[self.page].1
+            } else {
+                "搜索结果"
+            },
+            -21,
             c.p.ink,
             false,
         );
-        let pages = self.pages();
-        if pages > 1 {
-            for (x, dir, glyph) in [(590, -1, "‹"), (688, 1, "›")] {
-                let r = R(x, 66, 32, 32);
-                self.hits.push((r, Hit::Turn(dir)));
-                c.round(
-                    r,
-                    9,
-                    if r.hit(self.mouse) {
-                        c.p.active
-                    } else {
-                        c.p.layer
-                    },
-                );
-                c.text(r, glyph, -20, c.p.ink, true);
-            }
-            c.mono(
-                R(622, 66, 66, 32),
-                &format!("{} / {}", self.part + 1, pages),
-                12,
-                c.p.dim,
-                true,
-            );
+        self.hits.push((R(w - 46, 0, 46, 44), Hit::Cancel));
+        c.glyph(ant::CLOSE, w - 23, 22, 14, c.p.icon);
+        if self.query.is_empty() {
+            let r = R(w - 134, 43, 107, 31);
+            self.hits.push((r, Hit::Category));
+            c.text(r, "重置此分类", 13, c.p.dim, true);
         }
-        if self.page == 8 {
-            for (i, (label, key)) in [
-                ("打开文件 / 关闭播放", "F3   /   F4"),
-                ("选项 / 播放列表", "F5   /   F6"),
-                ("播放或暂停 / 全屏", "Space   /   Enter"),
-                ("后退一帧 / 前进一帧", "D   /   F"),
-                ("上一项 / 下一项", "PgUp   /   PgDn"),
-                ("减速 / 恢复 / 加速", "X  /  Z  /  C"),
-                ("定位 / 时间显示 / 透明底", "G  /  Shift+T  /  Shift+G"),
-                ("字幕 / 音轨 / 视频轨", "L  /  A  /  V"),
-                (
-                    "审片 / 监看 / 对比 / 瞬切",
-                    "F8  /  F9  /  Shift+B  /  Shift+V",
-                ),
-                (
-                    "取样 / 监看 LUT / 色带",
-                    "Ctrl+Shift+X  /  Shift+U  /  Shift+K",
-                ),
-                ("起止点 / 区段循环 / 截图", "[   ]   /  B  /  K"),
-            ]
-            .iter()
-            .enumerate()
-            {
-                let y = 108 + dy + 32 * i as i32;
-                c.text(R(222, y, 244, 32), label, 14, c.p.dim, false);
-                c.text(R(475, y, 244, 32), key, 14, c.p.ink, false);
-                c.rect(R(222, y + 31, 485, 1), c.p.track);
-            }
+        if self.max > 0 {
+            let full = bottom - top;
+            let grip = (full * full / (full + self.max)).max(23);
+            let sy = top + (self.offset * (full - grip) as f32 / self.max as f32) as i32;
+            c.pill(R(w - 14, sy, 4, grip), c.p.faint);
+            self.hits.push((R(w - 23, top, 21, full), Hit::Scroll));
         }
-        for (row, (i, f)) in FIELDS
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| f.page == self.page)
-            .skip(self.part * 4)
-            .take(4)
-            .enumerate()
-        {
-            let stagger = (row.min(3) as f32) * 0.065;
-            let slide = (1. - theme::ease_enter((t - stagger) / (1. - stagger))) * 13.;
-            let y = 114 + row as i32 * 80 + slide.round() as i32;
-            let v = self.draft.0[i];
-            let area = R(216, y, 506, 74);
-            c.round(
-                area,
-                16,
-                if self.focus == Some(i) {
-                    blend(c.p.layer, c.p.active, 0.6)
-                } else if area.hit(self.mouse) {
-                    blend(c.p.layer, c.p.hot, 0.5)
-                } else {
-                    c.p.layer
-                },
-            );
-            let span = if f.options.is_empty() { 390 } else { 249 };
-            c.text(R(232, y + 9, span, 28), f.title, -14, c.p.ink, false);
-            c.text(R(232, y + 36, span, 27), f.desc, 12, c.p.dim, false);
-            let mut pos = v as f32;
-            if self.anim
-                && let Some((k, last, at)) = self.change
-                && i == k
-            {
-                let t = (at.elapsed().as_secs_f32() * 1000. / MED).min(1.);
-                pos = last as f32 + (pos - last as f32) * theme::ease_move(t);
-            }
-            if f.options.is_empty() {
-                self.hits.push((area, Hit::Select(i, 1 - v)));
-                c.text(
-                    R(586, y + 18, 62, 38),
-                    if v == 1 { "开" } else { "关" },
-                    13,
-                    c.p.dim,
-                    true,
-                );
-                c.pill(R(658, y + 25, 44, 24), blend(c.p.track, c.p.accent, pos));
-                c.circle(670 + (pos * 20.).round() as i32, y + 37, 10, 0xffffff);
-            } else {
-                if f.options.len() > 5 {
-                    let r = R(539, y + 19, 168, 36);
-                    c.round(r, 6, c.p.hot);
-                    c.text(r, f.options[v], 14, c.p.accent, true);
-                    for (x, text, step) in [
-                        (539, "−", v.saturating_sub(1)),
-                        (669, "+", (v + 1).min(f.options.len() - 1)),
-                    ] {
-                        let b = R(x, y + 19, 38, 36);
-                        self.hits.push((b, Hit::Select(i, step)));
-                        if b.hit(self.mouse) {
-                            c.round(b, 6, c.p.track);
-                        }
-                        c.text(
-                            b,
-                            text,
-                            16,
-                            if v == step { c.p.faint } else { c.p.ink },
-                            true,
-                        );
-                    }
-                    continue;
-                }
-                let n = f.options.len() as i32;
-                let w = if n == 2 { 80 } else { 216 / n };
-                let x = 706 - w * n;
-                c.round(R(x - 2, y + 19, w * n + 4, 36), 11, c.p.chip);
-                c.round(
-                    R(x + (pos * w as f32).round() as i32, y + 21, w, 32),
-                    10,
-                    c.p.selected,
-                );
-                for (j, label) in f.options.iter().enumerate() {
-                    let r = R(x + w * j as i32, y + 21, w, 32);
-                    self.hits.push((r, Hit::Select(i, j)));
-                    if r.hit(self.mouse) && j != v {
-                        c.round(r, 6, c.p.hot);
-                    }
-                    c.text(
-                        r,
-                        label,
-                        13,
-                        if v == j { c.p.accent } else { c.p.ink },
-                        true,
-                    );
-                }
-            }
-        }
-
+        x += 3;
         c.text(
-            R(144, 473, 264, 36),
+            R(x, h - 50, (w - x - 288).max(36), 34),
             &self.message,
             12,
-            if self.message.starts_with("保存失败") {
-                c.p.danger
-            } else {
-                c.p.dim
-            },
+            c.p.accent,
             false,
         );
-        for (x, w, text, op) in [
-            (18, 108, "恢复默认", Hit::Reset),
-            (421, 94, "确定", Hit::Ok),
-            (525, 94, "取消", Hit::Cancel),
-            (629, 94, "应用", Hit::Apply),
-        ] {
-            let r = R(x, 474, w, 35);
-            self.hits.push((r, op));
-            let primary = op == Hit::Ok;
-            c.round(
-                r,
-                11,
-                if primary {
-                    c.p.accent
-                } else if r.hit(self.mouse) {
-                    c.p.active
-                } else {
-                    c.p.hot
-                },
-            );
-            c.text(
-                r,
-                text,
-                14,
-                if primary {
-                    c.p.on
-                } else if op == Hit::Apply && self.applied == self.draft {
-                    c.p.dim
-                } else {
-                    c.p.ink
-                },
-                true,
-            );
+        for (i, (label, act)) in [
+            ("取消", Hit::Cancel),
+            ("应用", Hit::Apply),
+            ("确定", Hit::Ok),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            self.action_btn(c, R(w - 299 + i as i32 * 94, h - 50, 86, 34), label, act);
         }
     }
 }
@@ -891,7 +1434,7 @@ pub fn open(owner: HWND, draft: Prefs, page: usize) {
             0,
             name.as_ptr(),
             wide("选项 · PvPlayer").as_ptr(),
-            WS_POPUP,
+            WS_POPUP | WS_THICKFRAME,
             x,
             y,
             w,
@@ -928,6 +1471,7 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
             let owner = GetWindow(win, GW_OWNER);
             EDITOR.with(|cell| {
                 if let Some(e) = cell.borrow().as_ref() {
+                    draw::set_font(e.applied[ui_size]);
                     preview_theme(e.applied[appearance], owner, win);
                 }
             });
@@ -942,16 +1486,54 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
         let state = EDITOR.with(|cell| {
             let mut editor = cell.try_borrow_mut().ok()?;
             let e = editor.as_mut()?;
+            let old_size = e.draft[ui_size];
             let old_theme = e.draft[appearance];
             let mut close = false;
             match msg {
+                WM_NCCALCSIZE | WM_NCPAINT => return Some(0),
+                WM_DPICHANGED => {
+                    e.scale = (w as u16) as f32 / 96.;
+                    let rect = *(l as *const RECT);
+                    SetWindowPos(
+                        win,
+                        null_mut(),
+                        rect.left,
+                        rect.top,
+                        rect.right - rect.left,
+                        rect.bottom - rect.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                WM_GETMINMAXINFO => {
+                    let m = &mut *(l as *mut MINMAXINFO);
+                    m.ptMinTrackSize = POINT {
+                        x: (676. * e.scale) as i32,
+                        y: (416. * e.scale) as i32,
+                    };
+                    return Some(0);
+                }
                 WM_ERASEBKGND => return Some(1),
                 WM_NCHITTEST => {
                     let (x, y) = xy(l);
                     let mut p = POINT { x, y };
                     ScreenToClient(win, &mut p);
+                    let (x, y) = ((p.x as f32 / e.scale) as i32, (p.y as f32 / e.scale) as i32);
+                    let edge = match (x < 5, x > e.w - 6, y < 5, y > e.h - 6) {
+                        (true, _, true, _) => HTTOPLEFT,
+                        (_, true, true, _) => HTTOPRIGHT,
+                        (true, _, _, true) => HTBOTTOMLEFT,
+                        (_, true, _, true) => HTBOTTOMRIGHT,
+                        (true, _, _, _) => HTLEFT,
+                        (_, true, _, _) => HTRIGHT,
+                        (_, _, true, _) => HTTOP,
+                        (_, _, _, true) => HTBOTTOM,
+                        _ => 0,
+                    };
+                    if edge != 0 {
+                        return Some(edge as isize);
+                    }
                     return Some(if (p.y as f32) < 46. * e.scale
-                        && (p.x as f32) < (WIDTH - 46) as f32 * e.scale
+                        && (p.x as f32) < (e.w - 46) as f32 * e.scale
                     {
                         HTCAPTION
                     } else {
@@ -963,6 +1545,8 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                     let dc = BeginPaint(win, &mut ps);
                     let mut r = RECT::default();
                     GetClientRect(win, &mut r);
+                    e.w = (r.right as f32 / e.scale).round() as i32;
+                    e.h = (r.bottom as f32 / e.scale).round() as i32;
                     let canvas = Canvas::new(dc, (r.right, r.bottom), e.scale);
                     e.paint(&canvas);
                     canvas.present(dc);
@@ -975,19 +1559,27 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                     skin::frame(win, false);
                 }
                 WM_TIMER => {
-                    if !e.anim
-                        || (e.start.elapsed().as_millis() > 160
-                            && e.change
-                                .is_none_or(|(_, _, at)| at.elapsed().as_millis() > 180))
+                    if (!e.anim
+                        || e.start.elapsed().as_millis() > 210
+                            && e.move_at.elapsed().as_millis() > 220)
+                        && (e.target - e.offset).abs() < 0.1
                     {
                         KillTimer(win, 1);
                     }
                 }
-                WM_MOUSEWHEEL => {
-                    if e.pages() > 1 {
-                        e.select(Hit::Turn(if (w >> 16) as i16 > 0 { -1 } else { 1 }));
-                        SetTimer(win, 1, 16, None);
+                WM_CHAR => {
+                    if let Some(ch) = char::from_u32(w as u32) {
+                        e.character(ch);
                     }
+                }
+                WM_MOUSEWHEEL => {
+                    let delta = (w >> 16) as i16 as f32 / 120.;
+                    if e.mouse.0 < 190 {
+                        e.nav -= (delta * 55.) as i32;
+                    } else {
+                        e.scroll(-delta * 84.);
+                    }
+                    SetTimer(win, 1, 16, None);
                 }
                 WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {
                     let (x, y) = xy(l);
@@ -995,6 +1587,11 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                     if msg == WM_LBUTTONDOWN {
                         e.pressed = e.hit();
                         SetCapture(win);
+                    }
+                    if e.pressed == Some(Hit::Scroll) {
+                        e.target = e.max as f32
+                            * ((e.mouse.1 - 86) as f32 / (e.h - 149).max(1) as f32).clamp(0., 1.);
+                        e.offset = e.target;
                     }
                     if msg == WM_LBUTTONUP {
                         ReleaseCapture();
@@ -1016,6 +1613,10 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                 }
                 _ => return None,
             }
+            if old_size != e.draft[ui_size] {
+                draw::set_font(e.draft[ui_size]);
+                InvalidateRect(GetWindow(win, GW_OWNER), null(), 0);
+            }
             if old_theme != e.draft[appearance] {
                 preview_theme(e.draft[appearance], GetWindow(win, GW_OWNER), win);
             }
@@ -1034,31 +1635,23 @@ pub(super) fn validate_layout(dc: HDC, folder: Option<&std::ffi::OsStr>) {
     let mut editor = Editor::new(Prefs::default(), 0, 1.);
     editor.anim = false;
     for page in 0..PAGES.len() {
-        editor.page = page;
-        editor.part = 0;
+        editor.select(Hit::Page(page));
+        editor.anim = false;
         let c = Canvas::new(dc, (WIDTH, HEIGHT), 1.);
         editor.paint(&c);
-        for part in 0..editor.pages() {
-            editor.part = part;
+        for (n, i) in editor.visible().into_iter().enumerate() {
+            editor.target = (n as i32 * editor.row()).min(editor.max) as f32;
             editor.paint(&c);
-            for (i, field) in FIELDS
-                .iter()
-                .enumerate()
-                .filter(|(_, f)| f.page == page)
-                .skip(4 * part)
-                .take(4)
-            {
-                assert!(
-                    editor
-                        .hits
-                        .iter()
-                        .any(|(_, h)| matches!(h,Hit::Select(k,_) if *k==i)),
-                    "{}",
-                    field.key
-                );
-            }
+            assert!(
+                editor
+                    .hits
+                    .iter()
+                    .any(|(_, h)| matches!(h,Hit::Select(k,_)|Hit::Expand(k) if *k==i)),
+                "{}",
+                FIELDS[i].key
+            );
         }
-        editor.part = 0;
+        editor.target = 0.;
         editor.paint(&c);
         if let Some(path) = folder
             && matches!(page, 0 | 6 | 7 | 10)

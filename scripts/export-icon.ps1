@@ -1,5 +1,5 @@
 # Rebuild the checked-in Win32 icon from the same cubic paths as the UI.
-param([string]$Target="$PSScriptRoot/../assets/PvPlayer.ico")
+param([string]$Target="$PSScriptRoot/../assets/PvPlayer.ico",[ValidatePattern("^[a-zA-Z0-9]{0,4}$")][string]$Label="")
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Drawing
 [xml]$svg=Get-Content "$PSScriptRoot/../assets/PvPlayer.svg" -Raw
@@ -28,8 +28,33 @@ foreach ($n in $sizes) {
     $g=[Drawing.Graphics]::FromImage($master)
     $g.SmoothingMode='AntiAlias'
     $g.ScaleTransform(($high/1000.0),($high/1000.0))
+    if($Label){$g.ScaleTransform(0.86,0.86)}
     $g.FillPath($colors[0],$tile)
+    if($Label){
+        $g.TranslateTransform(56,-15)
+        $g.ScaleTransform(0.86,0.86)
+    }
     $g.FillPath($colors[1],$play)
+    if($Label){
+        $g.ResetTransform()
+        $g.ScaleTransform(($high/1000.0),($high/1000.0))
+        $g.TextRenderingHint='AntiAliasGridFit'
+        $font=[Drawing.Font]::new('Segoe UI',$(if($Label.Length -gt 3){[single]200}else{[single]232}),[Drawing.FontStyle]::Bold,[Drawing.GraphicsUnit]::Pixel)
+        $format=[Drawing.StringFormat]::new()
+        $format.Alignment='Center'
+        $format.LineAlignment='Center'
+        $badge=[Drawing.Drawing2D.GraphicsPath]::new()
+        $badge.AddArc(205,634,130,130,180,90)
+        $badge.AddArc(866,634,130,130,270,90)
+        $badge.AddArc(866,864,130,130,0,90)
+        $badge.AddArc(205,864,130,130,90,90)
+        $badge.CloseFigure()
+        $g.FillPath([Drawing.Brushes]::White,$badge)
+        $g.DrawString($Label.ToUpperInvariant(),$font,$colors[0],[Drawing.RectangleF]::new(185,609,830,380),$format)
+        $font.Dispose()
+        $format.Dispose()
+        $badge.Dispose()
+    }
     $g.Dispose()
     $bitmap=[Drawing.Bitmap]::new($n,$n)
     $g=[Drawing.Graphics]::FromImage($bitmap)

@@ -62,10 +62,10 @@ static void ApplyUiScale(float s,bool large=false) {
     st.HoverStationaryDelay = 0.25f;
     st.FrameRounding=5.f; st.PopupRounding=6.f; st.WindowRounding=8.f;
     st.Colors[ImGuiCol_Text]=ImVec4(.89f,.92f,.94f,1);
-    st.Colors[ImGuiCol_CheckMark]=ImVec4(.33f,.89f,.77f,1);
-    st.Colors[ImGuiCol_Header]=ImVec4(.09f,.34f,.31f,1);
-    st.Colors[ImGuiCol_HeaderHovered]=ImVec4(.12f,.45f,.4f,1);
-    st.Colors[ImGuiCol_SliderGrab]=ImVec4(.33f,.89f,.77f,1);
+    st.Colors[ImGuiCol_CheckMark]=ImVec4(.28f,.52f,.95f,1);
+    st.Colors[ImGuiCol_Header]=ImVec4(.04f,.15f,.35f,1);
+    st.Colors[ImGuiCol_HeaderHovered]=ImVec4(.07f,.19f,.4f,1);
+    st.Colors[ImGuiCol_SliderGrab]=ImVec4(.28f,.52f,.95f,1);
     st.ScaleAllSizes(s);
     ImGui::GetStyle() = st;
     g_controlsRescale = true;  // ImGuiCond_FirstUseEver won't re-size it, so we do

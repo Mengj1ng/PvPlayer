@@ -222,6 +222,10 @@ fn review_tools(app: &mut App, dir: &std::path::Path) {
         }
         app.action(ScopeSelect(3));
         render(app, "vector");
+        app.action(ScopeSelect(4));
+        render(app, "histogram");
+        app.action(ScopeSelect(0));
+        render(app, "basic");
         app.action(ScopeSelect(0));
         app.event(WM_KEYUP, 88, 0);
     }
@@ -248,6 +252,9 @@ fn review_tools(app: &mut App, dir: &std::path::Path) {
     app.v.drag = Blank;
     wait_for(app, |a| a.compare.as_ref().is_some_and(|c| c.synced));
     eprintln!("PAIRED scrub 13 14 15 12 <0.5 frames");
+    app.action(CompareMode(compare::Mode::Diff));
+    wait_for(app, |a| !a.displays.difference().is_empty());
+    eprintln!("DIFFERENCE bytes={}", app.displays.difference().len());
     app.action(CompareMode(compare::Mode::Wipe));
     app.tick();
     assert!(app.v.wipe.is_some());
@@ -280,7 +287,7 @@ fn render(app: &mut App, name: &str) {
         if name.starts_with("live-") {
             app.session.scopes.paint_test(&c, app.v.viewport());
         }
-        if matches!(name, "review" | "scopes" | "vector") {
+        if matches!(name, "review" | "scopes" | "vector" | "histogram" | "basic") {
             let shot = app
                 .session
                 .monitor
@@ -693,9 +700,9 @@ fn run_hidden(reference: Option<PathBuf>) {
         wait_for(&mut app, |a| a.session.st.pause);
         do_click(&mut app, Seek);
         wait_for(&mut app, |a| (a.session.st.pos - 1.5).abs() < 0.07);
-        app.key(70, false);
+        app.shortcut(70, false, false, false, false);
         wait_for(&mut app, |a| a.session.st.pos > 1.53 && a.session.st.pause);
-        app.key(68, false);
+        app.shortcut(68, false, false, false, false);
         wait_for(&mut app, |a| a.session.st.pos < 1.52 && a.session.st.pause);
         app.shortcut(71, false, false, true, false);
         assert_eq!(app.session.back, Backdrop::Black);
@@ -858,6 +865,48 @@ fn run_hidden(reference: Option<PathBuf>) {
             a.session.st.tc_label(a.session.st.time()) == "00:00:01:06"
         });
         assert!(app.session.st.pause);
+        if studio::ffmpeg().is_some() {
+            let original = app.prefs;
+            let mut opt = original;
+            for k in [
+                prefs::audio_meter,
+                prefs::waveform,
+                prefs::scenes,
+                prefs::proxy,
+                prefs::storage,
+            ] {
+                opt[k] = 1;
+            }
+            opt[prefs::guides] = 3;
+            app.apply_prefs(opt, false);
+            wait_for(&mut app, |a| {
+                a.session.use_proxy && !a.session.studio.busy()
+            });
+            assert_eq!(app.v.deck, 94);
+            render(&mut app, "waveform");
+            app.session.begin_drag();
+            app.v.drag = Seek;
+            app.v.seek = 1.75;
+            app.tick();
+            let dc = GetDC(hwnd);
+            let c = Canvas::new(dc, (720, 405), 1.);
+            app.draw_plane(&c, R(0, 0, 720, 405));
+            if let Some(out) = std::env::var_os("MPLAYER_TEST_FRAMES") {
+                c.save_frame(PathBuf::from(out).join("proxy-720x405.bgr"));
+            }
+            ReleaseDC(hwnd, dc);
+            app.session.finish_drag(Some(app.v.seek));
+            app.v.drag = Blank;
+            wait_for(&mut app, |a| {
+                a.session.settled() && (a.session.st.time() - 1.75).abs() < 0.01
+            });
+            app.apply_prefs(original, false);
+            app.session.seek(1.25);
+            wait_for(&mut app, |a| {
+                a.session.settled() && (a.session.st.time() - 1.25).abs() < 0.01
+            });
+            eprintln!("PROXY scrub landed on source 1.750");
+        }
         // Render the thumbnail popover into a private bitmap without touching the desktop.
         let path = dir.join("h264-aac.mp4");
         let start = Instant::now();

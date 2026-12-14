@@ -46,6 +46,7 @@ try {
             Copy-Item -LiteralPath (Join-Path 'samples/charts' $file) -Destination $charts -Force
         }
         Copy-Item $dll,'assets/PvPlayer.ico','README.md','THIRD_PARTY.md' $OutDir -Force
+        & "$PSScriptRoot/integration-package.ps1" -OutDir $OutDir
         foreach ($dir in 'notices','docs') {
             $to = Join-Path $OutDir $dir
             New-Item -ItemType Directory -Force $to | Out-Null
@@ -60,10 +61,10 @@ try {
             New-Item -ItemType Directory -Force $to | Out-Null
             Copy-Item "$dir/*" $to -Recurse -Force
         }
+        New-Item -ItemType Directory -Force "$source/.github/workflows" | Out-Null
+        Copy-Item '.github/workflows/*.yml' "$source/.github/workflows" -Force
         if (Test-Path 'samples/alpha-4444.mov') { Copy-Item 'samples/alpha-4444.mov' $OutDir -Force }
-        Get-ChildItem -Path $OutDir,$charts,$shaders -File | Where-Object Extension -in '.exe','.dll','.mov','.ico','.mkv','.csv','.hlsl','.hlsli' |
-            ForEach-Object { (Get-FileHash -LiteralPath $_.FullName).Hash + '  ' + $(if ($_.Extension -in '.hlsl','.hlsli'){ 'shaders/' + $_.Name } elseif ($_.Extension -in '.mkv','.csv') { 'charts/' + $_.Name } else { $_.Name }) } |
-            Set-Content -Encoding ascii (Join-Path $OutDir 'SHA256SUMS.txt')
+        & "$PSScriptRoot/checksums.ps1" -OutDir $OutDir
         Write-Host "Output $OutDir"
     }
 } finally { Pop-Location }

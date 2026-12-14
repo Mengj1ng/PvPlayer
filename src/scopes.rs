@@ -14,6 +14,7 @@ pub const REPLY: u64 = 717_000_005;
 
 #[derive(Clone, Copy)]
 struct Input {
+    style: [usize; 4],
     display: Display,
     wide: bool,
     crop: [usize; 6],
@@ -25,6 +26,7 @@ struct Input {
     trc: &'static str,
 }
 struct Chart {
+    bins: Vec<[u32; 4]>,
     layout: i32,
     #[cfg(test)]
     frame: Option<(i32, i32, Vec<u8>)>,
@@ -69,6 +71,7 @@ pub struct Scopes {
     events: std::collections::VecDeque<Mouse>,
     interaction: Option<Instant>,
     pub single: usize,
+    style: [usize; 4],
     pub frozen: bool,
     pub slow: bool,
     active: bool,
@@ -178,7 +181,24 @@ impl Scopes {
             return false;
         }
         match result {
-            Some(data) if data.sample.epoch == self.epoch => {
+            Some(mut data) if data.sample.epoch == self.epoch => {
+                if data.layout == 0
+                    && data.sample.style[3] > 0
+                    && !data.sample.full
+                    && let Some(old) = &self.current
+                    && old.layout == 0
+                    && old.sample.epoch == self.epoch
+                    && (old.sample.time - data.sample.time).abs() < 0.18
+                {
+                    let alpha = if data.sample.style[3] == 1 { 134 } else { 201 };
+                    for (dst, src) in data.image[..3].iter_mut().zip(&old.image) {
+                        for (d, s) in dst.iter_mut().zip(src) {
+                            if *s > *d {
+                                *d += (((*s - *d) as u16 * alpha) >> 8) as u8;
+                            }
+                        }
+                    }
+                }
                 self.current = Some(data);
                 self.revision += 1;
                 self.failed = false;
@@ -233,6 +253,7 @@ impl Scopes {
                 || display.precision == 1
                 || (display.precision == 0 && !high && w * h < 800000));
         self.pending = Some(Input {
+            style: self.style,
             display,
             wide: st.out_prim == "bt.2020",
             crop: st.osd,
@@ -270,10 +291,22 @@ impl Scopes {
 }
 impl App {
     fn hdr_area(&self) -> R {
+        if self.displays.floating {
+            let v = &self.displays.dock;
+            return R(0, 42, v.w, v.h - 78);
+        }
         let R(_, y, x, h) = self.v.viewport();
         R(x, y + 42, self.v.side(), h - 78)
     }
     pub fn hdr_mouse(&mut self, msg: u32, w: usize, l: isize) -> bool {
+        !self.displays.floating && self.dock_mouse(msg, w, l, false)
+    }
+    pub fn dock_mouse(&mut self, msg: u32, w: usize, l: isize, float: bool) -> bool {
+        let owner = if float {
+            self.displays.monitor
+        } else {
+            self.win
+        };
         let mask = match msg {
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP => 1,
             WM_RBUTTONDOWN | WM_RBUTTONDBLCLK | WM_RBUTTONUP => 2,
@@ -285,19 +318,25 @@ impl App {
             }
             _ => return false,
         };
-        if self.v.panel != Panel::Scopes
-            || self.v.drag != Blank
-            || self.input.is_some()
-            || self.v.hidden
+        if !float
+            && (self.v.panel != Panel::Scopes
+                || self.v.drag != Blank
+                || self.input.is_some()
+                || self.v.hidden)
         {
             return false;
         }
-        if msg != WM_MOUSEWHEEL {
+        if !float && msg != WM_MOUSEWHEEL {
             self.mouse(l);
         }
         let area = self.hdr_area();
+        let pos = if float {
+            self.displays.dock.mouse
+        } else {
+            self.v.mouse
+        };
         let state = &mut self.session.scopes;
-        if state.down == 0 && (!area.hit(self.v.mouse) || !state.native()) {
+        if state.down == 0 && (!area.hit(pos) || !state.native()) {
             return false;
         }
         if state.frozen {
@@ -315,7 +354,7 @@ impl App {
             state.events.clear();
         }
         state.events.push_back(Mouse {
-            pos: self.v.mouse,
+            pos,
             down: state.down,
             wheel: if mask == 0 {
                 (w >> 16) as i16 as i32
@@ -326,8 +365,8 @@ impl App {
         if mask != 0 {
             unsafe {
                 if !up {
-                    SetCapture(self.win);
-                } else if state.down == 0 && GetCapture() == self.win {
+                    SetCapture(owner);
+                } else if state.down == 0 && GetCapture() == owner {
                     ReleaseCapture();
                 }
             }
@@ -338,13 +377,24 @@ impl App {
         let area = self.hdr_area();
         let video = self.v.viewport();
         let s = &mut self.session;
-        let show = self.v.panel == Panel::Scopes
-            && !self.v.hidden
+        let v = if self.displays.floating {
+            &self.displays.dock
+        } else {
+            &self.v
+        };
+        let show = v.panel == Panel::Scopes
+            && !v.hidden
             && s.ready
             && s.st.w > 0
             && unsafe { IsIconic(self.win) == 0 };
         let settled = s.settled() && !s.scrubbing;
         let scope = &mut s.scopes;
+        scope.style = [
+            self.prefs[prefs::scope_bins],
+            self.prefs[prefs::scope_kind],
+            self.prefs[prefs::scope_log],
+            self.prefs[prefs::persist],
+        ];
         scope.wake = self.win as usize;
         if scope.active != show {
             scope.reset();
@@ -360,7 +410,7 @@ impl App {
         scope.slow = slow;
         if settled && !s.monitor.probing {
             let mouse = Mouse {
-                pos: self.v.mouse,
+                pos: v.mouse,
                 down: scope.down,
                 wheel: 0,
             };
@@ -377,7 +427,7 @@ impl App {
                 mouse: scope.events.front().copied().unwrap_or(mouse),
                 gain: scope.gain,
                 legacy: scope.legacy,
-                dpi: (self.v.scale * 1000.).round() as i32,
+                dpi: (v.scale * 1000.).round() as i32,
                 large: self.prefs.flag(prefs::scope_light),
                 period: [66_667, 41_667, 33_333][self.prefs[prefs::scope_rate]],
                 precision: self.prefs[prefs::scope_quality],
@@ -451,14 +501,19 @@ fn analyze(shot: Value, sample: Input, renderer: &mut Option<Gpu>) -> Option<Cha
     let mut wave = vec![0u32; if native { 0 } else { W * H }];
     let mut parade = vec![0u32; wave.len()];
     let mut vectors = vec![0u32; if native { 0 } else { V * V }];
-    let mut hist = [[0u32; 256]; 3];
+    let levels = if sample.style[0] == 1 || !sample.depth {
+        256
+    } else {
+        1024
+    };
+    let mut bins = vec![[0u32; 4]; if native { 0 } else { levels }];
     let mut low = 1023;
     let mut high = 0;
     let mut count = 0;
     let skip = if sample.full {
         1
     } else {
-        crate::oxi::adaptive_factor((r - l) as u32, (b - t) as u32, 180000)
+        crate::oxi::adaptive_factor((r - l) as u32, (b - t) as u32, 550000)
     }
     .max(1);
     if !native || cfg!(test) {
@@ -485,8 +540,9 @@ fn analyze(shot: Value, sample: Input, renderer: &mut Option<Gpu>) -> Option<Cha
                 wave[index(1. - lum, H) * W + u] += 1;
                 for k in 0..3 {
                     parade[index(1. - rgb[k], H) * W + k * (W / 3) + u / 3] += 1;
-                    hist[k][index(rgb[k], 256)] += 1;
+                    bins[index(rgb[k], levels)][k] += 1;
                 }
+                bins[index(lum, levels)][3] += 1;
                 let (a, d) = vector(cb, cr);
                 vectors[index(d, V) * V + index(a, V)] += 1;
             }
@@ -500,67 +556,87 @@ fn analyze(shot: Value, sample: Input, renderer: &mut Option<Gpu>) -> Option<Cha
         images = backgrounds().clone();
         for (i, bin) in [&wave, &parade, &vectors].into_iter().enumerate() {
             let (width, height) = if i == 2 { (V, V) } else { (W, H) };
-            let normalize = (width * height) as f32 / count.max(1) as f32;
+            // Convolve density, never the measurements. Separable kernels keep
+            // a single bright highlight visible without joining distant traces.
+            let mut buf = vec![0f32; width * height];
+            let kernel: &[f32] = if i == 2 {
+                &[1., 0.84, 0.57, 0.33, 0.16, 0.065, 0.021, 0.005]
+            } else {
+                &[1., 0.80, 0.42, 0.14, 0.03]
+            };
+            let radius = kernel.len() - 1;
+            let channel = if i == 1 { width / 3 } else { width };
             for (j, &hits) in bin.iter().enumerate().filter(|(_, n)| **n > 0) {
-                let (x, y) = (j % width, j / width);
-                let col = match i {
-                    1 => RGB[x / (W / 3)],
-                    2 => vector_tint(x, y, sample.wide),
-                    _ => 0xb9fbe9,
-                };
-                let power = (hits as f32 * normalize * sample.gain).sqrt();
-                let a = (0.22 + 0.88 * power / (power + 1.)).min(1.);
-                // Bright core and a softer footprint retain sparse peaks at compact sizes.
-                for dy in y.saturating_sub(1)..=(y + 1).min(height - 1) {
-                    for dx in x.saturating_sub(1)..=(x + 1).min(width - 1) {
-                        let weight = match dx.abs_diff(x) + dy.abs_diff(y) {
-                            0 => 1.22,
-                            1 => 0.78,
-                            _ => 0.42,
-                        };
-                        glow(&mut images[i], dy * width + dx, col, (a * weight).min(1.));
+                let x = j % width;
+                for dx in x.saturating_sub(radius)..=(x + radius).min(width - 1) {
+                    if dx / channel == x / channel {
+                        buf[j - x + dx] += hits as f32 * kernel[dx.abs_diff(x)];
                     }
                 }
             }
-        }
-        // Smooth the trace in signal space. Display a log population, never
-        // smooth the statistics or infer clipping from the curve.
-        let max = (*hist.iter().flatten().max()? as f32).ln_1p();
-        for k in 0..3 {
-            let density = |bin: usize| {
-                let mut sum = 0.;
-                for (i, weight) in [1., 4., 6., 4., 1.].into_iter().enumerate() {
-                    let idx = (bin + i).saturating_sub(2).min(255);
-                    sum += weight * (hist[k][idx] as f32).ln_1p();
+            let norm = (width * height) as f32 * sample.gain / count.max(1) as f32;
+            for j in 0..buf.len() {
+                let (x, y) = (j % width, j / width);
+                let mut power = 0.;
+                for a in y.saturating_sub(radius)..=(y + radius).min(height - 1) {
+                    power += buf[a * width + x] * kernel[a.abs_diff(y)];
                 }
-                sum / (16. * max)
-            };
-            let mut previous = H;
+                if power == 0. {
+                    continue;
+                }
+                let col = match i {
+                    1 => RGB[x / channel],
+                    2 => vector_tint(x, y, sample.wide),
+                    _ => 0xc0f4ff,
+                };
+                let energy = (power * norm).ln_1p();
+                glow(&mut images[i], j, col, (energy / (energy + 1.3)).min(1.));
+            }
+        }
+        let split = sample.style[1] == 1;
+        let mono = sample.style[1] == 2;
+        let chan = if mono { 3..4 } else { 0..3 };
+        let scale = |v: f32| if sample.style[2] == 0 { v.ln_1p() } else { v };
+        let max = scale(
+            bins.iter()
+                .map(|b| b[chan.clone()].iter().max().copied().unwrap_or(0))
+                .max()? as f32,
+        )
+        .max(1.);
+        let band = if split { H / 3 } else { H };
+        for k in chan {
+            let base = if split { (k + 1) * band } else { H };
+            let color = if mono { 0xe1edff } else { RGB[k] };
+            let mut path = vec![0f32; W];
+            for (j, bin) in bins.iter().enumerate() {
+                let x = j * (W - 1) / (levels - 1);
+                path[x] = path[x].max(scale(bin[k] as f32) / max);
+            }
             for x in 0..W {
-                let fx = x as f32 * 255. / (W - 1) as f32;
-                let bin = fx as usize;
-                let d = density(bin) * (1. - fx.fract()) + density((bin + 1).min(255)) * fx.fract();
-                let start = index(1. - d, H);
-                for y in start.min(previous)..H {
-                    let edge = y <= start.max(previous.min(H - 1)) + 1;
-                    if y + 1 < H && (edge || y >= start) {
+                let mut v = 0f32;
+                for i in x.saturating_sub(2)..=(x + 2).min(W - 1) {
+                    v = v.max(path[i] * [1., 0.65, 0.21][i.abs_diff(x)]);
+                }
+                if v > 0. {
+                    let top = base - 1 - index(v, band);
+                    for y in top..base {
                         glow(
                             &mut images[3],
                             y * W + x,
-                            RGB[k],
-                            if edge {
-                                0.98
+                            color,
+                            if y <= top + 1 {
+                                0.95
                             } else {
-                                0.20 + 0.26 * (y - start) as f32 / H as f32
+                                0.36 + 0.24 * (base - y) as f32 / band as f32
                             },
                         );
                     }
                 }
-                previous = start;
             }
         }
     }
     Some(Chart {
+        bins,
         layout,
         #[cfg(test)]
         frame: if std::env::var_os("PV_DEMO").is_some() {
@@ -663,7 +739,9 @@ impl View {
             let col = self.button(c, r, ScopeExpand, self.scope_expand);
             c.text(
                 r,
-                if self.scope_expand {
+                if self.detached {
+                    "停靠"
+                } else if self.scope_expand {
                     "收起"
                 } else {
                     "展开"
@@ -773,7 +851,7 @@ impl View {
             if selected || r.hit(self.mouse) {
                 c.round(r, 8, if selected { c.p.bar } else { c.p.active });
             }
-            let title = ["四分屏", "波形", "分量", "矢量", "分布"][k];
+            let title = ["四分屏", "波形", "分量", "矢量", "直方图"][k];
             c.text(
                 r,
                 title,
@@ -816,9 +894,19 @@ impl View {
                 0xdee6ed,
                 false,
             );
-            c.mono(R(r.0 + r.2 - 51, r.1, 46, 28), FLAGS[k], 12, 0x91a9b9, true);
+            c.mono(
+                R(r.0 + r.2 - 51, r.1, 46, 28),
+                if k == 3 && state.style[2] != 0 {
+                    "LIN"
+                } else {
+                    FLAGS[k]
+                },
+                12,
+                0x91a9b9,
+                true,
+            );
             if let Some(data) = &state.current {
-                paint_plot(c, data, k, r);
+                paint_plot(c, data, k, r, self.mouse);
             } else {
                 c.text(
                     R(r.0, r.1 + 10, r.2, r.3 - 16),
@@ -888,7 +976,7 @@ impl View {
         }
     }
 }
-fn paint_plot(c: &Canvas, data: &Chart, k: usize, R(x, y, w, h): R) {
+fn paint_plot(c: &Canvas, data: &Chart, k: usize, R(x, y, w, h): R, mouse: (i32, i32)) {
     if h < 66 || w < 90 {
         return;
     }
@@ -960,12 +1048,50 @@ fn paint_plot(c: &Canvas, data: &Chart, k: usize, R(x, y, w, h): R) {
                 );
             }
         } else {
-            for (j, l) in ["0", "256", "512", "768", "1023"].iter().enumerate() {
+            let levels = data.bins.len();
+            let labels = if levels == 256 {
+                ["0", "64", "128", "192", "255"]
+            } else {
+                ["0", "256", "512", "768", "1023"]
+            };
+            for (j, l) in labels.iter().enumerate() {
                 c.mono(
                     R(x + (w - 32) * j as i32 / 4, y + h - 20, 32, 18),
                     l,
                     10,
                     0x90a4b2,
+                    true,
+                );
+            }
+            if r.hit(mouse) && levels > 0 {
+                let bin = index((mouse.0 - r.0) as f32 / r.2 as f32, levels);
+                let b = data.bins[bin];
+                let pct = |b: u32| b as f32 * 100. / data.count.max(1) as f32;
+                let info = if w >= 345 {
+                    format!(
+                        "{}  R {} G {} B {}   Y {} · {:.2}%",
+                        bin,
+                        b[0],
+                        b[1],
+                        b[2],
+                        b[3],
+                        pct(b[3])
+                    )
+                } else {
+                    format!("{}  Y {} · {:.2}%", bin, b[3], pct(b[3]))
+                };
+                c.stroke(&[(mouse.0, r.1), (mouse.0, r.1 + r.3)], 1., 0xe5f1ff);
+                c.rect(R(r.0, r.1, r.2, 35), 0x19202c);
+                c.mono(R(r.0, r.1, r.2, 17), &info, 12, 0xf3f6ff, true);
+                c.mono(
+                    R(r.0, r.1 + 17, r.2, 17),
+                    &format!(
+                        "Y 0  {:.2}%    MAX  {:.2}%",
+                        pct(data.bins[0][3]),
+                        pct(data.bins[levels - 1][3])
+                    ),
+                    11,
+                    0xaacbff,
                     true,
                 );
             }

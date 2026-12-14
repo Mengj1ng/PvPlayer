@@ -197,6 +197,7 @@ pub fn review(app: &App) -> Vec<Item> {
         use compare::Mode;
         for (mode, label) in [
             (Mode::Side, "左右并排"),
+            (Mode::Diff, "绝对差值 · RGB"),
             (Mode::Wipe, "划像 · 拖动分界线"),
             (Mode::A, "仅看 A"),
             (Mode::B, "仅看 B"),
@@ -209,7 +210,10 @@ pub fn review(app: &App) -> Vec<Item> {
             cmd("结束对比", CompareEnd),
         ]);
     }
-    let mut notes = vec![cmd("添加或编辑当前帧…\tN", AddNote)];
+    let mut notes = vec![
+        cmd("添加或编辑当前帧…\tN", AddNote),
+        cmd("导出原片帧 · 时码与批注 PNG…", ExportFrame),
+    ];
     if !s.notes.items.is_empty() {
         notes.extend([
             cmd("导出 CSV…", SaveNotes),
@@ -224,6 +228,9 @@ pub fn review(app: &App) -> Vec<Item> {
         cmd("色彩监看\tF9", Scopes)
             .icon(ant::LINE_CHART)
             .mark(app.v.panel == Panel::Scopes),
+        cmd("独立监看窗口\tShift+F9", FloatScope)
+            .mark(app.displays.floating)
+            .icon(ant::LINE_CHART),
         group("双片对比", cmp).icon(ant::COLUMN_WIDTH),
         group("通道与取样", channel_tools(s)).icon(ant::GATEWAY),
         group("监看 LUT", lut_tools(s)).icon(ant::BG_COLORS),
@@ -232,7 +239,21 @@ pub fn review(app: &App) -> Vec<Item> {
         cmd("镜头色带\tShift+K", ColorStrip)
             .icon(ant::PICTURE)
             .mark(s.strip_enabled),
-        cmd("清空预览与色带缓存", ClearCache).icon(ant::CLEAR),
+        group(
+            "分析与代理",
+            [
+                (prefs::waveform, "音频波形"),
+                (prefs::audio_meter, "响度与频谱"),
+                (prefs::scenes, "自动检测切镜"),
+                (prefs::proxy, "逐帧代理预览"),
+                (prefs::guides, "画面辅助线"),
+            ]
+            .into_iter()
+            .map(|(key, label)| cmd(label, StudioToggle(key)).mark(app.prefs.flag(key)))
+            .collect(),
+        )
+        .icon(ant::LINE_CHART),
+        cmd("清空预览、代理与色带缓存", ClearCache).icon(ant::CLEAR),
         sep(),
         cmd("播放诊断\tTab", Info).icon(ant::LINE_CHART),
         cmd("审片设置…", Options(10)).icon(ant::SETTING),
@@ -495,8 +516,9 @@ impl Layer {
     }
     fn advance(&mut self) {
         if let Some(at) = self.birth {
-            let progress = (at.elapsed().as_secs_f32() / 0.105).min(1.);
-            let alpha = (255. - 134. * (1. - progress).powi(3)).round() as u8;
+            let progress = (at.elapsed().as_secs_f32() / 0.13).min(1.);
+            let alpha =
+                (255. - 134. * (1. - crate::argus::theme::ease_out(progress))).round() as u8;
             unsafe {
                 SetLayeredWindowAttributes(self.hwnd, 0, alpha, LWA_ALPHA);
             }

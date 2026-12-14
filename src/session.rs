@@ -57,6 +57,9 @@ const OBS: &[(&str, i32)] = &[
     ("video-bitrate", MPV_FORMAT_DOUBLE),
     ("audio-bitrate", MPV_FORMAT_DOUBLE),
     ("chapter-list", MPV_FORMAT_NODE),
+    ("audio-device-list", MPV_FORMAT_NODE),
+    ("audio-params/hr-channels", MPV_FORMAT_STRING),
+    ("audio-out-params", MPV_FORMAT_NODE),
 ];
 #[derive(Default)]
 pub struct Status {
@@ -241,10 +244,18 @@ impl Status {
     }
 }
 pub struct Session {
+    pub delta: Option<(u64, Option<crate::inspect::Pixels>)>,
+    pub delta_at: Option<Instant>,
+    pub use_proxy: bool,
+    pub studio: crate::studio::Studio,
     pub scopes: crate::scopes::Scopes,
     pub monitor: crate::inspect::Monitor,
     pub notes: crate::notes::Notebook,
     pub health: crate::health::Health,
+    pub device_name: String,
+    pub output_id: u64,
+    pub layout: String,
+    pub audio_cfg: crate::prefs::Prefs,
     pub strip: crate::preview::Strip,
     pub adaptive: bool,
     pub strip_enabled: bool,
@@ -282,10 +293,18 @@ impl Session {
             m.observe(i as u64, key, *kind)
         }
         Self {
+            delta: None,
+            delta_at: None,
+            use_proxy: false,
+            studio: Default::default(),
             scopes: Default::default(),
             notes: Default::default(),
             monitor: Default::default(),
             health: Default::default(),
+            device_name: "auto".into(),
+            output_id: 0,
+            layout: String::new(),
+            audio_cfg: Default::default(),
             strip: Default::default(),
             adaptive: true,
             strip_enabled: false,
@@ -355,6 +374,9 @@ impl Session {
         }
         // One exact request at a time. The view holds the newest pointer position.
         self.last_jump = Some((Instant::now(), target));
+        if self.use_proxy && self.studio.ready() {
+            return;
+        }
         self.in_flight = true;
         self.drag_seek(target);
     }
@@ -593,6 +615,9 @@ impl Session {
         while let Some(e) = self.m.next_event() {
             changed = true;
             match e {
+                Event::CommandReply { id, result, .. } if id >= crate::displays::DELTA => {
+                    self.delta = Some((id, crate::inspect::Pixels::read(result)))
+                }
                 Event::CommandReply {
                     id: crate::scopes::REPLY,
                     result,
@@ -624,6 +649,41 @@ impl Session {
                 Event::Property { id, value } => {
                     if matches!(id, 2 | 7 | 26 | 27 | 37..=39) {
                         self.scopes.invalidate();
+                    }
+                    match id {
+                        43 => {
+                            crate::prefs::enumerate_outputs(&value);
+                            let name = self.audio_cfg.choose();
+                            if name != self.device_name {
+                                if name == "auto" && self.output_id != 0 {
+                                    self.notice =
+                                        Some("所选音频设备已断开，回到系统默认设备".into());
+                                }
+                                self.device_name = name.clone();
+                                self.m.set("audio-device", &Value::Str(name));
+                            }
+                        }
+                        44 => {
+                            let layout = value.string().unwrap_or_default();
+                            let graph = self.audio_cfg.filters(layout);
+                            if graph != self.audio_cfg.filters(&self.layout) {
+                                self.m.set("af", &Value::Str(graph));
+                            }
+                            self.layout = layout.into();
+                        }
+                        45 => {
+                            let v = |k| value.get(k).and_then(Value::string).unwrap_or("—");
+                            crate::prefs::actual(&format!(
+                                "{}  ·  {} Hz  ·  {}",
+                                v("channels"),
+                                value
+                                    .get("samplerate")
+                                    .and_then(Value::int)
+                                    .unwrap_or_default(),
+                                v("format")
+                            ));
+                        }
+                        _ => {}
                     }
                     let alpha = self.st.has_alpha();
                     self.st.update(id, value);

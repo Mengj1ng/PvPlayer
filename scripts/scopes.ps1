@@ -10,7 +10,7 @@ New-Item -ItemType Directory -Force $obj|Out-Null
 $base="$root/native/HDRScopes"
 $gui="$base/third_party/imgui"
 $files=Get-ChildItem "$base/src","$gui" -Filter '*.cpp' -File -Recurse
-$files+=Get-Item "$root/native/adapter.cpp"
+$files+=Get-Item "$root/native/adapter.cpp","$root/native/text.cpp"
 $headers=(Get-ChildItem "$root/native" -Recurse -File -Include '*.h','*.inl'|Measure-Object LastWriteTimeUtc -Maximum).Maximum
 $files|ForEach-Object -ThrottleLimit 5 -Parallel {
     $o="$using:obj/$($_.Name).o"
@@ -19,7 +19,7 @@ $files|ForEach-Object -ThrottleLimit 5 -Parallel {
     if($LASTEXITCODE){throw "Failed to compile $_"}
 }
 $objects=$files|ForEach-Object { (Get-Item "$obj/$($_.Name).o").FullName }
-& $compiler -shared -static -s -o "$obj/PvScopes.dll" @objects -ld3d11 -ld3dcompiler -ldxgi -ldxguid -ldwmapi -lgdi32 -limm32
+& $compiler -shared -static -s -o "$obj/PvScopes.dll" @objects -ld3d11 -ld3dcompiler -ldxgi -ldxguid -ldwmapi -ldwrite -lgdi32 -limm32
 if($LASTEXITCODE){throw 'PvScopes link failed'}
 foreach($dir in 'release','release/deps','debug','debug/deps'){
     $out="$target/$dir"

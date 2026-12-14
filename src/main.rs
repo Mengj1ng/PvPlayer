@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod argus;
 mod compare;
+mod displays;
 mod draw;
 mod health;
 mod input;
 mod inspect;
+mod integration;
 mod menu;
 mod notes;
 mod oxi;
@@ -18,6 +20,7 @@ use std::sync::{
 };
 mod preview;
 mod session;
+mod studio;
 mod view;
 use draw::{Canvas, R};
 use pvplayer::{
@@ -114,6 +117,11 @@ fn motion_allowed() -> bool {
 const WAKE: u32 = WM_APP + 101;
 const MOUSE_LEAVE: u32 = 0x02a3;
 struct App {
+    jobs: (
+        std::sync::mpsc::Sender<String>,
+        std::sync::mpsc::Receiver<String>,
+    ),
+    displays: displays::Displays,
     compare: Option<compare::Compare>,
     input: Option<input::Input>,
     popup: Option<menu::Popup>,
@@ -271,6 +279,8 @@ impl App {
             }
         });
         let mut app = Self {
+            jobs: std::sync::mpsc::channel(),
+            displays: Default::default(),
             compare: None,
             input: None,
             popup: None,
@@ -449,6 +459,7 @@ impl App {
     fn update_preview(&mut self) {
         let s = &self.session;
         if self.popup.is_some()
+            || (s.scrubbing && s.use_proxy)
             || !self.prefs.flag(prefs::preview)
             || !s.ready
             || s.st.w == 0
@@ -521,18 +532,36 @@ impl App {
     fn tick(&mut self) {
         self.woken.store(false, Ordering::Relaxed);
         let mut dirty = self.session.poll();
+        if let Ok(msg) = self.jobs.1.try_recv() {
+            self.session.notice = Some(msg);
+            dirty = true;
+        }
         if self.v.drag == Seek && !self.session.scrubbing {
             self.v.drag = Blank;
             unsafe {
                 ReleaseCapture();
             }
         }
-        if self.v.drag == Seek && self.prefs.flag(prefs::live) {
+        if self.v.drag == Seek && (self.prefs.flag(prefs::live) || self.session.use_proxy) {
             self.session.scrub(self.v.seek);
         }
         let old_banner = self.v.banner.take();
         let old_sample = self.v.sample.take();
         self.compare_tick();
+        let use_proxy = self.session.studio.ready()
+            && self.compare.as_ref().is_none_or(|b| {
+                !b.overlap
+                    || b.b.studio.ready()
+                        && matches!(
+                            b.mode,
+                            compare::Mode::Side | compare::Mode::A | compare::Mode::B
+                        )
+            });
+        self.session.use_proxy = use_proxy;
+        dirty |= self.session.studio_tick(self.prefs, false);
+        if let Some(b) = &mut self.compare {
+            dirty |= b.b.studio_tick(self.prefs, true);
+        }
         self.inspect_tick();
         dirty |= old_banner != self.v.banner || old_sample != self.v.sample;
         if self
@@ -640,18 +669,21 @@ impl App {
         }
         self.layout();
         dirty |= self.scopes_tick();
+        self.display_tick(dirty);
         self.update_preview();
         let interval = if self.popup.is_some()
             || self.compare.is_some()
             || self.session.monitor.probing
             || anim
             || (self.v.slide > 0. && self.v.slide < 1.)
+            || self.session.studio.busy()
+            || self.prefs.flag(prefs::audio_meter) && playing
             || self.preview.active
             || self.v.hit() == Seek
             || self.v.drag != Blank
         {
             16
-        } else if self.v.panel == Panel::Scopes {
+        } else if self.displays.floating || self.v.panel == Panel::Scopes {
             if self.session.st.pause { 48 } else { 16 }
         } else if self.session.strip_enabled && self.session.strip.busy() {
             33
@@ -780,6 +812,12 @@ impl App {
         self.v.hidden = false;
         let s = &mut self.session;
         match a {
+            ExportFrame => self.export_frame(),
+            StudioToggle(i) => {
+                let mut cfg = self.prefs;
+                cfg[i] = if cfg.flag(i) { 0 } else { 1 };
+                self.apply_prefs(cfg, false);
+            }
             ChannelView(channel) => s.set_channel(channel, s.monitor.interpretation),
             Interpret(kind) => s.set_channel(inspect::Channel::Composite, kind),
             Pixel => {
@@ -974,7 +1012,9 @@ impl App {
             ClearCache => {
                 self.preview = Default::default();
                 s.strip = Default::default();
-                s.notice = Some("已清空预览与色带缓存".into());
+                s.studio = Default::default();
+                studio::clean(self.prefs);
+                s.notice = Some("已清空预览、代理与色带缓存".into());
             }
             Open => s.open(select_files(self.win)),
             Folder => s.open(select_folder(self.win)),
@@ -1060,7 +1100,7 @@ impl App {
                 }
             }
             About => unsafe {
-                MessageBoxW(self.win,wide("PvPlayer   0.6.0   ·   Rust + libmpv\n\n包含 Argus contributors 的主题和动效代码，按 GNU AGPL v3 或更高版本提供，无担保。可按该许可再分发。\n\nHDRScopes v1.0.7 渲染模块按 GPLv3 提供，基础视图含 OxiMedia 代码。许可全文见 notices。源码和第三方信息见 source 目录和 THIRD_PARTY.md。").as_ptr(),wide("关于 PvPlayer").as_ptr(),MB_OK);
+                MessageBoxW(self.win,wide("PvPlayer   0.7.0   ·   Rust + libmpv\n\n包含 Argus contributors 的主题和动效代码，按 GNU AGPL v3 或更高版本提供，无担保。可按该许可再分发。\n\nHDRScopes v1.0.7 渲染模块按 GPLv3 提供，基础视图含 OxiMedia 代码。许可全文见 notices。源码和第三方信息见 source 目录和 THIRD_PARTY.md。").as_ptr(),wide("关于 PvPlayer").as_ptr(),MB_OK);
             },
             Time => {
                 self.v.tc_mode = (self.v.tc_mode + 1) % 3;
@@ -1118,6 +1158,17 @@ impl App {
             Next if s.queue.next_path().is_some() => s.start(s.queue.cursor() + 1),
             Prev | Next => s.notice = Some("已到列表边界".into()),
             Pick(n) => s.start(n),
+            FloatScope => {
+                let on = !self.displays.floating;
+                self.floating(on);
+                if !on {
+                    self.action(Scopes);
+                }
+            }
+            Scopes if self.displays.floating => {
+                self.floating(false);
+                self.action(Scopes);
+            }
             List | Info | Hide | Scopes => {
                 let panel = match a {
                     List => Panel::Queue,
@@ -1211,7 +1262,7 @@ impl App {
             self.refresh();
             return;
         }
-        let down = |v| unsafe { GetKeyState(v) < 0 };
+        let down = |v| !cfg!(test) && unsafe { GetKeyState(v) < 0 };
         self.shortcut(key, repeat, down(17), down(16), down(18));
     }
     fn shortcut(&mut self, key: usize, repeat: bool, ctrl: bool, shift: bool, alt: bool) {
@@ -1240,7 +1291,22 @@ impl App {
             return;
         }
         self.last_move = Instant::now();
+        let key = if !shift && !ctrl && !alt {
+            self.prefs.remap(key)
+        } else {
+            key
+        };
         let s = &mut self.session;
+        if self.prefs[prefs::control] == 1 && !shift && !ctrl && !alt && matches!(key, 74..=76) {
+            if key != 75 {
+                s.m.set(
+                    "play-direction",
+                    &Value::Str(if key == 74 { "backward" } else { "forward" }.into()),
+                );
+            }
+            s.m.set("pause", &Value::Flag(key == 75));
+            return;
+        }
         let a = match key {
             37 | 39 if ctrl || shift => {
                 let delta = if key == 37 { -1 } else { 1 };
@@ -1354,6 +1420,7 @@ impl App {
             82 if shift => Repeat,
             78 => AddNote,
             119 => Review,
+            120 if shift => FloatScope,
             120 => Scopes,
             112 => About,
             113 => Folder,
@@ -1516,6 +1583,9 @@ impl App {
     }
     fn event(&mut self, msg: u32, w: usize, l: isize) -> Option<isize> {
         unsafe {
+            if msg == WM_COPYDATA {
+                return Some(integration::accept(l, self));
+            }
             if let Some(popup) = self.popup.as_mut() {
                 match popup.event(msg, w) {
                     menu::Response::Pass => {}
@@ -1837,6 +1907,14 @@ fn app_icon(instance: HINSTANCE, metric: i32) -> HICON {
 }
 fn run() -> Result<(), String> {
     unsafe {
+        let files: Vec<_> = std::env::args_os()
+            .skip(1)
+            .map(PathBuf::from)
+            .filter_map(|p| std::path::absolute(p).ok())
+            .collect();
+        if integration::reuse(&files, prefs::Prefs::read()[prefs::instances]) {
+            return Ok(());
+        }
         let class = wide("PvPlayer.Main.1");
         let instance = GetModuleHandleW(null());
         let wc = WNDCLASSEXW {
@@ -1875,13 +1953,10 @@ fn run() -> Result<(), String> {
             return Err(std::io::Error::last_os_error().to_string());
         }
         let mut a = App::create(win)?;
-        a.session.open(
-            std::env::args_os()
-                .skip(1)
-                .map(PathBuf::from)
-                .filter_map(|p| std::path::absolute(p).ok())
-                .collect(),
-        );
+        a.session.open(files);
+        if a.prefs.flag(prefs::updates) {
+            a.background(integration::updates);
+        }
         a.v.launch();
         APP.with(|cell| cell.replace(Some(a)));
         SetTimer(win, 1, 16, None);
