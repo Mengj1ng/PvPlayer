@@ -100,11 +100,48 @@ impl Buffer {
     }
 }
 
+// PlaybackRestart acknowledges the seek, but the child video swap chain and
+// GDI preview are composited separately. A single refresh can still be
+// displaying the previously queued present, especially after mouse-up.
+fn refresh() -> Option<u64> {
+    use windows_sys::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo};
+    let mut timing = DWM_TIMING_INFO {
+        cbSize: std::mem::size_of::<DWM_TIMING_INFO>() as u32,
+        ..Default::default()
+    };
+    (unsafe { DwmGetCompositionTimingInfo(std::ptr::null_mut(), &mut timing) } >= 0)
+        .then_some(timing.cRefresh)
+}
+
+#[derive(Default)]
+struct Handoff {
+    settled: Option<Instant>,
+    ready: Option<(Instant, Option<u64>)>,
+}
+impl Handoff {
+    fn complete(&mut self, now: Instant, at_target: bool, tick: Option<u64>) -> bool {
+        let since = *self.settled.get_or_insert(now);
+        // VFR timestamps and audio tails need not fall on the nominal frame grid.
+        if !at_target && now.duration_since(since) < Duration::from_millis(150) {
+            self.ready = None;
+            return false;
+        }
+        let (start, first) = *self.ready.get_or_insert((now, tick));
+        let age = now.duration_since(start);
+        age >= Duration::from_millis(56)
+            || age >= Duration::from_millis(26)
+                && first
+                    .zip(tick)
+                    .is_some_and(|(a, b)| b.saturating_sub(a) >= 2)
+    }
+}
+
 #[derive(Default)]
 pub struct Quick {
     buffer: Option<Arc<Buffer>>,
     pointer: Option<(f64, Instant)>,
     shown: Option<f64>,
+    handoff: Handoff,
 }
 impl Drop for Quick {
     fn drop(&mut self) {
@@ -132,12 +169,16 @@ impl Quick {
         self.clear();
     }
     pub fn clear(&mut self) {
+        self.handoff = Handoff::default();
         self.pointer = None;
         self.shown = None;
     }
     pub fn keep_at(&mut self, t: Option<f64>) {
-        if self.shown != t {
+        if self.visible() && self.shown != t {
             self.clear();
+            if let Some(target) = t {
+                self.follow(target, Instant::now());
+            }
         }
     }
     // Once the pointer rests, keep the preview in place until the exact
@@ -147,6 +188,7 @@ impl Quick {
             return false;
         };
         if self.pointer.is_none_or(|(last, _)| last != t) {
+            self.handoff = Handoff::default();
             self.pointer = Some((t, now));
             self.shown = None;
         }
@@ -211,8 +253,25 @@ impl Session {
         }
         if let Some(b) = &self.quick.buffer {
             b.pause.store(self.limit_preview(), Ordering::Relaxed);
-            if self.settled() && (!self.scrubbing || self.drag_target() == self.quick.shown) {
-                self.quick.shown = None;
+            if let Some(t) = self.quick.shown {
+                if !self.settled()
+                    || st.seeking
+                    || (self.scrubbing && self.drag_target() != Some(t))
+                {
+                    self.quick.handoff = Handoff::default();
+                } else {
+                    let delta = st.time() - t;
+                    let at_target = st.eof
+                        || delta.abs() * st.fps < 0.55
+                        || !st.pause && (0.0..0.25).contains(&delta);
+                    if self
+                        .quick
+                        .handoff
+                        .complete(Instant::now(), at_target, refresh())
+                    {
+                        self.quick.shown = None;
+                    }
+                }
             }
         } else if self.settled() && !self.limit_preview() {
             let buffer = Arc::new(Buffer::new(st.fps, (st.dur * st.fps).round() as usize));
@@ -257,6 +316,25 @@ mod tests {
             }
             drop(q);
             prop_assert!(b.stop.load(Ordering::Relaxed));
+        }
+
+        #[test]
+        fn preview_survives_restart_and_retires_after_refresh(
+            n in 1u64..100000, ms in 0..56u64, miss in 0..150u64
+        ) {
+            let mut h = Handoff::default();
+            let t = Instant::now();
+            prop_assert!(!h.complete(t, false, Some(n)));
+            let start = t + Duration::from_millis(miss);
+            prop_assert!(!h.complete(start, false, Some(n)));
+            prop_assert!(!h.complete(start, true, Some(n)));
+            prop_assert!(!h.complete(start + Duration::from_millis(ms),true,Some(n)));
+            prop_assert!(!h.complete(start + Duration::from_millis(ms),true,Some(n+1)));
+            prop_assert!(h.complete(start + Duration::from_millis(ms.max(26)),true,Some(n+2)));
+            let mut vfr = Handoff::default();
+            prop_assert!(!vfr.complete(t,false,None));
+            prop_assert!(!vfr.complete(t+Duration::from_millis(150),false,None));
+            prop_assert!(vfr.complete(t+Duration::from_millis(206),false,None));
         }
 
         #[test]

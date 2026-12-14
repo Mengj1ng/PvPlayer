@@ -446,7 +446,8 @@ impl Session {
         }
     }
     pub fn drag_seek(&mut self, target: f64) {
-        if self.settled()
+        if !self.quick.visible()
+            && self.settled()
             && self.st.paused_video()
             && ((target - self.st.time()) * self.st.fps - 1.).abs() < 0.05
         {
@@ -468,7 +469,7 @@ impl Session {
             return;
         }
         self.scrubbing = false;
-        self.quick.keep_at(t);
+        self.quick.keep_at(t.map(|t| self.st.snap(t)));
         if let Some(t) = t {
             let target = self.st.snap(t);
             self.last_jump = Some((Instant::now(), target));

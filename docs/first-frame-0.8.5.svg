@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="382" viewBox="0 0 1000 382" role="img" aria-labelledby="title caption">
+  <title id="title">新进程启动至出现视频画面，8 次首帧用时中位数</title>
+  <desc id="caption">同机测试，计时单位毫秒。短条代表等待时间较短。</desc>
+  <rect width="1000" height="382" rx="16" fill="#11161f"/>
+  <g font-family="Segoe UI,Microsoft YaHei,sans-serif" fill="#e7edf7">
+    <text x="36" y="46" font-weight="600" font-size="24">启动到首帧</text>
+    <text x="964" y="44" font-size="16" text-anchor="end" fill="#aab9ce">中位数 · 8 次 / 组 · 越短越快</text>
+    <path d="M178 82V330" stroke="#253041"/><text x="178" y="357" text-anchor="middle" font-size="15" fill="#a2b1c8">0</text>
+    <path d="M291.3333333333333 82V330" stroke="#253041"/><text x="291.3333333333333" y="357" text-anchor="middle" font-size="15" fill="#a2b1c8">500</text>
+    <path d="M404.66666666666663 82V330" stroke="#253041"/><text x="404.66666666666663" y="357" text-anchor="middle" font-size="15" fill="#a2b1c8">1000</text>
+    <path d="M518 82V330" stroke="#253041"/><text x="518" y="357" text-anchor="middle" font-size="15" fill="#a2b1c8">1500</text>
+    <path d="M631.3333333333333 82V330" stroke="#253041"/><text x="631.3333333333333" y="357" text-anchor="middle" font-size="15" fill="#a2b1c8">2000</text>
+    <path d="M744.6666666666666 82V330" stroke="#253041"/><text x="744.6666666666666" y="357" text-anchor="middle" font-size="15" fill="#a2b1c8">2500</text>
+    <path d="M858 82V330" stroke="#253041"/><text x="858" y="357" text-anchor="middle" font-size="15" fill="#a2b1c8">3000</text>
+    <text x="959" y="357" text-anchor="end" font-size="15" fill="#a2b1c8">ms</text>
+    <text x="36" y="86" fill="#c9d7ec" font-size="16" font-weight="600">1080p60　·　MP4　/　H.264</text>
+    <text x="36" y="121" font-size="18">PvPlayer</text><rect x="178" y="102" width="88.4" height="24" rx="5" fill="#80bdff"/><text x="281.4" y="121" font-size="18" font-weight="600" fill="#95c9ff">390.0</text>
+    <text x="36" y="160" font-size="18">PotPlayer</text><rect x="178" y="141" width="616.6" height="24" rx="5" fill="#8297b1"/><text x="809.6" y="160" font-size="18" font-weight="600" fill="#d5e0ef">2720.1</text>
+    <text x="36" y="223" fill="#c9d7ec" font-size="16" font-weight="600">4K30　·　MOV　/　ProRes 422 HQ</text>
+    <text x="36" y="258" font-size="18">PvPlayer</text><rect x="178" y="239" width="98.9" height="24" rx="5" fill="#80bdff"/><text x="291.9" y="258" font-size="18" font-weight="600" fill="#95c9ff">436.4</text>
+    <text x="36" y="297" font-size="18">PotPlayer</text><rect x="178" y="278" width="643.1" height="24" rx="5" fill="#8297b1"/><text x="836.1" y="297" font-size="18" font-weight="600" fill="#d5e0ef">2837.2</text>
+  </g>
+</svg>

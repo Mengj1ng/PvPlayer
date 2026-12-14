@@ -167,6 +167,24 @@ pub fn embed(out: &Path) {
     }
     items.push((14, 101, group));
     items.push((16, 1, version()));
+    // Enable layered child windows for the preview plane on Windows 8+.
+    items.push((
+        24,
+        1,
+        br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38}"/>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+</assembly>"#
+            .to_vec(),
+    ));
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bin=pvplayer=/MANIFEST:NO");
+    }
     let (name, res) = if env::var("TARGET").unwrap() == "x86_64-pc-windows-gnu" {
         (out.join("pvplayer.o"), gnu_resources(&items))
     } else {

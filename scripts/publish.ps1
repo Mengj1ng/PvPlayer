@@ -12,6 +12,9 @@ try{
     $version=([regex]::Match((Get-Content Cargo.toml -Raw),'(?m)^version = "([\d.]+)"')).Groups[1].Value
     if(!$version -or (git branch --show-current) -ne 'main' -or (git status --porcelain)){throw 'Use a clean main release commit'}
     $tag="v$version"
+    $notes="docs/release-$version.md"
+    if(!(Test-Path -LiteralPath $notes)){ $notes="docs/validation-$version.md" }
+    if(!(Test-Path -LiteralPath $notes)){ throw "Missing release notes for $tag" }
     $head=git rev-parse HEAD
     if($LASTEXITCODE){throw 'Missing HEAD'}
     if($ReferenceClip){
@@ -62,7 +65,7 @@ try{
     if(!$tagged){git tag -a $tag -m "PvPlayer $tag";if($LASTEXITCODE){throw 'Cannot tag release'}}
     git push --atomic --set-upstream origin main "refs/tags/$tag"
     if($LASTEXITCODE){throw 'Push failed'}
-    & gh release create $tag @assets $manifest --repo $repo --verify-tag --title "PvPlayer $tag" --notes-file "docs/validation-$($version.Substring(0,$version.LastIndexOf('.'))).md"
+    & gh release create $tag @assets $manifest --repo $repo --verify-tag --title "PvPlayer $tag" --notes-file $notes
     if($LASTEXITCODE){throw 'Release not uploaded. Check existing releases before retrying.'}
     & gh release view $tag --repo $repo --json url,assets --jq '{url,assets:[.assets[].name]}'
     if($LASTEXITCODE){throw 'Could not verify published assets'}

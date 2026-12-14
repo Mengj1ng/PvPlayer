@@ -165,6 +165,20 @@ pub fn choices(app: &App, a: Action) -> Vec<Item> {
         _ => vec![],
     }
 }
+pub fn sequence_rates(s: &Session) -> Vec<Item> {
+    let mut order: Vec<_> = (0..sequence::RATES.len()).collect();
+    order.sort_by(|&a, &b| sequence::RATES[a].total_cmp(&sequence::RATES[b]));
+    order
+        .into_iter()
+        .map(|i| {
+            cmd(
+                format!("{} fps", sequence::RATE_LABELS[i]),
+                SetSequenceRate(i),
+            )
+            .mark(s.audio_cfg[prefs::img_rate] == i)
+        })
+        .collect()
+}
 pub fn passes(s: &Session) -> Vec<Item> {
     let Some(layers) = s.seq.as_ref().and_then(|q| q.layers.as_ref()) else {
         return vec![];
@@ -199,6 +213,9 @@ fn channel_tools(s: &Session) -> Vec<Item> {
     use inspect::{Channel::*, Interpretation::*};
     let m = &s.monitor;
     let mut v = vec![];
+    if s.seq.is_some() {
+        v.push(group("序列帧率", sequence_rates(s)));
+    }
     if s.seq.as_ref().is_some_and(|q| q.layers.is_some()) {
         v.push(group("EXR 图层", passes(s)));
         v.push(sep())

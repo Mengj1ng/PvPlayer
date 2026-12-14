@@ -484,7 +484,8 @@ impl App {
     fn update_preview(&mut self) {
         let s = &self.session;
         if self.popup.is_some()
-            || (s.scrubbing && (s.use_proxy || s.quick.visible()))
+            || s.quick.visible()
+            || (s.scrubbing && s.use_proxy)
             || !self.prefs.flag(prefs::preview)
             || !s.ready
             || s.st.w == 0
@@ -723,6 +724,7 @@ impl App {
             || anim
             || (self.v.slide > 0. && self.v.slide < 1.)
             || self.session.scan.is_some()
+            || self.session.quick.visible()
             || self.session.studio.busy()
             || self.prefs.flag(prefs::audio_meter) && playing
             || self.preview.active
@@ -1039,6 +1041,11 @@ impl App {
                 s.scopes.invalidate();
             }
             ScopeSelect(k) => s.scopes.single = k,
+            SequenceRate => {
+                let items = menu::sequence_rates(s);
+                self.show_menu(items)
+            }
+            SetSequenceRate(n) => self.sequence_rate(n),
             PassMenu => {
                 let items = menu::passes(s);
                 self.show_menu(items)

@@ -13,6 +13,8 @@ pub enum Action {
     #[default]
     Blank,
     PassMenu,
+    SequenceRate,
+    SetSequenceRate(usize),
     SelectPass(usize),
     ChannelView(crate::inspect::Channel),
     Interpret(crate::inspect::Interpretation),
@@ -378,8 +380,33 @@ impl View {
                 } else {
                     0
                 };
+                let rate_width = if s.seq.is_some() { 120 } else { 0 };
+                if rate_width > 0 {
+                    let r = R(w - width - SM - rate_width, top - 28, rate_width - SM, XL);
+                    self.hits.push((r, SequenceRate));
+                    c.round(
+                        r,
+                        SM,
+                        if r.hit(self.mouse) {
+                            c.p.hot
+                        } else {
+                            c.p.active
+                        },
+                    );
+                    c.raw_text(
+                        R(r.0 + MD, r.1, r.2 - XXL, XL),
+                        &format!(
+                            "{} fps",
+                            crate::sequence::RATE_LABELS[s.audio_cfg[crate::prefs::img_rate]]
+                        ),
+                        MONO,
+                        c.p.accent,
+                        false,
+                    );
+                    c.glyph(icons::DOWN, r.0 + r.2 - LG, top - LG, MD, c.p.accent);
+                }
                 c.text(
-                    R(18, top - 32, w - 36 - width, 32),
+                    R(18, top - 32, (w - 36 - width - rate_width).max(0), 32),
                     &line[0],
                     13,
                     c.p.ink,

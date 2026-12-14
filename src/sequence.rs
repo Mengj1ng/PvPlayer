@@ -8,7 +8,16 @@ use std::{
     path::{Path, PathBuf},
     sync::mpsc,
 };
-pub type IndexJob = mpsc::Receiver<Result<Sequence, String>>;
+pub struct IndexJob {
+    result: mpsc::Receiver<Result<Sequence, String>>,
+    resume: Option<Resume>,
+}
+#[derive(Clone, Copy)]
+struct Resume {
+    frame: usize,
+    paused: bool,
+    pass: Option<usize>,
+}
 pub fn image(path: &Path) -> bool {
     pvplayer::app::media_ext::is_sequence_image(path)
 }
@@ -46,18 +55,19 @@ pub fn group(paths: impl Iterator<Item = PathBuf>, enabled: bool) -> Vec<PathBuf
         .filter(|p| !enabled || split(p).is_none_or(|(k, _)| seen.insert(k)))
         .collect()
 }
-pub const RATES: [f64; 10] = [
-    24000. / 1001.,
-    24.,
-    25.,
-    30000. / 1001.,
-    30.,
-    48.,
-    50.,
-    60000. / 1001.,
-    60.,
-    120.,
-];
+// Indices are persisted in the INI and in temporary preview paths. Append only.
+macro_rules! rates {
+    ($($label:literal => $fps:expr),+ $(,)?) => {
+        pub const RATE_LABELS: &[&str] = &[$($label),+];
+        pub const RATES: &[f64] = &[$($fps),+];
+    }
+}
+rates! {
+    "23.976" => 24000. / 1001., "24" => 24., "25" => 25.,
+    "29.97" => 30000. / 1001., "30" => 30., "48" => 48., "50" => 50.,
+    "59.94" => 60000. / 1001., "60" => 60., "120" => 120.,
+    "12" => 12., "15" => 15., "47.952" => 48000. / 1001., "119.88" => 120000. / 1001.,
+}
 pub struct Sequence {
     pub path: PathBuf,
     pub layers: Option<layers::Layers>,
@@ -198,7 +208,10 @@ pub fn scan(file: PathBuf, c: prefs::Prefs) -> IndexJob {
     std::thread::spawn(move || {
         let _ = tx.send(build(file, c));
     });
-    rx
+    IndexJob {
+        result: rx,
+        resume: None,
+    }
 }
 impl Sequence {
     fn shader(&self, back: Backdrop) -> PathBuf {
@@ -262,11 +275,10 @@ impl Sequence {
         let i = self.index(t);
         let no = split(&self.files[i]).map_or(self.first, |(_, n)| n);
         format!(
-            "{}  #{no}  ·  {}/{}   {:.3} fps   {}{}{}",
+            "{}  #{no}  ·  {}/{}   {}{}{}",
             self.ext.to_uppercase(),
             i + 1,
             self.files.len(),
-            self.fps,
             if self.transfer == "linear" {
                 "线性"
             } else {
@@ -347,6 +359,23 @@ pub fn preview(m: &pvplayer::mpv::Mpv, path: &Path) -> bool {
     true
 }
 impl Session {
+    pub fn reload_sequence(&mut self) {
+        // Carry the source frame, not elapsed seconds. Store it on this scan
+        // only, so opening a different clip cannot inherit a pending resume.
+        let resume = self
+            .seq
+            .as_ref()
+            .map(|q| Resume {
+                frame: q.index(self.st.time()),
+                paused: self.st.pause || self.st.eof,
+                pass: q.layers.as_ref().map(|l| l.selected),
+            })
+            .or_else(|| self.scan.as_ref().and_then(|job| job.resume));
+        self.start(self.queue.cursor());
+        if let Some(job) = self.scan.as_mut() {
+            job.resume = resume;
+        }
+    }
     pub fn select_pass(&mut self, n: usize) {
         if !self.ready || self.loading {
             return;
@@ -386,21 +415,32 @@ impl Session {
             return true;
         }
         let Some(scan) = &self.scan else { return false };
-        let result = match scan.try_recv() {
+        let resume = scan.resume;
+        let result = match scan.result.try_recv() {
             Err(mpsc::TryRecvError::Empty) => return false,
             Err(_) => Err("序列索引已中止".into()),
             Ok(v) => v,
         };
         self.scan = None;
         match result {
-            Ok(seq) => {
+            Ok(mut seq) => {
                 if seq.gaps > 0 {
                     self.notice = Some(format!("检测到 {} 个缺帧位置", seq.gaps));
                 }
-                if seq.files.len() == 1 {
-                    self.m.set("pause", &Value::Flag(true));
-                }
-                seq.load_at(self, 0.);
+                let frame = if let Some(r) = resume {
+                    if let (Some(layers), Some(n)) = (&mut seq.layers, r.pass) {
+                        layers.switch(n);
+                    }
+                    self.m
+                        .set("pause", &Value::Flag(r.paused || seq.files.len() == 1));
+                    r.frame.min(seq.files.len() - 1)
+                } else {
+                    if seq.files.len() == 1 {
+                        self.m.set("pause", &Value::Flag(true));
+                    }
+                    0
+                };
+                seq.load_at(self, frame as f64 / seq.fps);
                 self.seq = Some(seq);
             }
             Err(msg) => {
@@ -457,7 +497,7 @@ mod tests {
 #[cfg(test)]
 proptest::proptest! {
     #[test]
-    fn frame_scrub_is_idempotent_and_clamped(frames in 1u32..10_000_000,rate_index in 0usize..10,percent in -1000i32..20000) {
+    fn frame_scrub_is_idempotent_and_clamped(frames in 1u32..10_000_000,rate_index in 0usize..RATES.len(),percent in -1000i32..20000) {
         let fps=RATES[rate_index];
         let s=session::Status{fps,dur:f64::from(frames)/fps,..Default::default()};
         let pos=s.snap(s.dur*f64::from(percent)/10000.);

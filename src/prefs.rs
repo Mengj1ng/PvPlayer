@@ -126,7 +126,7 @@ settings! {
     persist,10,"基础视图余辉","仅平滑显示轨迹，暂停后恢复",&["关闭","短","长"],0;
     guides,10,"画面辅助线","叠加在监看区，保留源信号",&["关闭","安全框","三分线","组合"],0;
     img_detect,12,"自动识别序列","按目录、前后缀和编号位数归组",&[],1;
-    img_rate,12,"序列帧率","按渲染或合成项目的帧率解释",&["23.976","24","25","29.97","30","48","50","59.94","60","120"],1;
+    img_rate,12,"序列帧率","按渲染或合成项目的帧率解释",crate::sequence::RATE_LABELS,1;
     img_space,12,"输入传递函数","自动按 EXR 线性、其他 sRGB 解释",&["自动","线性","sRGB"],0;
     img_alpha,12,"Alpha 解释","EXR 默认黑底预乘，PNG 默认直通",&["自动","直通","预乘"],0;
     img_blend,12,"Alpha 合成空间","自动随输入，线性合成在显示转换前完成",&["自动","线性","显示"],0;
@@ -445,6 +445,26 @@ impl Prefs {
     }
 }
 impl App {
+    pub fn sequence_rate(&mut self, n: usize) {
+        if n >= crate::sequence::RATES.len()
+            || self.prefs[img_rate] == n
+            || self.session.seq.is_none()
+            || self.session.loading
+        {
+            return;
+        }
+        let mut cfg = self.prefs;
+        cfg[img_rate] = n;
+        self.apply_prefs(cfg, false);
+        // Do not persist unrelated transient toolbar switches.
+        if !cfg!(test) {
+            let mut saved = Prefs::read();
+            saved[img_rate] = n;
+            if let Err(err) = saved.save() {
+                self.session.notice = Some(format!("保存失败 {err}"));
+            }
+        }
+    }
     pub fn apply_prefs(&mut self, cfg: Prefs, first: bool) {
         let old = self.prefs;
         locale::select(cfg[language]);
@@ -690,7 +710,7 @@ impl App {
             s.backdrop(Backdrop::ALL[cfg[alpha]]);
         }
         if !first
-            && s.seq.is_some()
+            && (s.seq.is_some() || s.scan.is_some())
             && [
                 img_rate,
                 img_space,
@@ -704,7 +724,7 @@ impl App {
             .into_iter()
             .any(changed)
         {
-            s.start(s.queue.cursor());
+            s.reload_sequence();
         }
         if !cfg.flag(preview) {
             self.hide_preview();

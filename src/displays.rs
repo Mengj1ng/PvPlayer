@@ -7,6 +7,7 @@ pub(crate) use tools::Tool;
 #[derive(Default)]
 pub struct Displays {
     plane: HWND,
+    reveal: bool,
     pub(crate) scopes: Auxiliary,
     pub(crate) audio: Auxiliary,
     last_tool: Option<Tool>,
@@ -223,8 +224,17 @@ impl App {
                 if d.plane.is_null() {
                     return;
                 }
+                let style = GetWindowLongW(d.plane, GWL_EXSTYLE);
+                SetWindowLongW(d.plane, GWL_EXSTYLE, style | WS_EX_LAYERED as i32);
+                if SetLayeredWindowAttributes(d.plane, 0, 0, LWA_ALPHA) == 0 {
+                    SetWindowLongW(d.plane, GWL_EXSTYLE, style);
+                }
             }
             if d.region != Some(key) {
+                // Do not expose an unpainted window (or the previous drag's pixels).
+                if d.region.is_none() {
+                    d.reveal = SetLayeredWindowAttributes(d.plane, 0, 0, LWA_ALPHA) != 0;
+                }
                 d.drawn = None;
                 d.region = Some(key);
                 let region = if style == 4 {
@@ -257,15 +267,15 @@ impl App {
             }
         }
     }
-    pub(super) fn draw_plane(&mut self, c: &Canvas, area: R) {
+    pub(super) fn draw_plane(&mut self, c: &Canvas, area: R) -> bool {
         let d = &mut self.displays;
         let s = &mut self.session;
         let Some((_, style, _)) = d.region else {
-            return;
+            return false;
         };
         if style != 4 {
             c.rect(area, 0xbfc6cf);
-            return;
+            return true;
         }
         if let Some((t, jpeg)) = s.quick.frame() {
             let bounds @ R(x, y, w, h) = fit(area, &s.st);
@@ -281,9 +291,9 @@ impl App {
             d.drawn = c.jpeg(bounds, jpeg).then_some(t);
             if d.drawn.is_none() {
                 s.quick.discard_frame();
-                return;
+                return false;
             }
-        } else if s.scrubbing {
+        } else if s.scrubbing && s.studio.ready() {
             c.rect(area, 0x06070a);
             let t = self.v.seek;
             d.drawn = Some(t);
@@ -300,13 +310,17 @@ impl App {
             {
                 c.jpeg(fit(R(area.2 - w, 0, w, area.3), &b.b.st), jpeg);
             }
-        } else {
+        } else if !s.scrubbing && !d.diff.is_empty() {
             let (w, h) = d.dimensions;
             c.bitmap(area, w, h, &d.diff);
-            return;
+            return true;
+        } else {
+            // WM_PAINT may trail the seek that retired the preview.
+            return false;
         }
         c.round(R(12, 10, 98, 26), 8, 0x113e76);
         c.text(R(12, 10, 98, 26), "代理预览", 12, 0xffffff, true);
+        true
     }
 }
 pub const DELTA: u64 = 1 << 52;
@@ -415,8 +429,17 @@ unsafe extern "system" fn display(win: HWND, msg: u32, w: usize, l: isize) -> is
                     .take()
                     .filter(|c| c.matches(size, 1.))
                     .unwrap_or_else(|| Canvas::new(dc, size, 1.));
-                a.draw_plane(&c, R(0, 0, size.0, size.1));
-                c.present(dc);
+                if a.draw_plane(&c, R(0, 0, size.0, size.1)) {
+                    c.present(dc);
+                    if a.displays.reveal {
+                        // Commit the first opaque blit before revealing the plane.
+                        GdiFlush();
+                        // Keep the underlying swap chain in the composition.
+                        let alpha = if a.session.quick.visible() { 254 } else { 255 };
+                        SetLayeredWindowAttributes(win, 0, alpha, LWA_ALPHA);
+                        a.displays.reveal = false;
+                    }
+                }
                 a.displays.surface = Some(c);
             });
             EndPaint(win, &ps);

@@ -660,6 +660,28 @@ fn check_sequences(app: &mut App) {
         wait_for(app, |a| {
             a.session.settled() && (a.session.st.time() - 0.5).abs() < 0.021
         });
+        let file = app.session.seq.as_ref().unwrap().source(0.5).to_owned();
+        for n in [8, 3, 10, 1] {
+            let fps = sequence::RATES[n];
+            app.action(SetSequenceRate(n));
+            wait_for(app, |a| {
+                let s = &a.session;
+                s.ready
+                    && s.settled()
+                    && s.st.pause
+                    && (s.st.fps - fps).abs() < 0.001
+                    && (s.st.time() * fps - 12.).abs() < 0.1
+                    && (s.st.dur * fps - 24.).abs() < 0.1
+            });
+            let s = &app.session;
+            assert_eq!(s.seq.as_ref().unwrap().source(s.st.time()), file);
+            eprintln!(
+                "RETIME {ext} fps={} dur={} frame={}",
+                s.st.fps,
+                s.st.dur,
+                s.st.time() * fps
+            );
+        }
         app.action(ChannelView(inspect::Channel::AlphaOnly));
         let alpha = frame_probe(app);
         eprintln!("SEQ alpha {ext} {alpha:?}");
@@ -878,11 +900,18 @@ fn drag_bench(app: &mut App, file: &str) {
                 canvas.save_frame(PathBuf::from(dir).join(format!("preview-{w}x{h}.bgr")));
             }
         }
+        if active {
+            wait_for(app, |a| a.session.drag_target().is_some() && source(a));
+            assert!(
+                app.session.quick.visible(),
+                "overlay retired before source composition"
+            );
+        }
         wait_for(app, |a| source(a) && !a.session.quick.visible());
         app.event(WM_MOUSEMOVE, 1, point(315));
         app.event(WM_LBUTTONUP, 0, point(736));
         wait_for(app, source);
-        assert!(!app.session.quick.visible());
+        wait_for(app, |a| !a.session.quick.visible());
         app.event(WM_LBUTTONDOWN, 5, point(280));
         app.event(WM_MOUSEMOVE, 5, point(282));
         assert!(!app.session.quick.visible());
