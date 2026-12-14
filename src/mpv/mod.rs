@@ -1,14 +1,5 @@
-//! A small safe layer over libmpv: the core ([`Mpv`]) with asynchronous
-//! commands and properties and its events as owned values, and the OpenGL
-//! render context ([`RenderContext`]).
-//!
-//! Threading (render.h, "Threading"): the render context is used on the UI
-//! thread, so nothing called from that thread may wait for the core. Only
-//! the functions that are safe there are wrapped: `mpv_command_async`,
-//! `mpv_set_property_async`, `mpv_get_property_async`,
-//! `mpv_observe_property` and `mpv_wait_event` with a zero timeout, besides
-//! the `mpv_render_*` ones. The synchronous `mpv_command` and
-//! `mpv_get/set_property` are deliberately left out.
+//! Async libmpv client for the embedded native video window. Never wait
+//! on the core from the UI thread. All returned events own their data.
 
 pub mod frames;
 pub mod sys;
@@ -132,8 +123,7 @@ pub enum Event {
     Other(i32),
 }
 
-/// An mpv core (`mpv_handle`), destroyed when dropped. A render context
-/// made from it must be freed first (see [`RenderContext`]).
+/// An mpv core, destroyed when dropped.
 pub struct Mpv {
     api: &'static Api,
     handle: *mut sys::mpv_handle,
@@ -213,6 +203,10 @@ impl Mpv {
     /// Run a command (`["seek", "10", "relative+keyframes"]`) without
     /// waiting for it; the reply comes as [`Event::CommandReply`] with `id`.
     pub fn command(&self, id: u64, args: &[&str]) {
+        self.enqueue(id, args);
+    }
+    /// True when the command was accepted. Completion still requires its reply.
+    pub fn enqueue(&self, id: u64, args: &[&str]) -> bool {
         let owned: Vec<CString> = args.iter().map(|a| cstring(a)).collect();
         let mut ptrs: Vec<*const c_char> = owned.iter().map(|c| c.as_ptr()).collect();
         ptrs.push(std::ptr::null());
@@ -220,6 +214,7 @@ impl Mpv {
         if code < 0 {
             eprintln!("mpv command {args:?}: {}", self.error_string(code));
         }
+        code >= 0
     }
 
     /// Set a property without waiting; the value is copied at once. Lists
@@ -420,200 +415,7 @@ impl Drop for Mpv {
     }
 }
 
-/// The OpenGL render context of a core. Every call needs the OpenGL
-/// context it was made with to be current on the calling thread; it must
-/// be freed ([`RenderContext::free`]) while that context lives and before
-/// the core is destroyed.
-pub struct RenderContext {
-    api: &'static Api,
-    ctx: *mut sys::mpv_render_context,
-    /// The data of the update callbacks set (a replaced one may still be
-    /// running on one of mpv's threads); boxed twice as [`Mpv`]'s.
-    #[allow(clippy::vec_box)]
-    update: Vec<Box<Box<dyn Fn() + Send + Sync>>>,
-}
-
-// SAFETY: used only on the UI thread, where the OpenGL context is current;
-// `Send` lets it sit in the state of an egui paint callback.
-unsafe impl Send for RenderContext {}
-unsafe impl Sync for RenderContext {}
-
-impl RenderContext {
-    /// Make the render context of `mpv` for the current OpenGL context
-    /// with `renderer` (`sys::MPV_RENDER_RENDERER_*`); `get_proc_address`
-    /// finds OpenGL functions by name.
-    pub fn new(
-        mpv: &Mpv,
-        get_proc_address: sys::GetProcAddress,
-        renderer: &'static std::ffi::CStr,
-    ) -> Result<Self, String> {
-        let api = mpv.api();
-        let mut init = sys::mpv_opengl_init_params {
-            get_proc_address: Some(get_proc_address),
-            get_proc_address_ctx: std::ptr::null_mut(),
-        };
-        let mut params = [
-            sys::mpv_render_param {
-                type_: sys::MPV_RENDER_PARAM_API_TYPE,
-                data: sys::MPV_RENDER_API_TYPE_OPENGL.as_ptr() as *mut c_void,
-            },
-            sys::mpv_render_param {
-                type_: sys::MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,
-                data: (&raw mut init).cast(),
-            },
-            sys::mpv_render_param {
-                type_: sys::MPV_RENDER_PARAM_RENDERER,
-                data: renderer.as_ptr() as *mut c_void,
-            },
-            sys::mpv_render_param {
-                type_: sys::MPV_RENDER_PARAM_INVALID,
-                data: std::ptr::null_mut(),
-            },
-        ];
-        let mut ctx = std::ptr::null_mut();
-        let code =
-            unsafe { (api.mpv_render_context_create)(&mut ctx, mpv.raw(), params.as_mut_ptr()) };
-        if code < 0 || ctx.is_null() {
-            return Err(format!(
-                "mpv_render_context_create: {}",
-                error_string(api, code)
-            ));
-        }
-        Ok(Self {
-            api,
-            ctx,
-            update: Vec::new(),
-        })
-    }
-
-    /// Call `update` (from mpv's threads) when a new frame is ready or the
-    /// render context wants [`RenderContext::update`] called. It must not
-    /// call libmpv.
-    pub fn set_update_callback(&mut self, update: impl Fn() + Send + Sync + 'static) {
-        let data: Box<Box<dyn Fn() + Send + Sync>> = Box::new(Box::new(update));
-        let ptr = (&raw const *data) as *mut c_void;
-        unsafe {
-            (self.api.mpv_render_context_set_update_callback)(self.ctx, Some(call_boxed), ptr)
-        };
-        self.update.push(data);
-    }
-
-    /// Whether a new video frame should be rendered. Bits of a newer
-    /// libmpv are logged once.
-    pub fn update(&self) -> bool {
-        static UNKNOWN_LOGGED: std::sync::atomic::AtomicBool =
-            std::sync::atomic::AtomicBool::new(false);
-        let flags = unsafe { (self.api.mpv_render_context_update)(self.ctx) };
-        let unknown = flags & !sys::MPV_RENDER_UPDATE_FRAME;
-        if unknown != 0 && !UNKNOWN_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            eprintln!("mpv_render_context_update: unknown bits {unknown:#x}");
-        }
-        flags & sys::MPV_RENDER_UPDATE_FRAME != 0
-    }
-
-    /// Render the current frame into framebuffer `fbo` of `w` x `h` pixels,
-    /// not flipped: into an FBO, mpv puts the picture's top row first in
-    /// memory, which egui shows at the top of a texture (`FLIP_Y` is for
-    /// the default framebuffer, whose rows go up). Does not wait for the
-    /// frame's display time.
-    pub fn render(&self, fbo: u32, w: i32, h: i32) {
-        let mut target = sys::mpv_opengl_fbo {
-            fbo: fbo as c_int,
-            w,
-            h,
-            internal_format: 0,
-        };
-        let mut block: c_int = 0;
-        let mut params = [
-            sys::mpv_render_param {
-                type_: sys::MPV_RENDER_PARAM_OPENGL_FBO,
-                data: (&raw mut target).cast(),
-            },
-            sys::mpv_render_param {
-                type_: sys::MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
-                data: (&raw mut block).cast(),
-            },
-            sys::mpv_render_param {
-                type_: sys::MPV_RENDER_PARAM_INVALID,
-                data: std::ptr::null_mut(),
-            },
-        ];
-        let code = unsafe { (self.api.mpv_render_context_render)(self.ctx, params.as_mut_ptr()) };
-        if code < 0 {
-            eprintln!(
-                "mpv_render_context_render: {}",
-                error_string(self.api, code)
-            );
-        }
-    }
-
-    /// Take the current frame without drawing it (a minimised window):
-    /// mpv counts it as rendered and goes on to the next one, instead of
-    /// waiting 200 ms for each. The OpenGL context must still be current.
-    pub fn skip(&self) {
-        let mut skip: c_int = 1;
-        let mut block: c_int = 0;
-        let mut params = [
-            sys::mpv_render_param {
-                type_: sys::MPV_RENDER_PARAM_SKIP_RENDERING,
-                data: (&raw mut skip).cast(),
-            },
-            sys::mpv_render_param {
-                type_: sys::MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
-                data: (&raw mut block).cast(),
-            },
-            sys::mpv_render_param {
-                type_: sys::MPV_RENDER_PARAM_INVALID,
-                data: std::ptr::null_mut(),
-            },
-        ];
-        let code = unsafe { (self.api.mpv_render_context_render)(self.ctx, params.as_mut_ptr()) };
-        if code < 0 {
-            eprintln!(
-                "mpv_render_context_render (skipped): {}",
-                error_string(self.api, code)
-            );
-        }
-    }
-
-    /// The frame rendered last has been put on the screen.
-    pub fn report_swap(&self) {
-        unsafe { (self.api.mpv_render_context_report_swap)(self.ctx) };
-    }
-
-    /// Free the context; later calls do nothing.
-    pub fn free(&mut self) {
-        if !self.ctx.is_null() {
-            unsafe {
-                (self.api.mpv_render_context_set_update_callback)(
-                    self.ctx,
-                    None,
-                    std::ptr::null_mut(),
-                );
-                (self.api.mpv_render_context_free)(self.ctx);
-            }
-            self.ctx = std::ptr::null_mut();
-            self.update.clear();
-        }
-    }
-
-    pub fn is_freed(&self) -> bool {
-        self.ctx.is_null()
-    }
-}
-
-/// A context not freed by its owner (an error before it was put to use)
-/// is freed here: render.h makes destroying the core with a live render
-/// context undefined behaviour. Dropped on the UI thread, where the
-/// OpenGL context is current.
-impl Drop for RenderContext {
-    fn drop(&mut self) {
-        self.free();
-    }
-}
-
-/// The trampoline of both callbacks: `data` is a `Box<dyn Fn()>` kept
-/// alive by [`Mpv`] or [`RenderContext`].
+/// Wakeup callbacks are kept alive by Mpv until the core is destroyed.
 unsafe extern "C" fn call_boxed(data: *mut c_void) {
     let f = unsafe { &*(data as *const Box<dyn Fn() + Send + Sync>) };
     f();

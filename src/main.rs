@@ -255,7 +255,7 @@ fn select_folder(owner: HWND) -> Vec<PathBuf> {
 }
 
 impl App {
-    fn create(win: HWND) -> Result<Self, String> {
+    fn create(win: HWND, prewarm: bool) -> Result<Self, String> {
         draw::prepare_text();
         let video = unsafe {
             CreateWindowExW(
@@ -277,6 +277,10 @@ impl App {
             return Err("无法创建视频窗口".into());
         }
         let mut m = engine::player(video as isize, false)?;
+        // Initialize the embedded video output asynchronously while the home screen is visible.
+        if prewarm {
+            m.set("force-window", &Value::Str("yes".into()));
+        }
         let woken = Arc::new(AtomicBool::new(false));
         let signal = woken.clone();
         let destination = win as usize;
@@ -653,9 +657,7 @@ impl App {
         }
         let anim = !self.v.hidden && self.v.animate();
         dirty |= anim;
-        if self.v.drag == Seek {
-            dirty = true;
-        }
+        // WM_MOUSEMOVE invalidates the bar. A stationary drag needs no timer repaint.
         if self.v.hover.is_some_and(|i| i.elapsed().as_millis() >= 380) && !self.tooltip_shown {
             self.tooltip_shown = true;
             dirty = true;
@@ -1664,7 +1666,7 @@ impl App {
         };
         self.action(a)
     }
-    fn mouse(&mut self, l: isize) {
+    fn mouse(&mut self, l: isize, buttons: usize, releasing: bool) {
         let pos = xy(l);
         self.v.mouse = (
             (pos.0 as f32 / self.v.scale) as i32,
@@ -1693,7 +1695,10 @@ impl App {
             }
             Seek => {
                 let dur = self.session.st.dur;
-                if unsafe { GetKeyState(16) } < 0 {
+                // Use the modifier snapshot carried by this mouse message.
+                // A delayed event must not inherit Shift from a later keystroke.
+                const MK_SHIFT: usize = 4;
+                if buttons & MK_SHIFT != 0 || releasing && self.fine.is_some() {
                     let (x, t) = *self.fine.get_or_insert((self.v.mouse.0, self.v.seek));
                     let step = 1.
                         / (self.session.st.fps.max(1.)
@@ -1703,7 +1708,7 @@ impl App {
                     self.fine = None;
                     self.v.seek = self.session.st.snap(self.v.fraction(Seek) * dur);
                 }
-                if self.prefs.flag(prefs::live) {
+                if !releasing && self.prefs.flag(prefs::live) {
                     self.session.scrub(self.v.seek);
                     if self.compare.is_some() {
                         self.compare_tick();
@@ -1869,7 +1874,7 @@ impl App {
                 WM_RBUTTONUP | WM_NCRBUTTONUP => self.action(Menu),
                 WM_MOUSEMOVE => {
                     // Moving a child video HWND can synthesize WM_MOUSEMOVE at a stationary pointer.
-                    if self.pointer.replace(xy(l)) == Some(xy(l)) && self.v.drag == Blank {
+                    if stationary(&mut self.pointer, xy(l), self.v.drag) {
                         return Some(0);
                     }
                     let a = self.v.hit();
@@ -1879,7 +1884,7 @@ impl App {
                         hwndTrack: self.win,
                         dwHoverTime: 0,
                     });
-                    self.mouse(l);
+                    self.mouse(l, w, false);
                     if self.v.hit() != a {
                         self.v.hover = Some(Instant::now());
                         self.v.reveal = if self.v.motion { 0. } else { 1. };
@@ -1904,7 +1909,7 @@ impl App {
                     }
                 }
                 WM_LBUTTONDBLCLK => {
-                    self.mouse(l);
+                    self.mouse(l, w, false);
                     if self.v.hit() == Screen && self.prefs.flag(prefs::double) {
                         if let Some(pause) = self.before_click.take() {
                             self.session.m.set("pause", &Value::Flag(pause));
@@ -1918,7 +1923,7 @@ impl App {
                         return Some(0);
                     }
                     SetFocus(self.win);
-                    self.mouse(l);
+                    self.mouse(l, w, false);
                     let a = self.v.hit();
                     self.before_click =
                         (a == Screen && self.session.ready).then_some(self.session.st.pause);
@@ -1936,14 +1941,14 @@ impl App {
                             self.v.toast = None;
                         }
                         SetCapture(self.win);
-                        self.mouse(l);
+                        self.mouse(l, w, false);
                         self.refresh()
                     } else {
                         self.action(a)
                     }
                 }
                 WM_LBUTTONUP => {
-                    self.mouse(l);
+                    self.mouse(l, w, true);
                     if self.v.drag == Seek {
                         self.session.finish_drag(Some(self.v.seek))
                     }
@@ -1998,13 +2003,27 @@ impl App {
     }
 }
 
+fn stationary(pointer: &mut Option<(i32, i32)>, pos: (i32, i32), drag: Action) -> bool {
+    pointer.replace(pos) == Some(pos) && drag == Blank
+}
+
+// Suppress the non-client border even while a modal dialog owns focus.
+// Handle this before borrowing the app or editor (messages can be reentrant).
+unsafe fn frame_message(win: HWND, msg: u32, w: usize) -> Option<isize> {
+    match msg {
+        WM_NCACTIVATE => Some(unsafe { DefWindowProcW(win, msg, w, -1) }),
+        WM_NCCALCSIZE | WM_NCPAINT | 0x00ae | 0x00af => Some(0),
+        _ => None,
+    }
+}
+
 unsafe extern "system" fn window(win: HWND, msg: u32, w: usize, l: isize) -> isize {
     unsafe {
+        if let Some(result) = frame_message(win, msg, w) {
+            return result;
+        }
         match msg {
             WM_ERASEBKGND => return 1,
-            // DefWindowProc otherwise paints the non-client frame when a dialog takes focus.
-            WM_NCACTIVATE => return DefWindowProcW(win, msg, w, -1),
-            WM_NCPAINT | WM_NCCALCSIZE | 0x00ae | 0x00af => return 0,
             WM_GETMINMAXINFO => {
                 let m = &mut *(l as *mut MINMAXINFO);
                 let scale = GetDpiForWindow(win) as f32 / 96.;
@@ -2108,7 +2127,7 @@ fn run() -> Result<(), String> {
         if win.is_null() {
             return Err(std::io::Error::last_os_error().to_string());
         }
-        let mut a = App::create(win)?;
+        let mut a = App::create(win, files.is_empty())?;
         a.session.open(files);
         if a.prefs.flag(prefs::updates) {
             a.background(integration::updates);

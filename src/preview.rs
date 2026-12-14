@@ -123,45 +123,39 @@ impl Preview {
         self.preview_at(path, seconds, duration, false);
     }
     pub fn preview_at(&mut self, path: &Path, seconds: f64, duration: f64, drag: bool) {
-        if !drag
-            && self.entered.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(65)
-        {
+        let precise = (self.generation, seconds.to_bits(), true);
+        let period = (duration / 1800.).clamp(0.125, 2.);
+        let coarse = (self.generation, (seconds / period).floor() as u64, false);
+        // Debounce decoder work only. Existing frames can be shown on entry,
+        // including during playback when the decoder budget is exhausted.
+        let cold = !drag
+            && self.entered.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(65);
+        let cached = |key| self.cache.iter().any(|x| x.key == key && x.image.is_some());
+        let ready = cached(precise);
+        if cold && !ready && !cached(coarse) {
             return;
         }
-        if !self.active || (self.at - seconds).abs() > 0.0001 {
+        if !self.active || self.at != seconds {
             self.settled = Some(Instant::now());
         }
         self.active = true;
         self.at = seconds;
-        let period = (duration / 1800.).clamp(0.125, 2.);
-        let bucket = (seconds / period).floor() as u64;
-        let exact = !self.limited
-            && (drag
-                || self
-                    .settled
-                    .is_some_and(|x| x.elapsed() >= Duration::from_millis(110)));
-        let key = (
-            self.generation,
-            if exact {
-                (seconds * 1000.).round() as u64
-            } else {
-                bucket
-            },
-            exact,
-        );
-        if self.limited && self.worker.is_none() {
-            self.requested = Some(key);
-            return;
-        }
-        let w = self.worker.get_or_insert_with(Worker::spawn);
-        for frame in w.rx.try_iter() {
-            if frame.key.0 != self.generation {
-                continue;
+        let exact = ready
+            || !self.limited
+                && (drag
+                    || self
+                        .settled
+                        .is_some_and(|x| x.elapsed() >= Duration::from_millis(110)));
+        let key = if exact { precise } else { coarse };
+        if let Some(w) = &self.worker {
+            for frame in w.rx.try_iter() {
+                if frame.key.0 == self.generation {
+                    self.cache.retain(|x| x.key != frame.key);
+                    self.cache.push_front(frame);
+                    self.cache.truncate(64);
+                    self.revision += 1;
+                }
             }
-            self.cache.retain(|x| x.key != frame.key);
-            self.cache.push_front(frame);
-            self.cache.truncate(64);
-            self.revision += 1;
         }
         if self.requested == Some(key) {
             return;
@@ -171,8 +165,11 @@ impl Preview {
         if let Some(index) = self.cache.iter().position(|x| x.key == key) {
             let hit = self.cache.remove(index).unwrap();
             self.cache.push_front(hit);
-            *w.latest.lock().unwrap() = None;
+            if let Some(w) = &self.worker {
+                *w.latest.lock().unwrap() = None;
+            }
         } else if !self.limited {
+            let w = self.worker.get_or_insert_with(Worker::spawn);
             *w.latest.lock().unwrap() = Some(Request {
                 key,
                 path: path.into(),
@@ -489,6 +486,39 @@ impl Strip {
 mod tests {
     use super::*;
     proptest::proptest! {
+        #[test]
+        fn cached_reentry_is_immediate_and_source_bound(g in 1u64..u64::MAX, us in 0u64..59_999_999,limited in proptest::bool::ANY) {
+            let t=us as f64/1e6;
+            let mut p=Preview::default();
+            p.reset(g);
+            p.set_limited(limited);
+            p.cache.push_back(ResultFrame{at:t,key:(g,t.to_bits(),true),
+                image:Some(Image{width:1,height:1,pixels:vec![1,2,3,0]})});
+            p.leave();
+            p.request(Path::new("a.mov"),t,60.);
+            proptest::prop_assert!(p.active && p.precise() && p.worker.is_none());
+            p.leave();
+            p.set_limited(true);
+            p.preview_at(Path::new("a.mov"),t+1e-6,60.,true);
+            proptest::prop_assert!(!p.precise());
+            p.reset(g+1);
+            proptest::prop_assert!(p.cache.is_empty() && p.image().is_none());
+        }
+        #[test]
+        fn strip_resumes_and_fills_nearest_column(n in 2usize..160,a in 0usize..500,b in 0usize..500) {
+            let (tx,rx)=mpsc::sync_channel(2);
+            let mut strip=Strip{generation:1,resolution:n,colors:vec![None;n],receiver:Some(rx),raster:Vec::new(),throttle:Default::default(),done:0};
+            let (left,right)=(a%(n/2),n/2+b%(n-n/2));
+            strip.tick(1,None,1.,24.,n,254);
+            tx.send((left,Some(11))).unwrap();
+            tx.send((right,Some(22))).unwrap();
+            proptest::prop_assert!(strip.tick(1,None,1.,24.,n,42));
+            proptest::prop_assert_eq!(strip.throttle.load(std::sync::atomic::Ordering::Relaxed),42);
+            proptest::prop_assert_eq!(strip.raster.len(),4*n);
+            for i in 0..n {
+                proptest::prop_assert_eq!(strip.raster[4*i],if i.abs_diff(left)<=i.abs_diff(right){11}else{22});
+            }
+        }
         #[test]
         fn progressive_color_strip_is_a_permutation(n in 0usize..4097){
             let mut samples=order(n);

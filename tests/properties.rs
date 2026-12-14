@@ -44,6 +44,27 @@ proptest! {
     }
 
     #[test]
+    fn signed_fields_are_never_timecode(rate in 1u32..241, field in 0usize..4, sign in prop::sample::select(vec!['+','-'])) {
+        let mut tag="00:00:00:00".to_string();
+        tag.replace_range(field*3..field*3+1,&sign.to_string());
+        let tc=Timeline::new(rate as f64,&tag).unwrap();
+        prop_assert!(!tc.sourced && tc.address(&tag).is_none());
+    }
+    #[test]
+    fn half_day_alignment_is_antisymmetric(fps in 1u32..241,h in 0u32..12,min in 0u32..60) {
+        let source=|hour|Timeline::new(fps as f64,&format!("{hour:02}:{min:02}:00:00")).unwrap();
+        let (a,b)=(source(h),source(h+12));
+        prop_assert_eq!(a.offset_to(b),Some(-43200.));
+        prop_assert_eq!(b.offset_to(a),Some(43200.));
+    }
+    #[test]
+    fn three_digit_subseconds_are_editable(fps in 101u32..241, f in 100u32..241) {
+        let tc=Timeline::new(fps as f64,"").unwrap();
+        let label=format!("000001{f:03}");
+        let got=tc.address(&label).map(|t|tc.frame(t));
+        prop_assert_eq!(got,(f<fps).then_some((fps+f) as u64));
+    }
+    #[test]
     fn paired_sources_offset_maps_to_same_label(fps in prop::sample::select(vec![23.976,24.,29.97,59.94,60.]),
         a in 0u64..1_000_000, b in 0u64..1_000_000, t in 0u64..1000){
         let base=Timeline::new(fps,"").unwrap();

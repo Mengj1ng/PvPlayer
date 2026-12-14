@@ -4,7 +4,7 @@
 
 |项目及核对入口|可复用范围|本次决定|
 |---|---|---|
-|[MetalMPV](https://github.com/Fan4Metal/metalmpv/tree/525084ec5af2020199518a8ed234e035e0a7862d/src/mpv) · MIT|sys.rs 解析 DLL、校验 API 和结构体。mod.rs 封装异步命令、属性、事件及生命周期|引入这两个文件及测试。用原生窗口嵌入，保留但不启用其 OpenGL 接口，不引入 egui 整套程序。|
+|[MetalMPV](https://github.com/Fan4Metal/metalmpv/tree/525084ec5af2020199518a8ed234e035e0a7862d/src/mpv) · MIT|sys.rs 解析 DLL、校验 API 和结构体。mod.rs 封装异步命令、属性、事件及生命周期|引入这两个文件及测试。用原生窗口嵌入，0.8.3 移除未使用的 OpenGL 封装，不引入 egui 整套程序。|
 |[FastPlay](https://github.com/CalvinSturm/FastPlay/tree/964553f6e25f0a2c769b9a723a48fb37caae7eb2/src/app) · MIT|media_ext.rs 统一文件过滤。play_queue.rs 提供目录枚举、自然排序、去重、游标与边界测试|引入两模块和测试。扩展格式与索引选择。其独立的 FFmpeg、WASAPI、D3D11 链路与 mpv 重合。|
 |[OpenPlayer](https://github.com/AreChen/OpenPlayer/blob/9c7fdd192a615cafce4039cca5de21f8312b6dc1/crates/openplayer-backend-mpv/src/lib.rs) · MIT|播放初始化、录屏预读、音轨映射|参考职责划分。依赖 libmpv2 和自身的媒体模型，避免同时维护两套绑定。|
 |[flick](https://github.com/MohtashamMurshid/flick/blob/df80a347f7eb7ddb219075b9eadcf005c5dd6eff/crates/flick-core/src/playlist.rs) · MIT|独立解析和导出 M3U、PLS、XSPF，支持 CUE 等输入|第二阶段候选。需要引入 XML、编码和 URL 依赖并确定相对路径和远程条目策略。|

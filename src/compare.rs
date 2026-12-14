@@ -133,7 +133,7 @@ impl Compare {
             {
                 let pos = u.snap(target);
                 if released {
-                    self.b.seek(pos);
+                    self.b.release_at(pos);
                 } else if !a.use_proxy {
                     self.b.drag_seek(pos);
                 }

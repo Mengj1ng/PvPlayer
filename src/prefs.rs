@@ -1626,11 +1626,8 @@ fn preview_theme(theme: usize, owner: HWND, dialog: HWND) {
 }
 unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isize {
     unsafe {
-        // Reentrant window messages also arrive while the editor is borrowed.
-        match msg {
-            WM_NCACTIVATE => return DefWindowProcW(win, msg, w, -1),
-            WM_NCCALCSIZE | WM_NCPAINT | 0x00ae | 0x00af => return 0,
-            _ => {}
+        if let Some(result) = crate::frame_message(win, msg, w) {
+            return result;
         }
         if msg == WM_CLOSE {
             let owner = GetWindow(win, GW_OWNER);
@@ -1910,6 +1907,18 @@ mod tests {
             editor.select(Hit::Select(language as usize,option));
             proptest::prop_assert_eq!(editor.applied,p);
             proptest::prop_assert_eq!(editor.draft[language],option);
+        }
+        #[test]
+        fn switching_categories_restores_the_saved_scroll(from in 0usize..13, delta in 1usize..13, y in 0u16..4000, z in 0u16..4000) {
+            let to=(from+delta)%13;
+            let mut e=Editor::new(Prefs::default(),from,1.);
+            e.target=y as f32/4.;
+            e.offset=0.;
+            e.select(Hit::Page(to));
+            proptest::prop_assert_eq!((e.offset,e.target),(0.,0.));
+            e.target=z as f32/4.;
+            e.select(Hit::Page(from));
+            proptest::prop_assert_eq!((e.offset,e.target),(y as f32/4.,y as f32/4.));
         }
         #[test]
         fn popup_keeps_pixel_anchor_and_does_not_commit_on_escape(offset in 0u16..2000,steps in 0usize..20) {

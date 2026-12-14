@@ -29,6 +29,11 @@ fn opening_animates_once_per_file_and_honors_reduced_motion() {
 #[track_caller]
 fn wait_for(app: &mut App, done: impl Fn(&App) -> bool) {
     let start = Instant::now();
+    let interval = if std::env::var_os("PV_MOTION_BENCH").is_some() {
+        1
+    } else {
+        10
+    };
     loop {
         unsafe {
             let mut msg = MSG::default();
@@ -52,7 +57,7 @@ fn wait_for(app: &mut App, done: impl Fn(&App) -> bool) {
             app.session.st.eof,
             app.session.st.pix
         );
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(interval));
     }
 }
 
@@ -711,6 +716,98 @@ fn check_sequences(app: &mut App) {
     }
 }
 
+// Hidden-window benchmark. Require both PlaybackRestart and a matching frame.
+fn motion_bench(app: &mut App) {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("samples");
+    app.session.pause_on_start = true;
+    if let Ok(file) = std::env::var("PV_OPEN_FILE") {
+        let home = Instant::now();
+        while home.elapsed() < Duration::from_millis(900) {
+            app.tick();
+            unsafe {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let start = Instant::now();
+        app.session.open(vec![root.join(&file)]);
+        wait_for(app, |a| {
+            a.session.ready
+                && a.session.settled()
+                && a.session.st.pause
+                && a.session.st.dur > 0.
+                && a.session.st.w > 0
+        });
+        let st = &app.session.st;
+        eprintln!(
+            "LAUNCH {file} us={} fps={} hw={} alpha={} audio={} prim={} tracks={} errors={}",
+            start.elapsed().as_micros(),
+            st.fps,
+            st.hw,
+            st.has_alpha(),
+            st.audio,
+            st.prim,
+            st.tracks.len(),
+            app.session.m.setting_errors()
+        );
+        return;
+    }
+    for file in [
+        "h264-aac.mp4",
+        "h264.mov",
+        "stress/4k60.mov",
+        "stress/8k24.mp4",
+        "stress/4k-alpha.mov",
+    ] {
+        for pass in 0..2 {
+            let start = Instant::now();
+            app.session.open(vec![root.join(file)]);
+            wait_for(app, |a| {
+                let s = &a.session;
+                s.ready && s.settled() && s.st.pause && s.st.dur > 0. && s.st.w > 0 && s.st.fps > 0.
+            });
+            eprintln!(
+                "OPEN {file} {pass} us={} fps={}",
+                start.elapsed().as_micros(),
+                app.session.st.fps
+            );
+            for frac in [0.61, 0.16, 0.82, 0.42, 0.12, 0.71, 0.26, 0.53] {
+                let target = app.session.st.snap(frac * app.session.st.dur);
+                let before = app.session.restarts;
+                let arrived = |a: &App| {
+                    a.session.restarts > before
+                        && a.session.settled()
+                        && (a.session.st.time() - target).abs() * a.session.st.fps < 0.45
+                };
+                let drag = Instant::now();
+                app.session.begin_drag();
+                app.v.drag = Seek;
+                app.v.seek = target;
+                app.session.scrub(target);
+                wait_for(app, arrived);
+                let follow = drag.elapsed();
+                // Let already queued completion events drain, as when the mouse rests.
+                for _ in 0..3 {
+                    std::thread::sleep(Duration::from_millis(5));
+                    app.tick();
+                }
+                let release = Instant::now();
+                app.v.drag = Blank;
+                app.session.finish_drag(Some(target));
+                wait_for(app, arrived);
+                eprintln!(
+                    "SEEK {file} {pass} follow={} release={}",
+                    follow.as_micros(),
+                    release.elapsed().as_micros()
+                );
+            }
+        }
+    }
+}
 fn run_hidden(reference: Option<PathBuf>) {
     unsafe {
         let mut token = 0;
@@ -751,7 +848,20 @@ fn run_hidden(reference: Option<PathBuf>) {
             null_mut(),
         );
         assert!(!hwnd.is_null());
-        let mut app = App::create(hwnd).unwrap();
+        let create = Instant::now();
+        let mut app = App::create(
+            hwnd,
+            std::env::var_os("PV_OPEN_FILE").is_some() && std::env::var_os("PV_NOWARM").is_none(),
+        )
+        .unwrap();
+        eprintln!("create_us={}", create.elapsed().as_micros());
+        if std::env::var_os("PV_MOTION_BENCH").is_some() {
+            motion_bench(&mut app);
+            drop(app);
+            DestroyWindow(hwnd);
+            GdiplusShutdown(token);
+            return;
+        }
         if let Some(path) = reference {
             realtime(&mut app, path);
             drop(app);
@@ -892,13 +1002,29 @@ fn run_hidden(reference: Option<PathBuf>) {
             return;
         }
         let orig = (app.v.w, app.v.h);
-        for active in [0, 1] {
-            SendMessageW(hwnd, WM_NCACTIVATE, active, 0);
-            assert_eq!(SendMessageW(hwnd, WM_NCPAINT, 1, 0), 0);
-            let mut r = RECT::default();
-            GetClientRect(hwnd, &mut r);
-            assert_eq!((r.right, r.bottom), (1100, 710));
-        }
+        let check_frame = |window| {
+            use proptest::prelude::*;
+            let size = || {
+                let mut r = RECT::default();
+                assert_ne!(GetClientRect(window, &mut r), 0);
+                (r.right, r.bottom)
+            };
+            let initial = size();
+            proptest::test_runner::TestRunner::new(
+                proptest::test_runner::Config::with_source_file(file!()),
+            )
+            .run(&prop::collection::vec(any::<bool>(), 1..10), |active| {
+                for flag in active {
+                    SendMessageW(window, WM_NCACTIVATE, flag as usize, 0);
+                    prop_assert_eq!(SendMessageW(window, WM_NCPAINT, 1, 0), 0);
+                    prop_assert_eq!(size(), initial);
+                }
+                Ok(())
+            })
+            .unwrap();
+            initial
+        };
+        assert_eq!(check_frame(hwnd), (1100, 710));
         let dc = GetDC(hwnd);
         for (n, name) in [(1, "light"), (2, "dark")] {
             let mut config = app.prefs;
@@ -933,10 +1059,7 @@ fn run_hidden(reference: Option<PathBuf>) {
             let dialog = FindWindowExW(null_mut(), null_mut(), cls.as_ptr(), null());
             assert!(!dialog.is_null());
             assert_eq!(GetWindow(dialog, GW_OWNER), hwnd);
-            for active in [0, 1] {
-                SendMessageW(dialog, WM_NCACTIVATE, active, 0);
-                assert_eq!(SendMessageW(dialog, WM_NCPAINT, 1, 0), 0);
-            }
+            check_frame(dialog);
             let original_theme = skin::current().dark;
             if fkey == 116 {
                 SendMessageW(dialog, WM_KEYDOWN, 9, 0);
@@ -1243,12 +1366,63 @@ fn run_hidden(reference: Option<PathBuf>) {
         }
         assert!(app.session.scrubbing);
         app.event(WM_LBUTTONUP, 0, point(60));
+        eprintln!(
+            "DRAG target={}s initial={}s pause={} settled={}",
+            app.v.seek,
+            app.session.st.pos,
+            app.session.st.pause,
+            app.session.settled()
+        );
+        assert!((app.v.seek - 1.8).abs() * app.session.st.fps < 0.6);
         wait_for(&mut app, |a| {
             !a.session.st.pause && a.session.st.pos > 1.76 && a.session.st.pos < 2.1
         });
         assert!(!app.session.scrubbing);
         app.action(Play);
         wait_for(&mut app, |a| a.session.st.pause);
+        // A Shift drag remains precise if Shift is released just before mouse-up.
+        app.event(WM_LBUTTONDOWN, 5, point(40));
+        let from = app.v.seek;
+        let start_x = app.v.mouse.0;
+        app.event(WM_MOUSEMOVE, 5, point(40) + (factor * 4.).round() as isize);
+        let fine = app.v.seek;
+        assert!(
+            ((fine - from) * app.session.st.fps - f64::from(app.v.mouse.0 - start_x)).abs() < 0.01
+        );
+        app.event(WM_LBUTTONUP, 0, point(40) + (factor * 4.).round() as isize);
+        assert_eq!(app.v.seek, fine);
+        wait_for(&mut app, |a| {
+            a.session.settled()
+                && a.session.st.pause
+                && (a.session.st.time() - fine).abs() * a.session.st.fps < 0.45
+        });
+        // Drive the real mouse path with both unacknowledged clicks and reversals.
+        {
+            use proptest::prelude::*;
+            let cell = RefCell::new(&mut app);
+            proptest::test_runner::TestRunner::new(
+                ProptestConfig::with_cases(32).clone_with_source_file(file!()),
+            )
+            .run(&prop::collection::vec(4i32..95, 1..9), |path| {
+                let mut a = cell.borrow_mut();
+                a.event(WM_LBUTTONDOWN, 0, point(path[0]));
+                for &pct in &path[1..] {
+                    a.event(WM_MOUSEMOVE, 1, point(pct));
+                }
+                let target = a.v.seek;
+                let expected = *path.last().unwrap() as f64 / 100. * a.session.st.dur;
+                prop_assert!((target - expected).abs() * a.session.st.fps < 0.8);
+                a.event(WM_LBUTTONUP, 0, point(*path.last().unwrap()));
+                wait_for(&mut a, |a| {
+                    a.session.settled()
+                        && a.session.st.pause
+                        && (a.session.st.time() - target).abs() * a.session.st.fps < 0.45
+                });
+                prop_assert!(!a.session.scrubbing && a.v.drag == Blank);
+                Ok(())
+            })
+            .unwrap();
+        }
         app.begin_address();
         for key in b"00000106" {
             app.key(*key as usize, false)
@@ -1328,7 +1502,13 @@ fn run_hidden(reference: Option<PathBuf>) {
         let start = Instant::now();
         while !app.preview.precise() {
             app.preview.request(&path, 1.25, 3.);
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(
+                if std::env::var_os("PV_MOTION_BENCH").is_some() {
+                    1
+                } else {
+                    10
+                },
+            ));
             assert!(start.elapsed().as_secs() < 4);
         }
         let dc = GetDC(hwnd);
@@ -1548,6 +1728,30 @@ proptest::proptest! {
         v.controls(false);
         proptest::prop_assert_eq!(v.viewport(),area);
     }
+    #[test]
+    fn stationary_pointer_cannot_rearm_fullscreen_idle(x in -32000i32..32000,y in -32000i32..32000, repeats in 1usize..100) {
+        let mut pointer=None;
+        proptest::prop_assert!(!stationary(&mut pointer,(x,y),Blank));
+        for _ in 0..repeats {proptest::prop_assert!(stationary(&mut pointer,(x,y),Blank));}
+        proptest::prop_assert!(!stationary(&mut pointer,(x,y),Seek));
+        proptest::prop_assert!(!stationary(&mut pointer,(x+1,y),Blank));
+    }
+
+    #[test]
+    fn opening_effects_fire_only_on_first_ready(epoch in 1u64..u64::MAX, motion in proptest::bool::ANY, polls in 1usize..48) {
+        let mut v=View{motion,..Default::default()};
+        v.launch();
+        proptest::prop_assert_eq!(v.launch_at.is_some(),motion);
+        v.opening(epoch,true,false);
+        proptest::prop_assert_eq!(v.loading_since.is_some(),motion);
+        v.opening(epoch,false,true);
+        let at=v.entered;
+        proptest::prop_assert_eq!(at.is_some(),motion);
+        for _ in 0..polls {v.opening(epoch,false,true);proptest::prop_assert_eq!(v.entered,at);}
+        v.opening(epoch+1,true,false);
+        proptest::prop_assert!(v.entered.is_none());
+    }
+
     #[test]
     fn adjacent_pointer_positions_change_seek_fraction(width in 640i32..8000,x in 1i32..500) {
         let mut v=View::default();

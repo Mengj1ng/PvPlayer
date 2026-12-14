@@ -1,5 +1,4 @@
-//! The part of the libmpv C API the player uses (client.h 2.5, render.h,
-//! render_gl.h), declared by hand. The DLL is loaded at run time from the
+//! Native libmpv client API. The DLL is loaded at run time from the
 //! exe's folder with `LoadLibraryExW` and its functions are looked up one by
 //! one, so the exe has no import of it: without `libmpv-2.dll` the program
 //! still starts and says what is missing, and no import library is needed
@@ -20,7 +19,6 @@ pub const API_MAJOR: c_ulong = 2;
 pub const API_MINOR: c_ulong = 3;
 
 pub enum mpv_handle {}
-pub enum mpv_render_context {}
 
 pub type mpv_format = c_int;
 pub const MPV_FORMAT_STRING: mpv_format = 1;
@@ -56,21 +54,6 @@ pub const MPV_END_FILE_REASON_REDIRECT: c_int = 5;
 
 /// `mpv_error`: an option the build does not know.
 pub const MPV_ERROR_OPTION_NOT_FOUND: c_int = -5;
-
-pub type mpv_render_param_type = c_int;
-pub const MPV_RENDER_PARAM_INVALID: mpv_render_param_type = 0;
-pub const MPV_RENDER_PARAM_API_TYPE: mpv_render_param_type = 1;
-pub const MPV_RENDER_PARAM_OPENGL_INIT_PARAMS: mpv_render_param_type = 2;
-pub const MPV_RENDER_PARAM_OPENGL_FBO: mpv_render_param_type = 3;
-pub const MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME: mpv_render_param_type = 12;
-pub const MPV_RENDER_PARAM_SKIP_RENDERING: mpv_render_param_type = 13;
-/// The renderer, `gpu` or `gpu-next` (client API 2.7; an older libmpv does
-/// not look for it). Without it a libmpv of 2.7 takes `gpu-next`.
-pub const MPV_RENDER_PARAM_RENDERER: mpv_render_param_type = 23;
-pub const MPV_RENDER_API_TYPE_OPENGL: &std::ffi::CStr = c"opengl";
-pub const MPV_RENDER_RENDERER_GPU: &std::ffi::CStr = c"gpu";
-pub const MPV_RENDER_RENDERER_GPU_NEXT: &std::ffi::CStr = c"gpu-next";
-pub const MPV_RENDER_UPDATE_FRAME: u64 = 1;
 
 #[repr(C)]
 pub struct mpv_event {
@@ -147,29 +130,6 @@ pub struct mpv_event_end_file {
     pub playlist_insert_num_entries: c_int,
 }
 
-#[repr(C)]
-pub struct mpv_render_param {
-    pub type_: mpv_render_param_type,
-    pub data: *mut c_void,
-}
-
-pub type GetProcAddress =
-    unsafe extern "C" fn(ctx: *mut c_void, name: *const c_char) -> *mut c_void;
-
-#[repr(C)]
-pub struct mpv_opengl_init_params {
-    pub get_proc_address: Option<GetProcAddress>,
-    pub get_proc_address_ctx: *mut c_void,
-}
-
-#[repr(C)]
-pub struct mpv_opengl_fbo {
-    pub fbo: c_int,
-    pub w: c_int,
-    pub h: c_int,
-    pub internal_format: c_int,
-}
-
 pub type Callback = unsafe extern "C" fn(ctx: *mut c_void);
 
 /// Declares the functions as fields of [`Api`] and the lookup of each.
@@ -218,12 +178,6 @@ api! {
     mpv_request_log_messages: fn(*mut mpv_handle, *const c_char) -> c_int;
     mpv_wait_event: fn(*mut mpv_handle, f64) -> *mut mpv_event;
     mpv_set_wakeup_callback: fn(*mut mpv_handle, Option<Callback>, *mut c_void);
-    mpv_render_context_create: fn(*mut *mut mpv_render_context, *mut mpv_handle, *mut mpv_render_param) -> c_int;
-    mpv_render_context_set_update_callback: fn(*mut mpv_render_context, Option<Callback>, *mut c_void);
-    mpv_render_context_update: fn(*mut mpv_render_context) -> u64;
-    mpv_render_context_render: fn(*mut mpv_render_context, *mut mpv_render_param) -> c_int;
-    mpv_render_context_report_swap: fn(*mut mpv_render_context);
-    mpv_render_context_free: fn(*mut mpv_render_context);
 }
 
 /// Why libmpv could not be loaded.
@@ -342,9 +296,6 @@ mod tests {
         assert_eq!(size_of::<mpv_event_end_file>(), 32);
         assert_eq!(size_of::<mpv_event_start_file>(), 8);
         assert_eq!(size_of::<mpv_event_command>(), 16);
-        assert_eq!(size_of::<mpv_render_param>(), 16);
-        assert_eq!(size_of::<mpv_opengl_init_params>(), 16);
-        assert_eq!(size_of::<mpv_opengl_fbo>(), 16);
         assert_eq!(size_of::<mpv_node>(), 16);
         assert_eq!(size_of::<mpv_node_list>(), 24);
         assert_eq!(size_of::<mpv_byte_array>(), 16);

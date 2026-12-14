@@ -95,3 +95,26 @@ fn drops_trigger_then_recover() {
     h.sample(&s, true);
     assert!(!h.constrained() && h.history.iter().all(|x| x.vo == 0));
 }
+
+#[cfg(test)]
+proptest::proptest! {
+    #[test]
+    fn pressure_is_temporary_and_ignores_eof(added in 2i64..10000,duration in 2u32..86400) {
+        let mut h=Health::default();
+        let mut s=Status{dur:duration as f64,pos:duration as f64-0.5,buffer:Some(0.),..Default::default()};
+        for _ in 0..5 {
+            h.last-=Duration::from_secs(1);
+            h.sample(&s,true);
+        }
+        proptest::prop_assert!(!h.constrained());
+        s.decoder_drops=added;
+        h.last-=Duration::from_secs(1);
+        h.sample(&s,true);
+        proptest::prop_assert!(h.constrained());
+        h.hold_until=Instant::now();
+        h.second-=Duration::from_secs(11);
+        h.last-=Duration::from_secs(1);
+        h.sample(&s,true);
+        proptest::prop_assert!(!h.constrained() && h.history.iter().all(|x|x.decoder==0));
+    }
+}

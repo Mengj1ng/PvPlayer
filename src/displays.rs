@@ -290,9 +290,10 @@ unsafe extern "system" fn display(win: HWND, msg: u32, w: usize, l: isize) -> is
             return 1;
         }
         if GetWindowLongW(win, GWL_STYLE) as u32 & WS_CHILD == 0 {
+            if let Some(result) = crate::frame_message(win, msg, w) {
+                return result;
+            }
             match msg {
-                WM_NCACTIVATE => return DefWindowProcW(win, msg, w, -1),
-                WM_NCCALCSIZE | WM_NCPAINT | 0x00ae | 0x00af => return 0,
                 WM_GETMINMAXINFO => {
                     let dpi = GetDpiForWindow(win).max(96) as i32;
                     let info = &mut *(l as *mut MINMAXINFO);

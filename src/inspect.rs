@@ -273,7 +273,10 @@ impl Probe {
             let _ = tx.send(source(&file, source_at));
             BUSY.store(false, Ordering::Release);
         });
-        let id = 600_000_000 + NEXT.fetch_add(1, Ordering::Relaxed);
+        let id = crate::session::request_id(
+            crate::session::PROBE_BASE,
+            NEXT.fetch_add(1, Ordering::Relaxed),
+        );
         s.m.command(id, &["screenshot-raw", "window", "rgba"]);
         Some(Self {
             at,

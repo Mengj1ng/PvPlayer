@@ -362,7 +362,7 @@ impl Proxy {
             let mut b = [0; 4];
             read.read_exact(&mut b).ok()?;
             let n = u32::from_le_bytes(b) as usize;
-            if !(4..=4_000_000).contains(&n) || index.len() > 3_000_000 {
+            if !(4..=4_000_000).contains(&n) || index.len() >= 3_000_000 {
                 return None;
             }
             index.push((at + 4, n));
@@ -379,6 +379,8 @@ impl Proxy {
     fn get(&mut self, frame: usize) -> Option<&[u8]> {
         let &(pos, n) = self.index.get(frame)?;
         if self.last != Some(frame) {
+            // A partial I/O failure invalidates the previous cached byte range.
+            self.last = None;
             self.f.seek(SeekFrom::Start(pos)).ok()?;
             self.bytes.resize(n, 0);
             self.f.read_exact(&mut self.bytes).ok()?;
@@ -650,6 +652,17 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    proptest::proptest! {
+        #[test]
+        fn failed_proxy_read_never_poisons_last_frame(start in 1usize..31, len in 1usize..32) {
+            let file=File::open(concat!(env!("CARGO_MANIFEST_DIR"),"/Cargo.toml")).unwrap();
+            let total=file.metadata().unwrap().len();
+            let mut p=Proxy{f:file,index:vec![(start as u64,len),(total-1,len+1)],last:None,bytes:Vec::new()};
+            let expected=p.get(0).unwrap().to_vec();
+            proptest::prop_assert!(p.get(1).is_none());
+            proptest::prop_assert_eq!(p.get(0),Some(expected.as_slice()));
+        }
+    }
     #[test]
     fn meter_handles_silence_and_antiphase() {
         let (silent, w) = analyze_samples(&[0; 1600]);

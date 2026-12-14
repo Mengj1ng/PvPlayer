@@ -45,7 +45,7 @@ const OBS: &[(&str, i32)] = &[
     ("video-params/max-cll", MPV_FORMAT_DOUBLE),
     ("video-params/max-luma", MPV_FORMAT_DOUBLE),
     ("metadata/by-key/timecode", MPV_FORMAT_STRING),
-    ("video-pts", MPV_FORMAT_DOUBLE),
+    ("seeking", MPV_FORMAT_FLAG),
     ("decoder-frame-drop-count", MPV_FORMAT_INT64),
     ("file-size", MPV_FORMAT_INT64),
     ("estimated-vf-fps", MPV_FORMAT_DOUBLE),
@@ -96,7 +96,7 @@ pub struct Status {
     pub cll: f64,
     pub peak: f64,
     pub tc: String,
-    pub pts: Option<f64>,
+    pub seeking: bool,
     pub decoder_drops: i64,
     pub bytes: i64,
     pub measured: f64,
@@ -130,7 +130,7 @@ impl Status {
         }
     }
     pub fn time(&self) -> f64 {
-        self.pts.unwrap_or(self.pos)
+        self.pos
     }
     pub fn clamp(&self, t: f64) -> f64 {
         if self.dur > 0. && self.fps >= 1. {
@@ -185,6 +185,13 @@ impl Status {
         self.timeline()
             .map_or_else(|| engine::clock(time), |tc| tc.format(time))
     }
+    fn background(&self, selected: Backdrop) -> Backdrop {
+        if self.has_alpha() {
+            selected
+        } else {
+            Backdrop::Black
+        }
+    }
     pub fn has_alpha(&self) -> bool {
         engine::alpha_format(&self.pix)
             || matches!(self.alpha.as_str(), "straight" | "premul" | "premultiplied")
@@ -224,7 +231,7 @@ impl Status {
             28 => self.cll = n,
             29 => self.peak = n,
             30 => self.tc = s(),
-            31 => self.pts = v.double(),
+            31 => self.seeking = v.flag(),
             32 => self.decoder_drops = n as i64,
             33 => self.bytes = n as i64,
             34 => self.measured = n,
@@ -243,6 +250,41 @@ impl Status {
         }
     }
 }
+// A position update alone can precede the decoded frame. An exact request
+// goes through the same reply/restart barrier as keyboard navigation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum DragJob {
+    Exact(f64),
+    Step(f64),
+}
+
+impl Status {
+    fn paused_video(&self) -> bool {
+        self.pause && !self.seeking && !self.eof && self.w > 0 && self.fps >= 1.
+    }
+    fn at_frame(&self, target: f64) -> bool {
+        self.paused_video() && (self.time() - target).abs() * self.fps < 0.4
+    }
+}
+
+// Exact exists only for a successfully queued request in the current session.
+// Releasing an outstanding request preserves its reply/restart barrier.
+fn reusable(job: Option<DragJob>, target: f64, st: &Status, settled: bool) -> bool {
+    job == Some(DragJob::Exact(target))
+        && if settled {
+            st.at_frame(target)
+        } else {
+            !st.eof
+        }
+}
+
+// Disjoint command namespaces below the difference-view range (bit 52).
+pub const SEEK_BASE: u64 = 1 << 50;
+pub const PROBE_BASE: u64 = 1 << 51;
+pub fn request_id(base: u64, serial: u64) -> u64 {
+    base | (serial & (SEEK_BASE - 1))
+}
+
 pub struct Session {
     pub seq: Option<crate::sequence::Sequence>,
     pub scan: Option<crate::sequence::IndexJob>,
@@ -268,7 +310,9 @@ pub struct Session {
     pub scrubbing: bool,
     resume_after_drag: bool,
     last_jump: Option<(Instant, f64)>,
-    in_flight: bool,
+    #[cfg(test)]
+    pub restarts: usize,
+    drag_job: Option<DragJob>,
     pub st: Status,
     pub queue: PlayQueue,
     pub back: Backdrop,
@@ -319,7 +363,9 @@ impl Session {
             scrubbing: false,
             resume_after_drag: false,
             last_jump: None,
-            in_flight: false,
+            #[cfg(test)]
+            restarts: 0,
+            drag_job: None,
             st: Status {
                 vol: 75.,
                 rate: 1.,
@@ -338,7 +384,7 @@ impl Session {
             pending: None,
             pending_sub: vec![],
             notice: None,
-            seek_id: 1000,
+            seek_id: SEEK_BASE,
             acknowledged: false,
             await_frame: None,
             deferred_step: None,
@@ -355,7 +401,7 @@ impl Session {
         if self.ready && self.st.dur > 0. {
             self.scrubbing = true;
             self.resume_after_drag = !self.st.pause && !self.st.eof;
-            self.in_flight = false;
+            self.drag_job = None;
             self.last_jump = None;
             if self.resume_after_drag {
                 self.m.set("pause", &Value::Flag(true));
@@ -370,50 +416,60 @@ impl Session {
             return;
         }
         let target = self.st.snap(t);
-        if let Some((last, prev)) = self.last_jump
-            && ((target - prev).abs() < 0.00001
-                || (self.in_flight && last.elapsed() < Duration::from_millis(250)))
-        {
-            return;
+        if let Some((last, prev)) = self.last_jump {
+            let busy = match self.drag_job {
+                Some(DragJob::Exact(_)) => !self.settled(),
+                Some(DragJob::Step(t)) => !self.st.at_frame(t),
+                None => false,
+            };
+            // The next poll calls scrub with the latest pointer, even without
+            // another mouse event. Don't keep aborting a slow 8K GOP.
+            if target == prev || busy && last.elapsed() < Duration::from_millis(750) {
+                return;
+            }
         }
-        // One exact request at a time. The view holds the newest pointer position.
         self.last_jump = Some((Instant::now(), target));
         if self.use_proxy && self.studio.ready() {
-            return;
+            self.drag_job = None;
+        } else {
+            self.drag_seek(target);
         }
-        self.in_flight = true;
-        self.drag_seek(target);
     }
     pub fn drag_seek(&mut self, target: f64) {
-        // An adjacent forward move can reuse the decoder queue. Jumping
-        // back to the GOP start on every single frame stalls long-GOP video.
-        if self.st.pause
-            && self.settled()
-            && !self.st.eof
-            && (self.st.fps * (target - self.st.time()) - 1.).abs() < 0.05
+        if self.settled()
+            && self.st.paused_video()
+            && ((target - self.st.time()) * self.st.fps - 1.).abs() < 0.05
         {
             self.m.command(61, &["frame-step"]);
-            return;
+            self.drag_job = Some(DragJob::Step(target));
+        } else {
+            self.seek(target);
+            self.drag_job = self.await_frame.map(|_| DragJob::Exact(target));
         }
-        self.m
-            .command(61, &["seek", &target.to_string(), "absolute+exact"]);
+    }
+    pub fn release_at(&mut self, target: f64) {
+        let reuse = reusable(self.drag_job.take(), target, &self.st, self.settled());
+        if !reuse {
+            self.seek(target);
+        }
     }
     pub fn finish_drag(&mut self, t: Option<f64>) {
         if !self.scrubbing {
             return;
         }
         self.scrubbing = false;
-        self.in_flight = false;
         if let Some(t) = t {
             let target = self.st.snap(t);
             self.last_jump = Some((Instant::now(), target));
-            self.seek(target);
+            self.release_at(target);
         }
+        self.drag_job = None;
         if self.resume_after_drag {
             self.m.set("pause", &Value::Flag(false));
         }
     }
     pub fn step(&mut self, back: bool) {
+        self.drag_job = None;
         if !self.ready {
             return;
         }
@@ -434,20 +490,25 @@ impl Session {
         self.await_frame.is_none()
     }
     pub fn seek(&mut self, t: f64) {
+        self.drag_job = None;
         if self.ready {
-            self.seek_id += 1;
+            self.seek_id = request_id(SEEK_BASE, self.seek_id + 1);
             self.seek_start = Some(Instant::now());
-            self.await_frame = Some(Instant::now());
+            self.await_frame = self.seek_start;
             self.acknowledged = false;
             self.deferred_step = None;
-            self.m.command(
+            if !self.m.enqueue(
                 self.seek_id,
                 &[
                     "seek",
                     &t.clamp(0., self.st.dur.max(0.)).to_string(),
                     "absolute+exact",
                 ],
-            );
+            ) {
+                self.await_frame = None;
+                self.seek_start = None;
+                self.notice = Some("定位请求未提交".into());
+            }
         }
     }
     fn clear_sequence(&mut self) {
@@ -459,11 +520,7 @@ impl Session {
         if let Some(q) = &self.seq {
             q.composite(self);
         }
-        if self.st.has_alpha() {
-            self.back.apply(&self.m);
-        } else {
-            Backdrop::Black.apply(&self.m);
-        }
+        self.st.background(self.back).apply(&self.m);
     }
     pub fn backdrop(&mut self, b: Backdrop) {
         self.monitor.probe = None;
@@ -477,8 +534,8 @@ impl Session {
             });
         }
     }
-    pub fn enqueue(&mut self, paths: Vec<PathBuf>) -> usize {
-        let batch = PlayQueue::from_paths(crate::sequence::group(
+    fn batch(&self, paths: Vec<PathBuf>) -> PlayQueue {
+        PlayQueue::from_paths(crate::sequence::group(
             paths.into_iter().flat_map(|p| {
                 if p.is_dir() {
                     media_files_in_folder(&p)
@@ -487,7 +544,10 @@ impl Session {
                 }
             }),
             self.audio_cfg.flag(crate::prefs::img_detect),
-        ));
+        ))
+    }
+    pub fn enqueue(&mut self, paths: Vec<PathBuf>) -> usize {
+        let batch = self.batch(paths);
         let added = self.queue.append(batch);
         if added > 0 && !self.ready && !self.loading {
             self.start(self.queue.len() - added);
@@ -518,16 +578,7 @@ impl Session {
         let q = if paths.len() == 1 && !paths[0].is_dir() {
             PlayQueue::single(paths[0].clone())
         } else {
-            PlayQueue::from_paths(crate::sequence::group(
-                paths.into_iter().flat_map(|p| {
-                    if p.is_dir() {
-                        media_files_in_folder(&p)
-                    } else {
-                        vec![p]
-                    }
-                }),
-                self.audio_cfg.flag(crate::prefs::img_detect),
-            ))
+            self.batch(paths)
         };
         if q.is_empty() {
             self.notice = Some("未找到可播放的媒体文件".into());
@@ -549,19 +600,20 @@ impl Session {
         self.clear_sequence();
         self.queue.select(index);
         self.generation += 1;
-        self.seek_id += 1;
+        self.drag_job = None;
+        self.seek_id = request_id(SEEK_BASE, self.seek_id + 1);
         self.await_frame = None;
         self.deferred_step = None;
         self.acknowledged = false;
         self.scrubbing = false;
-        self.st.pts = None;
-        self.st.rates = [0.; 2];
         self.last_jump = None;
+        self.seek_start = None;
+        self.st.seeking = false;
+        self.st.rates = [0.; 2];
         self.monitor.reset_source(&self.m);
         self.scopes.reset();
         self.health = Default::default();
         self.notes.items.clear();
-        self.seek_start = None;
         self.st.tc.clear();
         self.st.tracks.clear();
         self.loading = true;
@@ -611,7 +663,8 @@ impl Session {
         self.pending = None;
         self.pending_sub.clear();
         self.generation += 1;
-        self.seek_id += 1;
+        self.drag_job = None;
+        self.seek_id = request_id(SEEK_BASE, self.seek_id + 1);
         self.await_frame = None;
         self.deferred_step = None;
         self.acknowledged = false;
@@ -623,7 +676,9 @@ impl Session {
         self.ready = false;
         self.st.pos = 0.;
         self.st.dur = 0.;
-        self.st.pts = None;
+        self.last_jump = None;
+        self.seek_start = None;
+        self.st.seeking = false;
     }
     pub fn toggle(&mut self) {
         if self.ready {
@@ -714,14 +769,7 @@ impl Session {
                     }
                     let alpha = self.st.has_alpha();
                     self.st.update(id, value);
-                    if id == 0
-                        && self.scrubbing
-                        && self.last_jump.is_some_and(|(_, t)| {
-                            (self.st.time() - t).abs() * self.st.fps.max(1.) < 0.4
-                        })
-                    {
-                        self.in_flight = false;
-                    }
+
                     if self.ready && alpha != self.st.has_alpha() {
                         self.apply_background();
                     }
@@ -730,13 +778,19 @@ impl Session {
                     if let Some(reason) = error {
                         self.await_frame = None;
                         self.deferred_step = None;
+                        self.drag_job = None;
+                        self.seek_start = None;
+                        self.acknowledged = false;
                         self.notice = Some(format!("定位失败 · {reason}"));
                     } else {
                         self.acknowledged = true;
                     }
                 }
                 Event::PlaybackRestart => {
-                    self.in_flight = false;
+                    #[cfg(test)]
+                    {
+                        self.restarts += 1;
+                    }
                     if self.acknowledged {
                         if let Some(at) = self.seek_start.take() {
                             self.health.seeked(at.elapsed().as_millis());
@@ -787,6 +841,7 @@ impl Session {
                 }
                 Event::Log { prefix, text, .. } => eprintln!("{prefix}: {text}"),
                 Event::QueueOverflow => {
+                    self.drag_job = None;
                     self.m.forget_sets();
                     for (i, (key, kind)) in OBS.iter().enumerate() {
                         self.m.get(i as u64, key, *kind)
@@ -800,6 +855,9 @@ impl Session {
             .is_some_and(|t| t.elapsed() > Duration::from_secs(5))
         {
             self.await_frame = None;
+            self.drag_job = None;
+            self.acknowledged = false;
+            self.seek_start = None;
         }
         if self.await_frame.is_none()
             && let Some(back) = self.deferred_step.take()
@@ -826,5 +884,74 @@ impl Session {
             );
         }
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    proptest! {
+        #[test]
+        fn reply_ids_are_disjoint(serial in any::<u64>(),other in any::<u64>()) {
+            let seek=request_id(SEEK_BASE,serial);
+            let probe=request_id(PROBE_BASE,other);
+            prop_assert!(crate::scopes::REPLY<seek && seek<probe && probe<crate::displays::DELTA);
+            prop_assert_ne!(seek,request_id(SEEK_BASE,seek+1));
+        }
+
+        #[test]
+        fn release_never_reuses_a_different_frame(index in 1u32..1_000_000, rate in 1u32..241, delta in -5i32..6, ready in any::<bool>()) {
+            let fps=rate as f64;
+            let target=index as f64/fps;
+            let pos=target+delta as f64/fps;
+            let st=Status{fps,w:1920,pause:true,pos,..Default::default()};
+            for other in [None,Some(DragJob::Step(target)),Some(DragJob::Exact(target-1./fps))] {
+                prop_assert!(!reusable(other,target,&st,ready));
+            }
+            let job=Some(DragJob::Exact(target));
+            prop_assert_eq!(reusable(job,target,&st,true),delta==0);
+            prop_assert!(reusable(job,target,&st,false));
+        }
+
+        #[test]
+        fn uncertain_landing_requires_exact_seek(fps in 1u32..241, index in 0u32..10_000_000) {
+            let at=index as f64/fps as f64;
+            for (pause,eof,seeking,w) in [(false,false,false,1920),(true,true,false,1920),(true,false,true,1920),(true,false,false,0)] {
+                let st=Status{fps:fps as f64,pos:at,w,pause,eof,seeking,..Default::default()};
+                prop_assert!(!reusable(Some(DragJob::Exact(at)),at,&st,true));
+            }
+        }
+
+        #[test]
+        fn source_origin_does_not_leak_into_elapsed_time(origin in 1u64..2_000_000,f in 0u64..50000) {
+            let base=Timeline::new(24.,"").unwrap();
+            let st=Status{fps:24.,dur:3600.,tc:base.format(base.seconds(origin)),..Default::default()};
+            let time=base.seconds(f);
+            prop_assert_eq!(st.label(2,time),base.format(time));
+            prop_assert_eq!(st.label(1,time),base.format(base.seconds(f+origin)));
+        }
+
+        #[test]
+        fn opaque_borders_ignore_transparency_controls(
+            pix in prop::sample::select(vec!["d3d11","nv12","p010","yuv420p","yuv422p10le","bgr0"]),
+            initial in 0usize..4,repeat in 1usize..10) {
+            let mut s=Status{pix:pix.into(),..Default::default()};
+            for i in initial..initial+repeat{
+                let back=Backdrop::ALL[i%4];
+                prop_assert_eq!(s.background(back),Backdrop::Black);
+                s.update(17,Value::Str("premul".into()));
+                prop_assert_eq!(s.background(back),back);
+                s.update(17,Value::None);
+            }
+        }
+        #[test]
+        fn bitrate_recovers_after_a_missing_sample(k in 0usize..2, mbps in 1u32..1000) {
+            let mut st=Status{dur:8., bytes:mbps as i64*1_000_000,..Default::default()};
+            st.update(40+k as u64,Value::Double(mbps as f64*1e6));
+            prop_assert_eq!(st.bitrate(k),st.bitrate(2));
+            st.update(40+k as u64,Value::None);
+            prop_assert_eq!(st.bitrate(k),"—");
+        }
     }
 }

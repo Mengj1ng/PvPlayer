@@ -3,7 +3,7 @@
 Each query asks for a violating input. An unknown result fails the run.
 Models use mathematical integers, not floating point or Win32 objects.
 """
-from z3 import And, If, Ints, Not, Or, Solver, sat, unsat
+from z3 import And, Bools, If, Ints, Not, Or, Solver, sat, unsat
 
 
 def prove(name, given, claim):
@@ -105,3 +105,74 @@ solver.add(a != -b)
 assert solver.check() == sat
 assert solver.model()[delta].as_long() == day // 2
 print("SAT old non-antisymmetric offset, 24 fps half day =", solver.model()[delta])
+# src/session.rs, src/inspect.rs. Model the low 50 bits by Euclidean
+# remainder. request_id receives either 2**50 or 2**51 as base.
+serial, other = Ints("serial other")
+limit = 2**50
+ids = And(serial >= 0, serial < 2**64, other >= 0, other < 2**64)
+seek, probe = limit + serial % limit, 2 * limit + other % limit
+prove("command-routing", ids,
+      And(717_000_005 < seek, seek < probe, probe < 2**52))
+prove("seek-id-wrap", ids,
+      And(seek != limit + (seek + 1) % limit, seek + 1 < 2**64))
+prove("no-reuse-within-window", And(ids, serial < other, other - serial < limit),
+      seek != limit + other % limit)
+
+
+def witness(name, condition, *terms):
+    solver = Solver()
+    solver.add(condition)
+    if solver.check() != sat:
+        raise RuntimeError(name)
+    print("SAT", name, *(solver.model().eval(t) for t in terms))
+
+
+witness("old scope/seek collision after increments",
+        And(serial >= 0, 1000 + serial == 717_000_005), serial)
+witness("old scope/probe collision at zero-based request",
+        And(serial >= 0, 600_000_000 + serial == 717_000_005), serial)
+
+# A request is a snapped integral CFR frame. Positions use 1/1000 frame.
+# job=1 denotes a matching-session, successfully enqueued exact seek.
+# job=2 is a frame step, job=0 includes cancellation, proxy, timeout or error.
+# Crucial assumption for the pending branch: the core executes the accepted
+# command successfully. No assertion about GPU presentation or liveness.
+job, sent, target, pos = Ints("job sent target pos")
+paused, seeking, eof, video, settled = Bools("paused seeking eof video settled")
+valid = And(job >= 0, job <= 2, sent >= 0, target >= 0, pos >= 0)
+landed = And(paused, Not(seeking), Not(eof), video,
+             pos > target * 1000 - 400, pos < target * 1000 + 400)
+reuse = And(job == 1, sent == target, If(settled, landed, Not(eof)))
+issued = If(reuse, 0, 1)
+effective = If(reuse, If(settled, (pos + 500) / 1000, sent), target)
+prove("release-last-target", valid, effective == target)
+prove("landed-frame-idempotence", And(valid, job == 1, sent == target,
+      settled, paused, Not(seeking), Not(eof), video, pos == target * 1000),
+      issued == 0)
+prove("release-fallback", And(valid, Or(job != 1, sent != target, eof,
+      And(settled, Or(seeking, Not(paused), Not(video))))), issued == 1)
+witness("old unconditional duplicate on frame",
+        And(valid, settled, landed, sent == target, target == 171,
+            pos == 171000, job == 1, issued < 1), target)
+
+# Two adjacent microsecond timestamps on opposite sides of a 24 fps boundary.
+t, u = Ints("t u")
+witness("old rounded-ms thumbnail collision (us)",
+        And(t >= 0, u == t + 1, t * 24 < 1000000, u * 24 >= 1000000,
+            (t + 500) / 1000 == (u + 500) / 1000), t, u)
+
+# src/preview.rs. For ordered measured columns, the midpoint tie belongs
+# to the left sample. The chosen index must be in range and nearest.
+i, a, b = Ints("i a b")
+choice = If(i - a <= b - i, a, b)
+prove("strip-nearest", And(0 <= a, a <= i, i <= b, b < n, n <= 1536),
+      And(choice >= 0, choice < n, If(choice == a, i - a <= b - i, b - i < i - a)))
+# src/studio.rs. Before reading a different frame, drop the cache key.
+# A short read into a resized byte buffer cannot leave a valid association.
+old, want, got, length = Ints("old want got length")
+partial = And(old >= 0, want >= 0, old != want, got >= 0, got < length, length >= 4, length <= 4000000)
+legacy_key = If(got == length, want, old)
+witness("old short read retained stale key", And(partial, legacy_key == old, old == 0, want == 1,
+        got == 1, length == 4), old, want, got, length)
+after = If(got == length, want, -1)
+prove("proxy-partial-read-no-hit", partial, And(after != old, after != want))

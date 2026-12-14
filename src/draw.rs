@@ -685,8 +685,7 @@ fn icon_weight_follows_display_scale() {
             std::ptr::null_mut(),
         );
         let dc = GetDC(null_mut());
-        let mut weights = vec![];
-        for scale in [1., 1.25, 1.5, 2.] {
+        let weight = |scale: f32| {
             let c = Canvas::new(dc, (64, 64), scale);
             c.rect(R(0, 0, 32, 32), 0);
             c.glyph(icons::MINUS, 16, 16, 16, 0xffffff);
@@ -695,8 +694,18 @@ fn icon_weight_follows_display_scale() {
             let ink = (center - 5..=center + 5)
                 .map(|y| (GetPixel(c.dc, center, y) & 255) as f32 / 255.)
                 .sum::<f32>();
-            weights.push(ink / scale);
-        }
+            ink / scale
+        };
+        let weights = [1., 1.25, 1.5, 2.].map(weight);
+        proptest::test_runner::TestRunner::new(proptest::test_runner::Config::with_source_file(
+            file!(),
+        ))
+        .run(&(96u32..=192), |dpi| {
+            let ink = weight(dpi as f32 / 96.);
+            proptest::prop_assert!((1.38..=1.85).contains(&ink), "dpi={} ink={}", dpi, ink);
+            Result::Ok(())
+        })
+        .unwrap();
         assert_eq!(icons::ALL.len(), 50);
         for &scale in &[1., 1.5, 2.] {
             let size = ((400. * scale) as i32, (200. * scale) as i32);

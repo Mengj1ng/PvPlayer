@@ -510,6 +510,23 @@ mod tests {
     }
     proptest! {
         #[test]
+        fn named_exr_pass_beats_auxiliary_channels(
+            pass in prop::sample::select(vec!["Beauty","Combined","Image"]),
+            half in any::<bool>(),alpha in any::<bool>(),width in 1usize..8193) {
+            use exr::prelude::ChannelDescription;
+            let mut names=vec!["depth.Z".to_string(),"normal.X".to_string()];
+            let mut expected=vec![format!("{pass}.G"),format!("{pass}.B"),format!("{pass}.R")];
+            if alpha {expected.push(format!("{pass}.A"));}
+            names.extend(expected.clone());
+            names.sort();
+            let channels=names.iter().map(|s|ChannelDescription::named(s.as_str(),if half {SampleType::F16}else{SampleType::F32})).collect();
+            let h=Header::new("View".into(),(width,8),channels);
+            let selected=passes(&[h]);
+            prop_assert_eq!(&selected[0].channels,&expected);
+            prop_assert_eq!(selected[0].bytes(),width*8*4*expected.len());
+        }
+
+        #[test]
         fn cache_preserves_every_bit(width in 1usize..361,rows in 1usize..12,samples in prop::collection::vec((0usize..65536,any::<u8>()),0..160)){
             let stride=width*4;
             let mut bytes=vec![0u8;rows*stride];
