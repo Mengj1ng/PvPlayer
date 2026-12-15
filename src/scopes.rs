@@ -24,7 +24,81 @@ struct Input {
     gain: f32,
     trc: &'static str,
 }
+// Luma-code zones only. A high code is not proof of sensor clipping.
+const ZONES: [(usize, u32); 7] = [
+    (0, 0x794acb),
+    (32, 0x2763bd),
+    (103, 0x425569),
+    (410, 0x56bb8b),
+    (462, 0x8c96a3),
+    (921, 0xf3be51),
+    (992, 0xed5057),
+];
+fn zone(code: usize) -> usize {
+    ZONES.partition_point(|&(edge, _)| edge <= code) - 1
+}
+
+struct Exposure {
+    size: (usize, usize),
+    map: Vec<u8>,
+    count: [usize; 7],
+}
+impl Exposure {
+    fn new(w: usize, h: usize, skip: usize) -> Self {
+        let step = skip * w.div_ceil(800 * skip).max(h.div_ceil(450 * skip)).max(1);
+        let size = (w.div_ceil(step), h.div_ceil(step));
+        Self {
+            size,
+            map: vec![0; size.0 * size.1 * 4],
+            count: [0; 7],
+        }
+    }
+    fn draw(&self, c: &Canvas, r: R, total: usize) {
+        if r.2 < 96 || r.3 < 85 {
+            return;
+        }
+        let (w, h) = (self.size.0 as i32, self.size.1 as i32);
+        let factor = ((r.2 - 12) as f32 / w as f32).min((r.3 - 76) as f32 / h as f32);
+        let (dw, dh) = (
+            (w as f32 * factor).round() as i32,
+            (h as f32 * factor).round() as i32,
+        );
+        c.bitmap(
+            R(r.0 + (r.2 - dw) / 2, r.1 + 28 + (r.3 - 76 - dh) / 2, dw, dh),
+            w,
+            h,
+            &self.map,
+        );
+        let y = r.1 + r.3 - 43;
+        let band = (r.2 - 12) / 7;
+        for (i, (low, color)) in ZONES.iter().copied().enumerate() {
+            let x = r.0 + 6 + band * i as i32;
+            c.rect(R(x, y, band - 1, 6), color);
+            c.mono(R(x, y + 7, band, 15), &low.to_string(), 10, c.p.dim, true);
+            c.mono(
+                R(x, y + 22, band, 17),
+                &format!("{:.1}%", self.count[i] as f32 * 100. / total.max(1) as f32),
+                10,
+                c.p.ink,
+                true,
+            );
+        }
+    }
+}
+#[test]
+fn every_code_maps_to_one_exposure_zone() {
+    let mut n = [0; 7];
+    for i in 0..1024 {
+        n[zone(i)] += 1;
+    }
+    assert_eq!(n, [32, 71, 307, 52, 459, 71, 32]);
+    for skip in 1..9 {
+        let e = Exposure::new(3841, 2161, skip);
+        assert!(e.size.0 <= 800 && e.size.1 <= 450);
+    }
+}
 struct Chart {
+    exposure: Option<Exposure>,
     raster: (usize, usize),
     bins: Vec<[u32; 4]>,
     layout: i32,
@@ -549,6 +623,7 @@ fn analyze(shot: Value, sample: Input, renderer: &mut Option<Gpu>) -> Option<Cha
         crate::oxi::adaptive_factor((r - l) as u32, (b - t) as u32, 550000)
     }
     .max(1);
+    let mut exposure = (!native).then(|| Exposure::new(r - l, b - t, skip));
     if !native || cfg!(test) {
         for y in (t..b).step_by(skip) {
             let row = &bytes[y * stride..y * stride + w * step];
@@ -568,6 +643,16 @@ fn analyze(shot: Value, sample: Input, renderer: &mut Option<Gpu>) -> Option<Cha
                 count += 1;
                 if native {
                     continue;
+                }
+                if let Some(e) = exposure.as_mut() {
+                    let k = zone(code);
+                    e.count[k] += 1;
+                    let (mw, mh) = e.size;
+                    let (col, row) = ((x - l) * mw / (r - l), (y - t) * mh / (b - t));
+                    let j = (row * mw + col) * 4;
+                    if e.map[j + 3] == 0 {
+                        e.map[j..j + 4].copy_from_slice(&(0xff000000 | ZONES[k].1).to_le_bytes());
+                    }
                 }
                 let u = (x - l) * pw / (r - l);
                 let end = (x + skip - l).min(r - l) * pw / (r - l);
@@ -650,6 +735,7 @@ fn analyze(shot: Value, sample: Input, renderer: &mut Option<Gpu>) -> Option<Cha
         images[3] = histogram_plot(&bins, raster, sample.style);
     }
     Some(Chart {
+        exposure,
         bins,
         layout,
         #[cfg(test)]
@@ -1018,7 +1104,7 @@ impl View {
         } else {
             state.single
         };
-        let n = if compact { 4 } else { 5 };
+        let n = if compact { 5 } else { 6 };
         let tab = (w - 24) / n;
         let bar = R(x + 12, y + 45, tab * n, 30);
         c.round(bar, 9, c.p.hot);
@@ -1030,7 +1116,7 @@ impl View {
             if selected || r.hit(self.mouse) {
                 c.round(r, 8, if selected { c.p.bar } else { c.p.active });
             }
-            let title = ["四分屏", "波形", "分量", "矢量", "直方图"][k];
+            let title = ["四分屏", "波形", "分量", "矢量", "直方图", "假色"][k];
             c.text(
                 r,
                 title,
@@ -1041,6 +1127,28 @@ impl View {
         }
         let footer = if h >= 325 { 65 } else { 34 };
         let a = R(x + 12, y + 85, w - 24, h - footer - 85);
+        if single == 5 {
+            c.round(a, 4, BASE);
+            c.text(
+                R(a.0 + 10, a.1, a.2 - 132, 27),
+                "输出亮度码值",
+                -12,
+                0xdee6ed,
+                false,
+            );
+            c.mono(
+                R(a.0 + a.2 - 120, a.1, 112, 27),
+                "Y′ 0 – 1023",
+                12,
+                SCALE,
+                true,
+            );
+            if let Some(data) = &state.current
+                && let Some(e) = &data.exposure
+            {
+                e.draw(c, a, data.count);
+            }
+        }
         for k in 0..4 {
             if single != 0 && single != k + 1 {
                 continue;

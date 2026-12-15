@@ -254,6 +254,8 @@ fn review_tools(app: &mut App, dir: &std::path::Path) {
         render(app, "vector");
         app.action(ScopeSelect(4));
         render(app, "histogram");
+        app.action(ScopeSelect(5));
+        render(app, "exposure");
         app.action(ScopeSelect(0));
         render(app, "basic");
         app.action(ScopeSelect(1));

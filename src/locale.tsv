@@ -767,3 +767,5 @@ MP4 / MOV 快速拖动	Fast MP4 / MOV scrubbing	MP4 / MOV 高速スクラブ	MP4
 在线性合成前转换至 Rec.709	Convert to Rec.709 before compositing	合成前に Rec.709 に変換	합성 전 Rec.709로 변환
 序列曝光补偿	Sequence exposure	連番の露出補正	시퀀스 노출
 仅影响线性素材的合成预览 · EV	Linear composite preview only · EV	リニア合成プレビューのみ · EV	선형 합성 미리보기만 · EV
+假色	False color	フォルスカラー	폴스 컬러
+输出亮度码值	Output luma codes	出力輝度コード	출력 휘도 코드
