@@ -1888,6 +1888,10 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                     }
                     SetTimer(win, 1, 16, None);
                 }
+                WM_CAPTURECHANGED => {
+                    e.pressed = None;
+                    e.mouse = (-1, -1);
+                }
                 WM_KILLFOCUS | WM_CANCELMODE | WM_RBUTTONDOWN => {
                     e.expanded = None;
                     e.pressed = None;
@@ -1904,6 +1908,7 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                             * ((e.mouse.1 - 86) as f32 / (e.h - 149).max(1) as f32).clamp(0., 1.);
                         e.offset = e.target;
                     }
+                    let touch = msg == WM_LBUTTONUP && crate::touch_message();
                     let pressed = if msg == WM_LBUTTONUP {
                         let was = e.pressed.take();
                         ReleaseCapture();
@@ -1929,6 +1934,9 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                             skin::frame(win, false);
                         }
                         SetTimer(win, 1, 16, None);
+                    }
+                    if touch {
+                        e.mouse = (-1, -1);
                     }
                 }
                 WM_KEYDOWN => {

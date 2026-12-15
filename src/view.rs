@@ -652,7 +652,7 @@ impl View {
                     (Review, "审片", icons::EYE, false),
                 ] {
                     let ww = if labels { 3 * XL } else { XXL };
-                    let r = R(end - ww, 23 - XL / 2, ww, XL);
+                    let r = R(end - ww, 23 - LG, ww, XXL);
                     let col = self.button(c, r, act, active);
                     let x = r.0 + LG;
                     c.icon(x, 23, self.pose(act), |_| c.glyph(glyph, x, 23, LG, col));
@@ -1117,7 +1117,7 @@ impl View {
         let pad = LG;
         let len = w - 2 * pad;
         let dx = (pct * len as f64) as i32;
-        let seek_area = R(pad, y - 11, len, 22);
+        let seek_area = R(pad, y - LG, len, XXL);
         self.hits.push((seek_area, Seek));
         if s.strip_enabled {
             let width = s.strip.colors.len() as i32;
@@ -1301,7 +1301,7 @@ impl View {
         });
         let len = if wide { 86 } else { 52 };
         let x = vx + 20;
-        self.hits.push((R(x, y - 12, len, 24), Volume));
+        self.hits.push((R(x, y - LG, len, XXL), Volume));
         let vol = (len as f64 * t.vol / 100.) as i32;
         c.pill(R(x, y - XXS, len, XS), c.p.track);
         c.pill(

@@ -175,7 +175,7 @@ impl App {
     }
     pub fn pan_event(&mut self, msg: u32, w: usize, l: isize) -> bool {
         let zoom = self.prefs[prefs::video_zoom];
-        if msg == WM_CAPTURECHANGED {
+        if matches!(msg, WM_CAPTURECHANGED | WM_CANCELMODE) {
             self.pan.last = None;
             return false;
         }

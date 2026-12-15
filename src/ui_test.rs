@@ -1826,6 +1826,17 @@ fn run_hidden(reference: Option<PathBuf>) {
                 && a.session.st.pause
                 && (a.session.st.time() - fine).abs() * a.session.st.fps < 0.45
         });
+        for message in [WM_CANCELMODE, WM_CAPTURECHANGED] {
+            app.event(WM_LBUTTONDOWN, 5, point(40));
+            assert!(app.session.scrubbing);
+            app.event(message, 0, 0);
+            assert!(!app.session.scrubbing && app.v.drag == Blank && app.fine.is_none());
+            assert_eq!(app.v.mouse, (-1, -1));
+            if GetCapture() == app.win {
+                ReleaseCapture();
+            }
+            wait_for(&mut app, |a| a.session.settled() && a.session.st.pause);
+        }
         // Drive the real mouse path with both unacknowledged clicks and reversals.
         {
             use proptest::prelude::*;
@@ -2299,6 +2310,14 @@ fn stress_layout(app: &mut App, folder: PathBuf) {
                 "冬季预告片_第一序列_第3章_人物合成与特效_海外版_审片_版本031_加长重新剪辑_低码率代理.mov".into()
             };
             app.v.paint(&canvas, &app.session, &app.displays);
+            for action in [Seek, Volume, Review, Scopes, AudioDock, Pin] {
+                if let Some(r) = rect(&app.v, action) {
+                    assert!(r.3 >= 32);
+                    app.v.mouse = (r.mid().0, r.1 + 1);
+                    assert_eq!(app.v.hit(), action);
+                    app.v.mouse = (-1, -1);
+                }
+            }
             let fixed = (rect(&app.v, Time), rect(&app.v, Review));
             eprintln!("STABLE {width} {index} {fixed:?}");
             if let Some(before) = previous {

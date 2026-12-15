@@ -1965,6 +1965,13 @@ impl App {
         };
         self.action(a)
     }
+    fn leave_pointer(&mut self) {
+        self.pointer = None;
+        self.v.mouse = (-1, -1);
+        self.v.hover = None;
+        self.hide_preview();
+        self.refresh();
+    }
     fn mouse(&mut self, l: isize, buttons: usize, releasing: bool) {
         let pos = xy(l);
         self.v.mouse = (
@@ -2101,11 +2108,7 @@ impl App {
                     if self.v.drag != Blank {
                         return Some(0);
                     }
-                    self.pointer = None;
-                    self.v.mouse = (-1, -1);
-                    self.v.hover = None;
-                    self.hide_preview();
-                    self.refresh();
+                    self.leave_pointer();
                 }
                 WM_PAINT => self.paint(),
                 WM_NCHITTEST => {
@@ -2255,6 +2258,7 @@ impl App {
                     }
                 }
                 WM_LBUTTONUP => {
+                    let touch = touch_message();
                     self.mouse(l, w, true);
                     if self.v.drag == Seek {
                         self.session.finish_drag(Some(self.v.seek))
@@ -2264,11 +2268,21 @@ impl App {
                         ReleaseCapture();
                         self.refresh();
                     }
+                    if touch {
+                        self.leave_pointer();
+                    }
                 }
-                WM_CAPTURECHANGED => {
+                WM_CAPTURECHANGED | WM_CANCELMODE => {
+                    // A system gesture may interrupt a drag without a button-up.
+                    if self.v.drag == Seek {
+                        self.session.finish_drag(Some(self.v.seek));
+                    }
                     self.v.drag = Blank;
-                    self.session.finish_drag(None);
-                    self.hide_preview();
+                    self.fine = None;
+                    if msg == WM_CANCELMODE && GetCapture() == self.win {
+                        ReleaseCapture();
+                    }
+                    self.leave_pointer();
                 }
                 WM_MOUSEWHEEL => {
                     let d = (w >> 16) as i16 as i32;
@@ -2308,6 +2322,14 @@ impl App {
             Some(0)
         }
     }
+}
+
+fn touch_message() -> bool {
+    use windows_sys::Win32::UI::Input::{
+        GetCurrentInputMessageSource, IMDT_TOUCH, INPUT_MESSAGE_SOURCE,
+    };
+    let mut src = INPUT_MESSAGE_SOURCE::default();
+    unsafe { GetCurrentInputMessageSource(&mut src) != 0 && src.deviceType == IMDT_TOUCH }
 }
 
 fn stationary(pointer: &mut Option<(i32, i32)>, pos: (i32, i32), drag: Action) -> bool {
