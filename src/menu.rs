@@ -270,6 +270,13 @@ pub fn review(app: &App) -> Vec<Item> {
     }
     if let Some(b) = &app.compare {
         use compare::Mode;
+        if app.adjacent_b(true).is_some() {
+            cmp.extend([
+                cmd("上一个版本 B", CompareStep(false)),
+                cmd("下一个版本 B", CompareStep(true)),
+                sep(),
+            ]);
+        }
         for (mode, label) in [
             (Mode::Side, "左右并排"),
             (Mode::Diff, "绝对差值 · RGB"),
@@ -307,6 +314,7 @@ pub fn review(app: &App) -> Vec<Item> {
     if !s.notes.items.is_empty() {
         notes.extend([
             cmd("导出 CSV…", SaveNotes),
+            cmd("导出审片报告…", SaveReport),
             cmd("清除该片批注…", DeleteNotes),
             sep(),
         ]);

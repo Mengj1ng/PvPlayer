@@ -1328,6 +1328,13 @@ impl App {
                     self.compare_file(path);
                 }
             }
+            CompareStep(forward) => {
+                if let Some(path) = self.adjacent_b(forward) {
+                    self.compare_file(path);
+                } else {
+                    self.session.notice = Some("没有其他对比视频".into());
+                }
+            }
             CompareEnd => {
                 self.session.quick.clear();
                 self.compare = None;
@@ -1369,6 +1376,26 @@ impl App {
                             Err(e) => e.to_string(),
                         });
                     }
+                }
+            }
+            SaveReport => {
+                if !s.notes.items.is_empty()
+                    && let Some(report) = s.notes.report(&s.title, &s.st)
+                    && let Some(path) = input::file_dialog(self.win, true, "HTML\0*.html\0", "html")
+                {
+                    s.notice = Some(
+                        if path
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("html"))
+                        {
+                            match std::fs::write(path, report) {
+                                Ok(()) => "已导出审片报告".into(),
+                                Err(e) => e.to_string(),
+                            }
+                        } else {
+                            "请使用 .html 后缀".into()
+                        },
+                    );
                 }
             }
             SaveNotes => {

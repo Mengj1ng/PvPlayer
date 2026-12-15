@@ -246,14 +246,57 @@ impl Compare {
         r
     }
 }
+fn adjacent(
+    items: &[PathBuf],
+    a: &std::path::Path,
+    b: &std::path::Path,
+    forward: bool,
+) -> Option<PathBuf> {
+    let n = items.len();
+    let start =
+        items
+            .iter()
+            .position(|p| p == b)
+            .unwrap_or(if forward { n.saturating_sub(1) } else { 0 });
+    (1..=n)
+        .map(|k| &items[(start + if forward { k } else { n - k }) % n])
+        .find(|p| p.as_path() != a && p.as_path() != b && crate::library::video(p))
+        .cloned()
+}
+#[test]
+fn version_cycle_excludes_reference_and_audio() {
+    let list = ["a.mp4", "b.mov", "c.mp4", "a.mp4", "d.mov", "sound.wav"].map(PathBuf::from);
+    for (i, f, j) in [(1, true, 2), (1, false, 4), (4, true, 1), (4, false, 2)] {
+        assert_eq!(
+            adjacent(&list, &list[0], &list[i], f).as_ref(),
+            Some(&list[j])
+        );
+    }
+    assert!(adjacent(&list[..2], &list[0], &list[1], true).is_none());
+    assert!(adjacent(&[], &list[0], &list[1], true).is_none());
+}
 impl App {
+    pub fn adjacent_b(&self, forward: bool) -> Option<PathBuf> {
+        let q = &self.session.queue;
+        adjacent(
+            q.items(),
+            q.current()?,
+            self.compare.as_ref()?.b.queue.current()?,
+            forward,
+        )
+    }
     pub fn compare_file(&mut self, file: PathBuf) {
         if !self.session.ready || self.session.st.w <= 0 {
             self.session.notice = Some("请先打开主视频 A".into());
             return;
         }
         match Compare::new(self.win, &self.session, file) {
-            Ok(c) => {
+            Ok(mut c) => {
+                if let Some(old) = &self.compare {
+                    c.mode = old.mode;
+                    c.split = old.split;
+                    c.offset = old.offset;
+                }
                 self.compare = Some(c);
                 self.v.hidden = false;
                 self.tick();

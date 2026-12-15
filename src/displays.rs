@@ -18,6 +18,7 @@ pub struct Displays {
     seq: u64,
     last: Option<(f64, f64)>,
     diff: Vec<u8>,
+    metrics: DiffMetrics,
     dimensions: (i32, i32),
     drawn: Option<f64>,
     surface: Option<Canvas>,
@@ -114,7 +115,32 @@ fn guides(R(x, y, w, h): R, style: usize) -> Vec<R> {
     }
     list
 }
-fn subtract(a: &inspect::Pixels, b: &inspect::Pixels) -> (Vec<u8>, (i32, i32)) {
+#[derive(Default)]
+struct DiffMetrics {
+    peak: u8,
+    changed: usize,
+}
+impl DiffMetrics {
+    fn pixel(&mut self, p: [u8; 4], q: [u8; 4]) -> [u8; 4] {
+        let r = p[0].abs_diff(q[0]);
+        let g = p[1].abs_diff(q[1]);
+        let b = p[2].abs_diff(q[2]);
+        let v = r.max(g).max(b);
+        self.peak = self.peak.max(v);
+        self.changed += usize::from(v >= 4);
+        [b, g, r, 255]
+    }
+}
+#[test]
+fn difference_counts_pixels_above_noise_floor() {
+    let mut meter = DiffMetrics::default();
+    for n in 0..=255 {
+        assert_eq!(meter.pixel([0, 0, 0, 255], [n, n, 0, 0]), [0, n, n, 255]);
+    }
+    assert_eq!((meter.peak, meter.changed), (255, 252));
+}
+fn subtract(a: &inspect::Pixels, b: &inspect::Pixels) -> (Vec<u8>, (i32, i32), DiffMetrics) {
+    let mut metrics = DiffMetrics::default();
     let w = a.w.min(960);
     let h = (a.h * w / a.w).clamp(1, 720);
     let mut rgb = Vec::with_capacity(w * h * 4);
@@ -122,15 +148,10 @@ fn subtract(a: &inspect::Pixels, b: &inspect::Pixels) -> (Vec<u8>, (i32, i32)) {
         for x in 0..w {
             let p = a.at(x * a.w / w, y * a.h / h);
             let q = b.at(x * b.w / w, y * b.h / h);
-            rgb.extend([
-                p[2].abs_diff(q[2]),
-                p[1].abs_diff(q[1]),
-                p[0].abs_diff(q[0]),
-                255,
-            ]);
+            rgb.extend(metrics.pixel(p, q));
         }
     }
-    (rgb, (w as i32, h as i32))
+    (rgb, (w as i32, h as i32), metrics)
 }
 impl App {
     fn delta(&mut self) -> bool {
@@ -156,7 +177,7 @@ impl App {
                 if let (Some((_, Some(a))), Some((_, Some(other)))) =
                     (s.delta.take(), b.b.delta.take())
                 {
-                    (d.diff, d.dimensions) = subtract(&a, &other);
+                    (d.diff, d.dimensions, d.metrics) = subtract(&a, &other);
                     return true;
                 }
                 s.notice = Some("差值回读失败".into());
@@ -329,6 +350,23 @@ impl App {
         } else if !s.scrubbing && !d.diff.is_empty() {
             let (w, h) = d.dimensions;
             c.bitmap(area, w, h, &d.diff);
+            if area.2 > 320 && area.3 > 68 {
+                let r = R(12, area.3 - 38, 294, 26);
+                c.round(r, 5, 0x181d26);
+                c.mono(
+                    r,
+                    &format!(
+                        "{}×{}   MAX {:3}   Δ≥4 {:6.2}%",
+                        w,
+                        h,
+                        d.metrics.peak,
+                        100. * d.metrics.changed as f64 / f64::from(w * h)
+                    ),
+                    12,
+                    0xd7e5fa,
+                    true,
+                );
+            }
             return true;
         } else {
             // WM_PAINT may trail the seek that retired the preview.

@@ -95,6 +95,45 @@ impl Notebook {
         self.items.clear();
         Ok(())
     }
+    pub fn report(&self, name: &str, s: &Status) -> Option<String> {
+        use crate::locale::tr;
+        use std::fmt::Write;
+        fn esc(t: &str) -> String {
+            t.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('"', "&quot;")
+        }
+        let tc = s.timeline()?;
+        let mut out = String::from(
+            r#"<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>PvPlayer</title>
+<style>body{font:15px/1.5 system-ui,sans-serif;color:#162232;max-width:1100px;margin:4vw auto;padding:0 2vw}header{font-weight:600;color:#113e76}h1{font-size:24px;overflow-wrap:anywhere;margin:.5em 0}table{width:100%;border-collapse:collapse;margin:2em 0}th{text-align:left;color:#113e76;background:#f2f6fb}td,th{padding:.65em;border-bottom:1px solid #ccd6e1}td:not(:last-child){font:14px monospace;white-space:nowrap}td:last-child{width:55%;overflow-wrap:anywhere}tr{break-inside:avoid}@media print{body{margin:0;padding:0}thead{display:table-header-group}}</style>"#,
+        );
+        write!(out,"<header>PvPlayer &nbsp; / &nbsp; {}</header><h1>{}</h1>{:.6} fps &nbsp; · &nbsp; {} {}<table><thead><tr>",tr("审片报告"),esc(name),s.fps,self.items.len(),tr("批注")).ok()?;
+        for k in ["零基帧号", "片内时码", "源时码", "批注"] {
+            write!(out, "<th>{}</th>", tr(k)).ok()?;
+        }
+        out.push_str("</tr></thead><tbody>");
+        for note in &self.items {
+            let t = tc.seconds(note.frame);
+            let source = if tc.sourced {
+                tc.format(t)
+            } else {
+                "—".to_string()
+            };
+            write!(
+                out,
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                note.frame,
+                tc.relative().format(t),
+                source,
+                esc(&note.text)
+            )
+            .ok()?;
+        }
+        out.push_str("</tbody></table>");
+        Some(out)
+    }
     pub fn csv(&self, name: &str, s: &Status) -> String {
         use std::fmt::Write;
         fn quote(s: &str) -> String {
@@ -154,6 +193,14 @@ fn moved_media_and_csv() {
         tc: "00:00:00;00".into(),
         ..Default::default()
     };
+    b.update(1824, "</td><script>alert(1)</script>").unwrap();
+    let html = b.report("测试 & <b>.mov", &st).unwrap();
+    assert!(
+        html.contains("00:01:00;02")
+            && html.contains("&amp; &lt;b&gt;")
+            && !html.contains("<script>")
+    );
+    b.update(1824, "").unwrap();
     let data = b.csv("视频.mov", &st);
     assert!(
         data.contains("00:01:00;02")
