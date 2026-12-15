@@ -2327,6 +2327,42 @@ fn stress_layout(app: &mut App, folder: PathBuf) {
             canvas.save_frame(folder.join(format!("shift{width}-{index}-{width}x408.bgr")));
         }
     }
+    app.v.w = 1200;
+    app.v.motion = true;
+    app.session.ready = false;
+    app.session.st.w = 0;
+    app.session.title.clear();
+    draw::set_font(2);
+    let c = Canvas::new(dc, (1200, 408), 1.);
+    for lang in 0..4 {
+        locale::select(lang);
+        let mut previous = None;
+        for ms in [0, 100, 280] {
+            app.v.launch_at = Some(Instant::now() - Duration::from_millis(ms));
+            app.v.paint(&c, &app.session, &app.displays);
+            let open = rect(&app.v, Open).unwrap();
+            let dir = rect(&app.v, Folder).unwrap();
+            if let Some(last) = previous {
+                assert_eq!((open, dir), last);
+            }
+            previous = Some((open, dir));
+            assert!(open.2 - 92 >= c.text_width(&locale::tr("打开文件"), -15, false));
+            assert_eq!(dir.0 - (open.0 + open.2), 10);
+            for (a, label) in [
+                (Review, "审片"),
+                (StudioToggle(prefs::waveform), "波形"),
+                (AudioDock, "响度"),
+                (Scopes, "监看"),
+                (Color, "色彩"),
+            ] {
+                assert!(
+                    rect(&app.v, a).unwrap().2 - view::kit::XL
+                        >= c.text_width(&locale::tr(label), view::kit::CAPTION, false)
+                );
+            }
+        }
+        c.save_frame(folder.join(format!("launch{lang}-1200x408.bgr")));
+    }
     unsafe {
         ReleaseDC(app.win, dc);
     }

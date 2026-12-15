@@ -192,8 +192,8 @@ pub fn blend(a: u32, b: u32, t: f32) -> u32 {
     };
     channel(16) | channel(8) | channel(0)
 }
-// 0 ms mark rises, 75 ms wordmark arrives, 120 ms actions settle. Controls stay live.
-const LAUNCH_MS: f32 = 480.;
+// 0 ms mark rises, 50 ms wordmark arrives, 90 ms actions settle. Controls stay live.
+const LAUNCH_MS: f32 = 280.;
 impl View {
     pub fn launch(&mut self) {
         self.launch_at = self.motion.then(Instant::now);
@@ -533,8 +533,8 @@ impl View {
                 c.text(R(20, cy + 20, vw - 40, 24), &s.title, 13, c.p.dim, true);
             } else {
                 let mark = 1. - self.launch_stage(0.);
-                let word = 1. - self.launch_stage(75.);
-                let actions = 1. - self.launch_stage(120.);
+                let word = 1. - self.launch_stage(50.);
+                let actions = 1. - self.launch_stage(90.);
                 let size = if compact { 78 } else { 122 };
                 let word_y = y + size / 2 - 2 + (word * 14.) as i32;
                 c.logo(
@@ -550,10 +550,14 @@ impl View {
                         blend(c.p.ink, c.p.floor, word),
                         true,
                     );
-                    let by = cy + if compact { 22 } else { 46 } + (actions * 12.) as i32;
-                    let bx = cx - 111;
-                    let btn = R(bx, by, 166, 46);
-                    let dir = R(bx + 176, by, 46, 46);
+                    // The action row is interactive from the first frame. Keep its targets still.
+                    let by = cy + if compact { 22 } else { 46 };
+                    let open = crate::locale::tr("打开文件");
+                    let label = c.text_width(&open, -15, false).max(74);
+                    let width = label + 92;
+                    let bx = cx - (width + 56) / 2;
+                    let btn = R(bx, by, width, 46);
+                    let dir = R(bx + width + 10, by, 46, 46);
                     self.hits.push((btn, Open));
                     self.hits.push((dir, Folder));
                     let over = btn.hit(self.mouse);
@@ -568,9 +572,9 @@ impl View {
                     c.icon(bx + 25, by + 23, self.pose(Open), |_| {
                         c.glyph(icons::PLAY_CIRCLE, bx + 25, by + 23, 19, fg)
                     });
-                    c.text(R(bx + 37, by, 74, 46), "打开文件", -15, fg, true);
-                    c.round(R(bx + 118, by + 11, 33, 24), 8, blend(bg, fg, 0.12));
-                    c.text(R(bx + 118, by + 11, 33, 24), "F3", -12, fg, true);
+                    c.raw_text(R(bx + 37, by, label, 46), &open, -15, fg, true);
+                    c.round(R(bx + width - 48, by + 11, 33, 24), 8, blend(bg, fg, 0.12));
+                    c.text(R(bx + width - 48, by + 11, 33, 24), "F3", -12, fg, true);
                     c.round(
                         dir,
                         15,
@@ -580,10 +584,10 @@ impl View {
                             blend(c.p.bar, c.p.floor, actions)
                         },
                     );
-                    c.icon(bx + 199, by + 23, self.pose(Folder), |_| {
+                    c.icon(dir.mid().0, by + 23, self.pose(Folder), |_| {
                         c.glyph(
                             icons::FOLDER,
-                            bx + 199,
+                            dir.mid().0,
                             by + 23,
                             19,
                             blend(c.p.icon, c.p.floor, actions),
@@ -651,14 +655,21 @@ impl View {
                     ),
                     (Review, "审片", icons::EYE, false),
                 ] {
-                    let ww = if labels { 3 * XL } else { XXL };
+                    // Reserve two more grid units for longer translated labels.
+                    let ww = if !labels {
+                        XXL
+                    } else if crate::locale::language() == 0 {
+                        3 * XL
+                    } else {
+                        3 * XL + LG
+                    };
                     let r = R(end - ww, 23 - LG, ww, XXL);
                     let col = self.button(c, r, act, active);
                     let x = r.0 + LG;
                     c.icon(x, 23, self.pose(act), |_| c.glyph(glyph, x, 23, LG, col));
                     if labels {
                         c.text(
-                            R(r.0 + XL, 23 - XL / 2, 2 * XL, XL),
+                            R(r.0 + XL, 23 - XL / 2, ww - XL, XL),
                             title,
                             CAPTION,
                             col,
