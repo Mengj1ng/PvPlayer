@@ -2,7 +2,7 @@
 param([string]$Clang=$env:PV_CLANG)
 $ErrorActionPreference='Stop'
 if(!$Clang){$Clang='clang++.exe'}
-$compiler=(Get-Command $Clang -CommandType Application).Source
+$compiler=(Get-Command $Clang -CommandType Application | Select-Object -First 1).Source
 $root=(Resolve-Path "$PSScriptRoot/..").Path
 $target=if($env:CARGO_TARGET_DIR){[IO.Path]::GetFullPath($env:CARGO_TARGET_DIR)}else{"$root/target"}
 $obj="$target/hdrobj"

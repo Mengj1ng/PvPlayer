@@ -71,6 +71,15 @@ impl Plan {
         let start = focus.saturating_sub(len / 2).min(self.frames - len);
         start..start + len
     }
+    fn can_fill(self, paused: bool, ready: bool, dragging: bool) -> bool {
+        // The short-clip worker reads its own stream, independent of mpv seeks.
+        // Waiting for a settled seek during a drag starves both cold A/B caches.
+        // Paged jobs need a stable focus and must never chase a moving pointer.
+        if dragging {
+            return paused && !self.paged;
+        }
+        ready && (!self.paged || paused)
+    }
     fn budget(self) -> usize {
         [160, 256, 384][self.quality] * 1024 * 1024 / if self.paged { PAGES } else { 1 }
     }
@@ -378,7 +387,13 @@ impl Quick {
     }
 }
 impl Session {
-    pub fn quick_tick(&mut self, c: prefs::Prefs, enabled: bool, secondary_ready: bool) {
+    pub fn quick_tick(
+        &mut self,
+        c: prefs::Prefs,
+        enabled: bool,
+        secondary_ready: bool,
+        dragging: bool,
+    ) {
         let st = &self.st;
         let file = self.queue.current().filter(|_| {
             enabled
@@ -406,7 +421,7 @@ impl Session {
             && !self.quick.exhausted
             && st.pause
             && ready
-            && !self.scrubbing
+            && !dragging
             && !self.quick.visible()
             && self
                 .quick
@@ -423,8 +438,8 @@ impl Session {
             self.quick.plan = Some(plan);
             self.quick.exhausted = exhausted;
         }
-        self.quick
-            .fill(path, plan, st.time(), st.pause, ready && !self.scrubbing);
+        let can_fill = plan.can_fill(st.pause, ready, dragging);
+        self.quick.fill(path, plan, st.time(), st.pause, can_fill);
         if let Some(t) = self.quick.shown {
             if !self.settled()
                 || !secondary_ready
@@ -493,6 +508,21 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn cold_scrub_allows_only_independent_short_clip_jobs(
+            timeline in prop::collection::vec((any::<bool>(),any::<bool>(),any::<bool>()),1..128)
+        ){
+            for (paused,ready,dragging) in timeline {
+                let short=Plan{fps:60.,frames:960,paged:false,quality:1};
+                let paged=Plan{paged:true,..short};
+                prop_assert_eq!(paged.can_fill(paused,ready,dragging),paused && ready && !dragging);
+                if dragging {
+                    prop_assert_eq!(short.can_fill(paused,ready,true),paused);
+                } else {
+                    prop_assert_eq!(short.can_fill(paused,ready,false),ready);
+                }
+            }
+        }
         #[test]
         fn window_is_bounded_and_never_maps_a_neighbour(
             samples in 1usize..10_368_001,

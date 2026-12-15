@@ -11,4 +11,5 @@ jobs:
       - run: cargo +stable fmt --check
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
       - run: cargo +stable test --locked
+      - run: ./scripts/inventory.ps1
       - run: cargo +stable build --release --locked

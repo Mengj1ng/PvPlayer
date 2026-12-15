@@ -773,14 +773,16 @@ impl App {
             .compare
             .as_ref()
             .is_none_or(|b| b.mode == compare::Mode::Side);
+        let dragging = self.session.scrubbing;
         if let Some(b) = &mut self.compare {
-            b.b.quick_tick(self.prefs, paired, true);
+            b.b.quick_tick(self.prefs, paired, true, dragging);
         }
         let secondary_ready = self
             .compare
             .as_ref()
             .is_none_or(|b| !b.overlap || b.b.settled() && !b.b.st.seeking);
-        self.session.quick_tick(self.prefs, paired, secondary_ready);
+        self.session
+            .quick_tick(self.prefs, paired, secondary_ready, dragging);
         if self.v.drag == Seek && (self.prefs.flag(prefs::live) || self.session.use_proxy) {
             self.scrub_pair();
         }

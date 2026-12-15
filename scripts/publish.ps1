@@ -10,7 +10,9 @@ $repo='Mengj1ng/PvPlayer'
 Push-Location (Resolve-Path "$PSScriptRoot/..")
 try{
     $version=([regex]::Match((Get-Content Cargo.toml -Raw),'(?m)^version = "([\d.]+)"')).Groups[1].Value
-    if(!$version -or (git branch --show-current) -ne 'main' -or (git status --porcelain)){throw 'Use a clean main release commit'}
+    if(!$version -or (git status --porcelain)){throw 'Use a clean release commit'}
+    if(!$PrepareOnly -and (git branch --show-current) -ne 'main'){throw 'Publish only from main'}
+    & "$PSScriptRoot/inventory.ps1"
     $tag="v$version"
     $notes="docs/release-$version.md"
     if(!(Test-Path -LiteralPath $notes)){ $notes="docs/validation-$version.md" }

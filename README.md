@@ -1,16 +1,17 @@
 <p align="center"><img alt="PvPlayer 标志" src="assets/PvPlayer.svg" width="76"></p>
 <h1 align="center">PvPlayer</h1>
 <p align="center"><strong>给游戏 PV、动画和视效团队的 Windows 审片播放器</strong></p>
-<p align="center">0.9.1　·　Windows x64　·　Rust + libmpv　·　Mengjing_moe</p>
+<p align="center">1.0.0 开发验收版　·　Windows x64　·　Rust + libmpv　·　Mengjing_moe</p>
 
 <p align="center">
-  <a href="https://github.com/Mengj1ng/PvPlayer/releases/download/v0.9.1/PvPlayer-v0.9.1-win-x64-Setup.exe">下载安装包</a>　·　
-  <a href="https://github.com/Mengj1ng/PvPlayer/releases/download/v0.9.1/PvPlayer-v0.9.1-win-x64.zip">便携版 ZIP</a>　·　
-  <a href="https://github.com/Mengj1ng/PvPlayer/releases/download/v0.9.1/PvPlayer-v0.9.1-win-x64-SHA256.txt">SHA-256</a>　·　
+  <a href="https://github.com/Mengj1ng/PvPlayer/releases/latest">当前公开发行版</a>　·　
+  <a href="docs/release-1.0.0.md">1.0.0 测试记录与限制</a>　·　
   <a href="CHANGELOG.md">更新记录</a>
 </p>
 
 **刚渲染完一组特效，想知道节奏对不对、透明边缘干不干净、这次改动影响了哪几帧？** PvPlayer 能直接播放编号的 PNG、EXR 和带透明通道的 MOV。你可以在原片上检查边缘，把两个版本叠起来看差异，再把问题帧和时间码一起发给制作同事。整个检查过程都能在本地完成。
+
+**1.0.0 · 从素材到审片报告**　拖动 MP4 与 MOV 时先看预览，松手回到原片。用 ACEScg 和 ACES2065-1 解释线性 EXR，按 X 读取通道原值。打开 F9 假色图找过亮或过暗区域，再用 F8 在多个版本间切换、测量 RGB 差异、导出逐帧批注报告。
 
 **0.9.1 · 色彩监看**　暗部的细线、RGB 三个峰和灰色是否偏色，现在可以分开看。直方图连续填色，悬停仍显示原始像素计数。SDR 图表按输出码值定位。安装时可以在 Windows 文件夹窗口里直接粘贴路径。
 
@@ -46,7 +47,7 @@
 | **这次只改了字幕吗？** | 两版用源时码或片内时间对齐，左右并排、划像、瞬切，或看 RGB 绝对差值。相同区域在差值图里是黑色，变化的像素会亮起来。 |
 | **调色后暗部还有细节吗？** | 用波形看亮度分布，用矢量图看饱和度和色相，再用 CIE 色度图和直方图检查颜色分布。独立窗口可放到副屏。 |
 | **哪个音效突然变响？** | 时间线波形帮你找到位置，响度窗口显示瞬时、短时、综合响度和真峰值。频谱与左右声道相关度可辅助排查低频堆积或相位问题。 |
-| **如何让同事找到同一帧？** | 帧批注可导出 CSV，带文件名、源时码、片内时码、帧号、帧率和说明。素材没有源时码时会明确标为片内帧。 |
+| **如何让同事找到同一帧？** | 帧批注可导出 HTML 报告或 CSV，带文件名、源时码、片内时码、帧号、帧率和说明。素材没有源时码时会明确标为片内帧。 |
 
 <p align="center"><img src="docs/review-0.8.5.png" width="77.7%" alt="透明 MOV 与媒体信息，含格式、码率和掉帧计数"> <img src="docs/audio-0.8.5.png" width="20.5%" alt="响度、真峰值、频谱及立体声相关度"></p>
 
