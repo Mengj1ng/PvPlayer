@@ -4,6 +4,7 @@
 using System;
 using System.Diagnostics;
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Controls;
@@ -123,6 +124,45 @@ public sealed class PvFlow : FrameworkElement {
             pens[i].Thickness=.39+.22*s*s+.21*glow*glow;
             dc.DrawGeometry(null,pens[i],g);
         }
+    }
+}
+
+// DragMove enters a native modal loop. A press on the artwork is not a drag:
+// keep the WPF render dispatcher running until the system drag distance is reached.
+public sealed class PvWindowInput {
+    readonly Window window;
+    public bool KeyboardPage { get; set; }
+    public PvWindowInput(Window window, UIElement brand, UIElement header) {
+        this.window=window;
+        window.PreviewKeyDown+=delegate(object sender, KeyEventArgs e) {
+            KeyboardPage=e.Key==Key.Return || e.Key==Key.Space;
+        };
+        window.PreviewMouseDown+=delegate { KeyboardPage=false; };
+        Bind(brand);
+        Bind(header);
+    }
+    internal static bool Crossed(Vector delta) {
+        return Math.Abs(delta.X)>=SystemParameters.MinimumHorizontalDragDistance ||
+               Math.Abs(delta.Y)>=SystemParameters.MinimumVerticalDragDistance;
+    }
+    void Bind(UIElement surface) {
+        Point? origin=null;
+        surface.MouseLeftButtonDown+=delegate(object sender, MouseButtonEventArgs e) {
+            var point=e.GetPosition(window);
+            if(surface.CaptureMouse()) origin=point;
+        };
+        surface.LostMouseCapture+=delegate { origin=null; };
+        surface.MouseLeftButtonUp+=delegate {
+            origin=null;
+            if(surface.IsMouseCaptured) surface.ReleaseMouseCapture();
+        };
+        surface.MouseMove+=delegate(object sender, MouseEventArgs e) {
+            if(!origin.HasValue || !surface.IsMouseCaptured) return;
+            if(e.LeftButton==MouseButtonState.Pressed && !Crossed(e.GetPosition(window)-origin.Value)) return;
+            origin=null;
+            surface.ReleaseMouseCapture();
+            if(Mouse.LeftButton==MouseButtonState.Pressed) window.DragMove();
+        };
     }
 }
 

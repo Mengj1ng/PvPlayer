@@ -246,7 +246,6 @@ $window.Width*=$fit;$window.Height*=$fit
 foreach($name in 'Brand','Signal','GridLines','RailTwo','Previous','Page','Includes','Step','Heading','Body','Location','PathBox','Browse','Options','Video','Audio','Transport','KeepBox','Busy','Status','Next','Back','Cancel','Header'){Set-Variable -Name $name -Value $window.FindName($name)}
 $installed=(Get-ItemProperty -LiteralPath $regPath -ErrorAction SilentlyContinue).InstallLocation
 $PathBox.Text=if($Remove){$Root}elseif($installed){$installed}else{Join-Path $env:LOCALAPPDATA 'Programs\PvPlayer'}
-$Header.Add_MouseLeftButtonDown({if($_.LeftButton -eq 'Pressed'){$window.DragMove()}})
 $Browse.Add_Click({
     $handle=[Windows.Interop.WindowInteropHelper]::new($window).Handle
     try{
@@ -260,7 +259,6 @@ $Browse.Add_Click({
         [void][Windows.MessageBox]::Show($window,$_.Exception.GetBaseException().Message,'无法选择文件夹','OK','Warning')
     }
 })
-$Brand.Add_MouseLeftButtonDown({if($_.LeftButton -eq 'Pressed'){$window.DragMove()}})
 # Vector artwork stays at native resolution on mixed-DPI displays.
 $grid=[Windows.Shapes.Path]::new()
 $grid.Stroke='#7AA6F9';$grid.StrokeThickness=0.55
@@ -300,14 +298,12 @@ function Set-PvSignal([int]$id,[bool]$animate){
 }
 $script:index=-1
 # Space can raise Click on key-up, after IsKeyDown has already become false.
-$script:keyboardPage=$false
-$window.Add_PreviewKeyDown({if($_.Key -in 'Return','Space'){$script:keyboardPage=$true}})
-$window.Add_PreviewMouseDown({$script:keyboardPage=$false})
+$pageInput=[PvWindowInput]::new($window,$Brand,$Header)
 function Show-PvPage([int]$id){
     $direction=if($id -lt $script:index){-1}else{1}
     $first=$script:index -lt 0
-    $keyboard=$script:keyboardPage
-    $script:keyboardPage=$false
+    $keyboard=$pageInput.KeyboardPage
+    $pageInput.KeyboardPage=$false
     if(!$first -and !$keyboard -and $Page.ActualWidth -gt 0 -and $Page.ActualHeight -gt 0 -and [Windows.SystemParameters]::ClientAreaAnimation){
         $oldPage=[Windows.Media.Imaging.RenderTargetBitmap]::new([int]$Page.ActualWidth,[int]$Page.ActualHeight,96,96,[Windows.Media.PixelFormats]::Pbgra32)
         $oldPage.Render($Page)
