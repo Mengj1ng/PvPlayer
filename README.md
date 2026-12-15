@@ -6,6 +6,7 @@
 <p align="center">
   <a href="https://github.com/Mengj1ng/PvPlayer/releases/latest">当前公开发行版</a>　·　
   <a href="docs/release-1.0.0.md">1.0.0 测试记录与限制</a>　·　
+  <a href="docs/motion-audit.md">动效与交互复核</a>　·　
   <a href="CHANGELOG.md">更新记录</a>
 </p>
 
