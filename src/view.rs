@@ -651,13 +651,12 @@ impl View {
             }
             let left = (1. - theme::ease_enter(self.entry_progress())).max(0.);
             let start = 157 + (left * 13.) as i32;
-            // Title and playlist both use a single line. The queue keeps the suffix.
-            c.raw_text(
+            // Keep the version and file extension visible in both places.
+            c.name(
                 R(start, 0, (end - start - SM).max(0), 46),
                 &s.title,
                 MONO,
                 blend(c.p.icon, c.p.bar, left * 0.7),
-                false,
             );
             for (i, a) in [Close, Max, Min, Pin].into_iter().enumerate() {
                 let x = w - XL - (XXL + XS) * i as i32;
@@ -741,12 +740,40 @@ impl View {
                 self.hits.push((search, FilterQueue));
                 c.round(search, 7, c.p.layer);
                 let full = self.query.is_empty();
-                let text = if full {
-                    "搜索名称、分辨率、帧率、编码   Ctrl+F".into()
+                let badge = if full {
+                    "Ctrl+F".to_owned()
                 } else {
-                    format!("{}   ·   {} 项", self.query, self.matches.len())
+                    format!("{} / {}", self.matches.len(), items.len())
                 };
-                c.text(R(vw + 22, top + 52, sw - 44, 30), &text, 12, c.p.dim, false);
+                let badge_w = c.text_width(&badge, 12, true) + XS;
+                let field = R(vw + 22, top + 52, (sw - 44 - badge_w - SM).max(1), 30);
+                if full {
+                    let helper = crate::locale::tr("搜索名称、分辨率、帧率、编码");
+                    let placeholder = if c.text_width(&helper, 12, false) <= field.2 {
+                        helper
+                    } else {
+                        crate::locale::tr("搜索播放列表")
+                    };
+                    c.raw_text(field, &placeholder, 12, c.p.dim, false);
+                } else {
+                    c.raw_text(field, &self.query, 12, c.p.ink, false);
+                    if self.matches.is_empty() && !items.is_empty() {
+                        c.text(
+                            R(vw + SM, top + 96, sw - 2 * SM, 34),
+                            "没有匹配的文件",
+                            13,
+                            c.p.dim,
+                            true,
+                        );
+                    }
+                }
+                c.mono(
+                    R(w - 22 - badge_w, top + 52, badge_w, 30),
+                    &badge,
+                    12,
+                    c.p.dim,
+                    true,
+                );
                 let count = if full {
                     items.len()
                 } else {

@@ -1267,6 +1267,13 @@ fn run_hidden(reference: Option<PathBuf>) {
         )
         .unwrap();
         eprintln!("create_us={}", create.elapsed().as_micros());
+        if let Some(dir) = std::env::var_os("PV_LAYOUT_FIXTURES") {
+            stress_layout(&mut app, PathBuf::from(dir));
+            drop(app);
+            DestroyWindow(hwnd);
+            GdiplusShutdown(token);
+            return;
+        }
         if std::env::var_os("PV_MOTION_BENCH").is_some() {
             motion_bench(&mut app);
             drop(app);
@@ -2191,5 +2198,89 @@ proptest::proptest! {
         let a=v.fraction(Seek);
         v.mouse.0+=1;
         proptest::prop_assert!((v.fraction(Seek)-a-1./width as f64).abs()<1e-12);
+    }
+}
+
+// Dev-only native layout switch. No fixtures or branches in normal playback.
+fn stress_layout(app: &mut App, folder: PathBuf) {
+    use pvplayer::app::play_queue::PlayQueue;
+    let dc = unsafe { GetDC(app.win) };
+    std::fs::create_dir_all(&folder).unwrap();
+    for (id, n, lang, font, width, scale) in [
+        ("empty", 0usize, 0, 0, 640, 1),
+        ("one", 1, 0, 0, 1100, 1),
+        ("worst", 1284, 1, 2, 640, 1),
+        ("large", 1284, 2, 2, 780, 2),
+        ("ko", 1284, 3, 1, 1020, 1),
+        ("wide", 1284, 0, 2, 2560, 1),
+    ] {
+        let height = if width < 800 { 408 } else { 640 };
+        let dims = (width * scale, height * scale);
+        app.v.w = width;
+        app.v.h = height;
+        app.v.scale = scale as f32;
+        app.v.panel = Panel::Queue;
+        app.v.tc_mode = 2;
+        app.v.motion = false;
+        app.v.mouse = (-1, -1);
+        app.v.query.clear();
+        locale::select(lang);
+        draw::set_font(font);
+        skin::select(if id == "ko" { 1 } else { 2 });
+        app.session.queue = PlayQueue::from_paths((0..n).map(|i| {
+            PathBuf::from(match i {
+                0 if n == 1 => "review.mov".into(),
+                0 | 1 => format!(
+                    "2026年冬季发布_宣传动画_第七章_合成与色彩_短片_演员访谈_交付版_{i:04}_v012.mov"
+                ),
+                2 => "J.mp4".into(),
+                3 => "🌙 Đặng Thị Ngọc Hân & نور الهدى.mov".into(),
+                _ => format!("SH_{i:05}_lighting_final_v07.mov"),
+            })
+        }));
+        assert_eq!(app.session.queue.len(), n);
+        app.session.title = app
+            .session
+            .queue
+            .current()
+            .map_or_else(String::new, |p| p.to_string_lossy().into());
+        app.session.ready = n > 0;
+        let st = &mut app.session.st;
+        st.w = 1920;
+        st.h = 1080;
+        st.pause = true;
+        st.fps = if n > 1 { 120. } else { 24. };
+        st.dur = if n > 1 { 86_400. } else { 90. };
+        st.pos = if n > 1 { 86_399.99 } else { 0. };
+        let c = Canvas::new(dc, dims, scale as f32);
+        for state in ["normal", "filtered", "end"] {
+            if state == "filtered" {
+                app.v.query = "lighting_final_unreleased_v002_final_deadline".into();
+                app.v.matches.clear();
+            } else {
+                app.v.query.clear();
+                app.v.offset = if state == "end" {
+                    n.saturating_sub(4)
+                } else {
+                    0
+                };
+            }
+            app.v.paint(&c, &app.session, &app.displays);
+            let rows = app
+                .v
+                .hits
+                .iter()
+                .filter(|(_, a)| matches!(a, Pick(_)))
+                .count();
+            assert!(rows < 40);
+            if state == "filtered" || n == 0 {
+                assert_eq!(rows, 0);
+            }
+            let out = folder.join(format!("{id}-{state}-{}x{}.bgr", dims.0, dims.1));
+            c.save_frame(out);
+        }
+    }
+    unsafe {
+        ReleaseDC(app.win, dc);
     }
 }
