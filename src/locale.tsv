@@ -710,3 +710,56 @@ RGB 分量	RGB parade	RGB パレード	RGB 퍼레이드
 监看窗口创建失败	Couldn’t open monitor window	モニターウィンドウを開けません	모니터 창을 열 수 없습니다
 MP4 快速拖动	Fast MP4 scrubbing	MP4 高速スクラブ	MP4 빠른 탐색
 短片预览最多使用 160 MB，需 FFmpeg	Short clips · up to 160 MB · FFmpeg	短い動画向け・最大 160 MB・要 FFmpeg	짧은 영상 · 최대 160 MB · FFmpeg 필요
+同目录视频	Nearby videos	同じフォルダーの動画	같은 폴더 동영상
+单独打开时按文件名及版本号归组	Group versions when opening one file	単体で開く際に同名と版をまとめる	한 파일을 열 때 버전별로 묶기
+仅当前	This file	このファイルのみ	현재 파일만
+同名与版本	Versions	同名と別バージョン	같은 이름과 버전
+全部视频	All videos	すべての動画	모든 동영상
+拖动清晰度	Scrub quality	スクラブ画質	탐색 화질
+按帧数调节，每路上限 160 / 256 / 384 MiB	Per stream · 160 / 256 / 384 MiB	各映像の上限 160 / 256 / 384 MiB	스트림별 최대 160 / 256 / 384 MiB
+节省内存	Low memory	省メモリー	메모리 절약
+高清	High	高画質	고화질
+预览尺寸	Preview size	プレビューサイズ	미리보기 크기
+时间线悬停窗口宽度	Timeline preview width	タイムライン上のプレビュー幅	타임라인 미리보기 너비
+预览延时	Preview delay	表示までの時間	미리보기 지연
+拖动时不等待	Instant while dragging	ドラッグ時は即時	드래그 중 즉시 표시
+立即	Instant	即時	즉시
+关闭窗口后	When closing	ウィンドウを閉じた後	창 닫기 동작
+驻留时从托盘可完全退出	Quit from the tray while idle	トレイから完全終了できます	트레이에서 완전히 종료 가능
+直接退出	Quit	終了	종료
+保留 5 分钟	5 minutes	5 分間保持	5분 유지
+常驻托盘	Keep in tray	トレイに常駐	트레이 상주
+登录时在后台启动	Start in tray at sign-in	ログイン時に常駐	로그인할 때 백그라운드 시작
+只在当前用户登录时生效	Only for this Windows account	現在のユーザーのみ	현재 사용자 전용
+记住工作区	Remember workspace	配置を保存	작업 공간 기억
+恢复窗口位置及监看、响度面板	Restore player, scopes and meter positions	本体とモニターの位置を復元	창 및 모니터 위치 복원
+记住播放位置	Resume files	再生位置を記憶	재생 위치 기억
+仅在本机保存最近文件的进度	Store recent positions locally	最近の再生位置をローカル保存	최근 위치를 로컬에 저장
+跟随重新渲染	Watch for renders	再レンダリングを検知	재렌더링 감지
+检测到当前素材更新时恢复到同一位置	Reload changed files at the same time	更新後に同じ位置から再開	변경 후 같은 위치에서 다시 열기
+短片后台逐帧生成，松手精确回到原片	Short clips · exact seek on release	短い動画 · 離すと元映像へ	짧은 영상 · 놓으면 원본 복원
+从 GitHub 公开发行页读取版本信息	Check public GitHub releases	GitHub の公開リリースを確認	GitHub 공개 릴리스 확인
+替换播放	Replace	再生を切り替え	재생 교체
+将文件作为主画面 A	Open as the main clip	メイン映像 A として開く	메인 영상 A로 열기
+对比	Compare	比較	비교
+保留 A，载入参考画面 B	Keep A and load B	A を維持して B を開く	A 유지 후 B 열기
+关闭对比	End comparison	比較を終了	비교 닫기
+完全退出	Quit	終了	완전히 종료
+切换节目	Choose program	番組を選択	프로그램 선택
+兼容模式	Compatibility	互換モード	호환 모드
+重新扫描	Rescan	再スキャン	다시 검색
+从播放列表选 B	Choose B from playlist	プレイリストから B を選択	재생 목록에서 B 선택
+扫描黑帧、闪帧与定格	Scan for black, flash and frozen frames	黒・フラッシュ・静止を検出	검정·섬광·정지 프레임 검색
+素材质检	Quality check	素材チェック	소재 검사
+停止扫描	Stop scanning	スキャン停止	검사 중지
+画面缩放与平移	Zoom and pan	拡大と移動	확대 및 이동
+滚轮缩放	Wheel to zoom	ホイールで拡大	휠 확대
+拖动平移	Drag to pan	ドラッグで移動	드래그 이동
+双击复位	Double-click to reset	ダブルクリックでリセット	두 번 클릭해 초기화
+播放列表搜索	Search playlist	リスト検索	재생 목록 검색
+测量最近音峰与当前帧的间隔	Measure offset to local peak	近くのピークとの間隔を測定	주변 피크와 시간차 측정
+复制当前画面	Copy frame	フレームをコピー	프레임 복사
+搜索名称	Search by name	名前で検索	이름 검색
+疑似定格	Possible freeze	静止の候補	정지 의심
+疑似单帧闪变	Possible flash	フラッシュの候補	섬광 의심
+黑帧开始	Black frames	黒フレーム開始	검정 프레임 시작

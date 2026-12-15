@@ -1,13 +1,13 @@
 # 第三方代码与运行组件
 
-此工作区中的构建用于本地开发与验证。PvPlayer 0.7.0 含 Argus 改编代码，Rust 主程序按 GNU Affero General Public License 第 3 版或更高版本提供，不提供担保。上游组件保留原有许可。用户可在该许可条款下复制、修改及再分发组合应用。许可全文随附，便携目录的 source 包含对应播放器源码与构建材料。
+此工作区中的构建用于本地开发与验证。PvPlayer 0.9.0 含 Argus 改编代码，Rust 主程序按 GNU Affero General Public License 第 3 版或更高版本提供，不提供担保。上游组件保留原有许可。用户可在该许可条款下复制、修改及再分发组合应用。许可全文随附，便携目录的 source 包含对应播放器源码与构建材料。
 
 |组件|来源及改动|声明|
 |---|---|---|
 |GPUI Kit|构建工具使用 [gpui-kit 1.0.0](https://github.com/longbridge/gpui-kit/tree/v1.0.0) 提取原生尺寸和图标。Kit 的组件运行时不随播放器加载。|[Apache-2.0](notices/Apache-2.0.txt)|
 |Lucide|[GPUI Kit Assets 1.0.0](https://crates.io/crates/gpui-kit-assets/1.0.0) 中的 Lucide 1.43.0。基于 48 个源符号，保留部分原轮廓，并在 scripts/solid-icons.cjs 中改绘实心版本，转换成原生填充路径。|[随包许可](notices/Lucide.txt)|
 |Ant Design Icons（历史资源，0.8.3 移除未加载的代码，保留许可）|[官方 SVG 源码 7f2516a](https://github.com/ant-design/ant-design-icons/tree/7f2516ac91226d2b41f93b35cb5197c8d94f7189/packages/icons-svg)，@ant-design/icons-svg 4.6.0。提取 47 个 SVG，规范化为三次贝塞尔路径，保留主题和填充规则。|[MIT](notices/AntDesignIcons-MIT.txt)|
-|FFmpeg 命令行程序|[项目与许可](https://ffmpeg.org/legal.html)。本地可选工具，用于音频分析、镜头切分、代理和 PNG 导出。|不随应用分发|
+|FFmpeg 和 ffprobe 独立命令行工具|[Windows x64 LGPL 8.1 发行包](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-15-12-47) 内未修改的 n8.1.4-24-ge1b5b997de。用于分析、检索和导出。[上游源码](https://github.com/FFmpeg/FFmpeg/tree/e1b5b997de) · [构建脚本](https://github.com/FFmpeg-Builds/FFmpeg-Builds) · [固定版本与散列](scripts/ffmpeg.ps1)。|发行包原附 FFmpeg-LICENSE.txt，LGPL v3，运行 ffmpeg -buildconf 查看配置。|
 |Argus contributors|[acddf326](https://github.com/Ray-lea/Argus/tree/acddf326d76863180b2b4ccaf1eb55c910cc7e91)，2026-12-14 提取 Rust 图标动作与缓动函数和测试，移除 GPUI 状态及 RTL 依赖，读取原始主题文件。详见 [移植记录](docs/reuse.md)。|[AGPL-3.0-or-later](notices/Argus-AGPL-3.0.txt)|
 |MetalMPV|[525084e](https://github.com/Fan4Metal/metalmpv/tree/525084ec5af2020199518a8ed234e035e0a7862d/src/mpv)，src/mpv 目录。日志宏改为标准错误输出，接入本地宽字符串转换。|[MIT](notices/MetalMPV-MIT.txt)|
 |FastPlay|[964553f](https://github.com/CalvinSturm/FastPlay/tree/964553f6e25f0a2c769b9a723a48fb37caae7eb2/src/app)，src/app 中的 play_queue 和 media_ext。扩展选择索引、媒体与字幕格式及测试。|[MIT](notices/FastPlay-MIT.txt)|

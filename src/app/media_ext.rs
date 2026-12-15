@@ -17,7 +17,9 @@ use std::path::Path;
 pub const SUPPORTED_MEDIA_EXTENSIONS: &[&str] = &[
     "mp4", "mkv", "avi", "mov", "webm", "wmv", "flv", "m4v", "ts", "mpg", "mpeg", "mp3", "flac",
     "wav", "ogg", "aac", "m4a", "opus", "mxf", "m2ts", "mts", "qt", "vob", "ogv", "rmvb", "3gp",
-    "mka", "wma", "aiff", "alac", "ac3", "m2v", "m2t", "f4v",
+    "mka", "wma", "aiff", "alac", "ac3", "m2v", "m2t", "f4v", "3g2", "asf", "divx", "dv", "hevc",
+    "h264", "h265", "av1", "ivf", "m2p", "mpv", "ogm", "rm", "trp", "eac3", "dts", "ape", "aif",
+    "m4b", "oga", "caf", "wv", "amr", "mp2", "m1v", "tod", "mod", "vro", "mpv2", "m4s",
 ];
 
 pub const SEQUENCE_IMAGES: &[&str] = &[
@@ -98,7 +100,7 @@ mod tests {
         assert_eq!(
             media_dialog_filter_spec(),
             "*.mp4;*.mkv;*.avi;*.mov;*.webm;*.wmv;*.flv;*.m4v;*.ts;*.mpg;*.mpeg;*.mp3;\
-             *.flac;*.wav;*.ogg;*.aac;*.m4a;*.opus;*.mxf;*.m2ts;*.mts;*.qt;*.vob;*.ogv;*.rmvb;*.3gp;*.mka;*.wma;*.aiff;*.alac;*.ac3;*.m2v;*.m2t;*.f4v;*.png;*.exr;*.tif;*.tiff;*.dpx;*.tga;*.jpg;*.jpeg;*.bmp;*.srt;*.ass;*.ssa;*.vtt;*.sub;*.sup"
+             *.flac;*.wav;*.ogg;*.aac;*.m4a;*.opus;*.mxf;*.m2ts;*.mts;*.qt;*.vob;*.ogv;*.rmvb;*.3gp;*.mka;*.wma;*.aiff;*.alac;*.ac3;*.m2v;*.m2t;*.f4v;*.3g2;*.asf;*.divx;*.dv;*.hevc;*.h264;*.h265;*.av1;*.ivf;*.m2p;*.mpv;*.ogm;*.rm;*.trp;*.eac3;*.dts;*.ape;*.aif;*.m4b;*.oga;*.caf;*.wv;*.amr;*.mp2;*.m1v;*.tod;*.mod;*.vro;*.mpv2;*.m4s;*.png;*.exr;*.tif;*.tiff;*.dpx;*.tga;*.jpg;*.jpeg;*.bmp;*.srt;*.ass;*.ssa;*.vtt;*.sub;*.sup"
         );
     }
 }

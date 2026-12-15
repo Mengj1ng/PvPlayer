@@ -73,6 +73,7 @@ pub struct Scopes {
     events: std::collections::VecDeque<Mouse>,
     interaction: Option<Instant>,
     pub single: usize,
+    pan: ZoomPan,
     style: [usize; 4],
     pub frozen: bool,
     pub slow: bool,
@@ -134,6 +135,7 @@ impl Scopes {
         self.interaction = None;
         self.computing = false;
         self.worker = None;
+        self.pan = Default::default();
         self.frozen = false;
         self.pos = None;
         self.failed = false;
@@ -303,6 +305,28 @@ impl App {
         )
     }
     pub(crate) fn dock_mouse(&mut self, msg: u32, w: usize) -> bool {
+        let area = self.hdr_area();
+        let tool = &self.displays.scopes;
+        let state = &mut self.session.scopes;
+        if !state.native() || state.frozen {
+            let pos = tool.view.mouse;
+            let plot = if state.native() {
+                Some(area)
+            } else {
+                tool.view.hits.iter().find_map(|(r, a)| {
+                    (matches!(a, ScopeSelect(_)) && r.3 > 48 && r.hit(pos)).then_some(*r)
+                })
+            };
+            if state.pan.input(msg, w, tool.hwnd, pos, plot) {
+                tool.redraw();
+                return true;
+            }
+            return false;
+        }
+        if msg == WM_MOUSEMOVE {
+            return false;
+        }
+
         let owner = self.displays.scopes.hwnd;
         let mask = match msg {
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP => 1,
@@ -755,6 +779,77 @@ fn glow(buf: &mut [u8], i: usize, color: u32, a: f32) {
     }
 }
 
+#[derive(Default)]
+struct ZoomPan {
+    zone: Option<R>,
+    extra: f32,
+    x: f32,
+    y: f32,
+    last: Option<(i32, i32)>,
+}
+impl ZoomPan {
+    fn bounds(&self, r: R) -> R {
+        if self.zone != Some(r) {
+            return r;
+        }
+        R(
+            r.0 - self.x.round() as i32,
+            r.1 - self.y.round() as i32,
+            (r.2 as f32 * (1. + self.extra)).round() as i32,
+            (r.3 as f32 * (1. + self.extra)).round() as i32,
+        )
+    }
+    fn input(&mut self, msg: u32, w: usize, win: HWND, p: (i32, i32), zone: Option<R>) -> bool {
+        if msg == WM_CAPTURECHANGED {
+            self.last = None;
+            return false;
+        }
+        if matches!(msg, WM_LBUTTONUP | WM_MBUTTONUP) && self.last.take().is_some() {
+            unsafe {
+                ReleaseCapture();
+            }
+            return true;
+        }
+        let Some(r) = (if self.last.is_some() {
+            self.zone
+        } else {
+            zone.filter(|r| r.hit(p))
+        }) else {
+            return false;
+        };
+        match msg {
+            WM_LBUTTONDBLCLK | WM_MBUTTONDBLCLK => *self = Self::default(),
+            WM_MOUSEWHEEL => {
+                if self.zone != Some(r) {
+                    *self = Self {
+                        zone: Some(r),
+                        ..Default::default()
+                    };
+                }
+                let old = 1. + self.extra;
+                self.extra = (old * 1.2f32.powf((w >> 16) as i16 as f32 / 120.) - 1.).clamp(0., 7.);
+                let factor = (self.extra + 1.) / old - 1.;
+                self.x += (self.x + (p.0 - r.0) as f32) * factor;
+                self.y += (self.y + (p.1 - r.1) as f32) * factor;
+            }
+            WM_LBUTTONDOWN | WM_MBUTTONDOWN if self.zone == Some(r) && self.extra > 0. => {
+                self.last = Some(p);
+                unsafe {
+                    SetCapture(win);
+                }
+            }
+            WM_MOUSEMOVE if self.last.is_some() => {
+                let prev = self.last.replace(p).unwrap();
+                self.x -= (p.0 - prev.0) as f32;
+                self.y -= (p.1 - prev.1) as f32;
+            }
+            _ => return false,
+        }
+        self.x = self.x.clamp(0., r.2.max(0) as f32 * self.extra);
+        self.y = self.y.clamp(0., r.3.max(0) as f32 * self.extra);
+        true
+    }
+}
 const TITLES: [&str; 4] = ["亮度波形", "RGB 分量", "矢量图", "直方图"];
 const FLAGS: [&str; 4] = ["Y′", "RGB", "75%", "LOG"];
 impl View {
@@ -772,6 +867,15 @@ impl View {
             col,
             true,
         );
+        if w >= 510 {
+            c.text(
+                R(x + 122, y + 8, w - 306, 28),
+                "滚轮缩放  ·  拖动平移  ·  双击复位",
+                12,
+                c.p.dim,
+                false,
+            );
+        }
         let status = if !s.ready {
             "无信号"
         } else if state.failed {
@@ -813,7 +917,10 @@ impl View {
         if native && let Some(data) = &state.current {
             let (pw, ph) = data.sample.display.pixels();
             c.rect(R(x, y + 42, w, h - 78), 0x191919);
-            c.bitmap(R(x, y + 42, w, h - 78), pw, ph, &data.image[0]);
+            let plot = R(x, y + 42, w, h - 78);
+            c.with_clip(plot, || {
+                c.bitmap(state.pan.bounds(plot), pw, ph, &data.image[0])
+            });
             let label = format!(
                 "A   {}   {}   ·   {}   ·   {}",
                 if data.sample.wide { "2020" } else { "709" },
@@ -913,7 +1020,9 @@ impl View {
                 true,
             );
             if let Some(data) = &state.current {
-                paint_plot(c, data, k, r, self.mouse);
+                c.with_clip(r, || {
+                    paint_plot(c, data, k, state.pan.bounds(r), self.mouse)
+                });
             } else {
                 c.text(
                     R(r.0, r.1 + 10, r.2, r.3 - 16),
@@ -1119,5 +1228,18 @@ proptest::proptest! {
         let mut bins=vec![0.;span*32];
         deposit(&mut bins,(span,32),0,span,level);
         proptest::prop_assert!((bins.iter().sum::<f32>()-span as f32).abs()<0.0001);
+    }
+}
+
+#[cfg(test)]
+proptest::proptest! {
+    #[test]
+    fn zoom_covers_plot_without_moving_header(w in 200i32..3000,h in 120i32..2000,x in 0i32..2000,y in 0i32..1500,steps in 1usize..20){
+        let mut pan=ZoomPan::default();let r=R(12,90,w,h);
+        let p=(12+x%w,90+y%h);
+        for _ in 0..steps{assert!(pan.input(WM_MOUSEWHEEL,120<<16,null_mut(),p,Some(r)));}
+        let z=pan.bounds(r);
+        proptest::prop_assert!(z.0<=r.0&&z.1<=r.1&&z.0+z.2>=r.0+w-1&&z.1+z.3>=r.1+h-1);
+        pan.input(WM_LBUTTONDBLCLK,0,null_mut(),p,Some(r));proptest::prop_assert_eq!(pan.bounds(r),r);
     }
 }

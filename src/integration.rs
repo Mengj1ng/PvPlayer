@@ -53,12 +53,15 @@ struct Transfer {
 }
 const MAGIC: usize = 0x50565037;
 pub fn reuse(paths: &[PathBuf], mode: usize) -> bool {
-    if mode == 0 || paths.is_empty() {
-        return false;
-    }
     unsafe {
         let w = FindWindowW(wide("PvPlayer.Main.1").as_ptr(), std::ptr::null());
         if w.is_null() {
+            return false;
+        }
+        if paths.is_empty() {
+            return IsWindowVisible(w) == 0 && SendMessageW(w, lifecycle::RESTORE, 0, 0) == 1;
+        }
+        if mode == 0 && IsWindowVisible(w) != 0 {
             return false;
         }
         let data = paths
@@ -93,7 +96,7 @@ pub fn reuse(paths: &[PathBuf], mode: usize) -> bool {
 }
 pub unsafe fn accept(l: isize, app: &mut App) -> isize {
     let mode = app.prefs[prefs::instances];
-    if l == 0 || mode == 0 {
+    if l == 0 || mode == 0 && app.life.idle.is_none() {
         return 0;
     }
     let msg = unsafe { &*(l as *const Transfer) };
@@ -116,6 +119,7 @@ pub unsafe fn accept(l: isize, app: &mut App) -> isize {
     {
         return 0;
     }
+    app.wake_window();
     if mode == 2 && app.session.ready {
         app.session.enqueue(paths);
     } else {
@@ -133,22 +137,9 @@ fn version(v: &str) -> Option<[u32; 3]> {
     it.next().is_none().then_some(nums)
 }
 pub fn updates() -> Option<String> {
-    let exe = std::env::split_paths(&std::env::var_os("PATH")?)
-        .filter(|p| p.is_absolute())
-        .map(|p| p.join("gh.exe"))
-        .find(|p| p.is_file())?;
-    let release = std::process::Command::new(exe)
-        .args([
-            "release",
-            "view",
-            "--repo",
-            "Mengj1ng/PvPlayer",
-            "--json",
-            "tagName",
-            "--jq",
-            ".tagName",
-        ])
-        .env("GH_PROMPT_DISABLED", "1")
+    let exe = PathBuf::from(std::env::var_os("SystemRoot")?)
+        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let release=std::process::Command::new(exe).args(["-NoProfile","-NonInteractive","-Command","(Invoke-RestMethod -TimeoutSec 8 -Uri https://api.github.com/repos/Mengj1ng/PvPlayer/releases/latest).tag_name"])
         .creation_flags(0x08000000)
         .output()
         .ok()?;

@@ -159,7 +159,9 @@ pub fn choices(app: &App, a: Action) -> Vec<Item> {
         Alpha => Backdrop::ALL
             .iter()
             .enumerate()
-            .map(|(i, b)| cmd(b.label(), SetBackground(i)).mark(*b == s.back))
+            .map(|(i, b)| {
+                cmd(format!("{}\tAlt+{}", b.label(), i + 1), SetBackground(i)).mark(*b == s.back)
+            })
             .chain([sep(), group("通道与取样", channel_tools(s))])
             .collect(),
         _ => vec![],
@@ -222,7 +224,7 @@ fn channel_tools(s: &Session) -> Vec<Item> {
     }
     for (key, label) in [
         (Composite, "合成"),
-        (AlphaOnly, "仅 Alpha · 灰度"),
+        (AlphaOnly, "仅 Alpha · 灰度\tShift+A"),
         (Rgb, "仅 RGB · 忽略透明度"),
     ] {
         v.push(cmd(label, ChannelView(key)).mark(m.channel == key));
@@ -249,6 +251,23 @@ fn lut_tools(s: &Session) -> Vec<Item> {
 pub fn review(app: &App) -> Vec<Item> {
     let s = &app.session;
     let mut cmp = vec![cmd("选择对比视频 B…\tShift+B", CompareOpen)];
+    let choices = s
+        .queue
+        .items()
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| *i != s.queue.cursor() && crate::library::video(p))
+        .take(50)
+        .map(|(i, p)| {
+            cmd(
+                p.file_name().unwrap_or_default().to_string_lossy(),
+                CompareItem(i),
+            )
+        })
+        .collect::<Vec<_>>();
+    if !choices.is_empty() {
+        cmp.push(group("从播放列表选 B", choices));
+    }
     if let Some(b) = &app.compare {
         use compare::Mode;
         for (mode, label) in [
@@ -266,7 +285,22 @@ pub fn review(app: &App) -> Vec<Item> {
             cmd("结束对比", CompareEnd),
         ]);
     }
+    let mut qc = vec![
+        cmd(
+            if app.qc.running() {
+                "停止扫描"
+            } else {
+                "扫描黑帧、闪帧与定格"
+            },
+            ScanQc,
+        ),
+        cmd("测量最近音峰与当前帧的间隔", SyncPeak),
+    ];
+    for (i, (t, issue)) in app.qc.results.iter().enumerate() {
+        qc.push(cmd(format!("{}   {}", s.st.tc_label(*t), issue), GoQc(i)));
+    }
     let mut notes = vec![
+        cmd("复制当前画面\tCtrl+Shift+C", CopyFrame),
         cmd("添加或编辑当前帧…\tN", AddNote),
         cmd("导出原片帧 · 时码与批注 PNG…", ExportFrame),
     ];
@@ -287,6 +321,15 @@ pub fn review(app: &App) -> Vec<Item> {
         cmd("独立监看窗口\tShift+F9", FloatScope)
             .mark(app.displays.scopes.floating())
             .icon(icons::LINE_CHART),
+        group("素材质检", qc).icon(icons::LINE_CHART),
+        group(
+            "画面缩放与平移",
+            ["100%  ·  复位", "125%", "150%", "200%", "400%", "800%"]
+                .iter()
+                .enumerate()
+                .map(|(i, label)| cmd(*label, Zoom(i)).mark(app.prefs[prefs::video_zoom] == i))
+                .collect(),
+        ),
         group("双片对比", cmp).icon(icons::COLUMN_WIDTH),
         group("通道与取样", channel_tools(s)).icon(icons::GATEWAY),
         group("监看 LUT", lut_tools(s)).icon(icons::BG_COLORS),
@@ -340,6 +383,30 @@ pub fn videos(app: &App) -> Vec<Item> {
                     .mark(t.get("selected").is_some_and(Value::flag)),
             );
         }
+    }
+    if app.session.queue.current().is_some_and(engine::transport) {
+        let st = &app.session.st;
+        if st.editions.len() > 1 {
+            out.push(group(
+                "切换节目",
+                st.editions
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        cmd(
+                            format!(
+                                "节目 {}   {}",
+                                i + 1,
+                                v.get("title").and_then(Value::string).unwrap_or("")
+                            ),
+                            Program(i),
+                        )
+                        .mark(st.edition == i)
+                    })
+                    .collect(),
+            ));
+        }
+        out.push(cmd("TS 兼容模式 · 重新扫描", TsRetry));
     }
     if out.is_empty() {
         out.push(cmd("暂无视频轨", Blank));
@@ -510,7 +577,7 @@ pub fn root(app: &App) -> Vec<Item> {
         cmd("快捷键…", Options(8)).icon(icons::THUNDERBOLT),
         cmd("关于 PvPlayer", About).icon(icons::QUESTION_CIRCLE),
         sep(),
-        cmd("退出\tAlt+F4", Close).icon(icons::POWEROFF),
+        cmd("完全退出", Quit).icon(icons::POWEROFF),
     ]
 }
 // Borderless owned popups. The owner keeps capture and keyboard focus so the
@@ -703,7 +770,7 @@ impl Popup {
             let image = Box::new(Canvas::new(dc, (w, h), scale));
             ReleaseDC(hwnd, dc);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&*image as *const Canvas) as isize);
-            let region = CreateRoundRectRgn(0, 0, w + 1, h + 1, px(26), px(26));
+            let region = CreateRoundRectRgn(0, 0, w + 1, h + 1, px(16), px(16));
             if SetWindowRgn(hwnd, region, 0) == 0 {
                 DeleteObject(region);
             }

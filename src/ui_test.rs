@@ -758,7 +758,23 @@ fn drag_bench(app: &mut App, file: &str) {
             && a.session.st.dur > 0.
             && a.session.st.w > 0
     });
+    let dual = std::env::var_os("PV_PAIR_TEST").is_some();
+    if dual {
+        let r = app.v.viewport();
+        app.receive(
+            vec![app.session.queue.current().unwrap().to_owned()],
+            true,
+            POINT {
+                x: (r.2 as f32 * 0.75 * app.v.scale) as i32,
+                y: (r.mid().1 as f32 * app.v.scale) as i32,
+            },
+        );
+        wait_for(app, |a| a.compare.as_ref().is_some_and(|b| b.synced));
+    }
     render(app, "drag");
+    if dual {
+        assert!(app.v.hits.iter().any(|(_, a)| *a == CompareEnd));
+    }
     let old_title=std::mem::replace(&mut app.session.title,
         "《星海》角色预告片「晨光与星轨」_P1_角色动画与合成审片_第二版_场景003_复核_长文件名测试_1080p60.mp4".into());
     if let Some(out) = std::env::var_os("MPLAYER_TEST_FRAMES") {
@@ -849,6 +865,11 @@ fn drag_bench(app: &mut App, file: &str) {
         let restarts = app.session.restarts - before;
         app.event(WM_LBUTTONUP, 0, point(last));
         wait_for(app, source);
+        if dual {
+            wait_for(app, |a| a.compare.as_ref().unwrap().synced);
+            let b = app.compare.as_ref().unwrap();
+            assert!((b.b.st.time() - app.v.seek).abs() * b.b.st.fps < 0.55);
+        }
         eprintln!(
             "MOTION {file} pass={pass} warm={warm} hits={hits}/120 proxies={proxies} restarts={restarts} release_us={} error_frames={:.4}",
             release.elapsed().as_micros(),
@@ -884,7 +905,12 @@ fn drag_bench(app: &mut App, file: &str) {
         "RANDOM {file} p50_us={} p95_us={} data={samples:?}",
         samples[11], samples[22]
     );
-    if app.session.quick.active() {
+    if dual {
+        assert!(app.session.quick.active() && app.compare.as_ref().unwrap().b.quick.active());
+        app.action(CompareEnd);
+        assert!(app.compare.is_none());
+        app.session.stop();
+    } else if app.session.quick.active() {
         // Holding still must restore the original. Releasing elsewhere cannot
         // promote a preview, and Shift must bypass the automatic proxy.
         app.event(WM_LBUTTONDOWN, 1, point(210));
@@ -1111,6 +1137,8 @@ fn run_hidden(reference: Option<PathBuf>) {
             null_mut(),
         );
         assert!(!hwnd.is_null());
+        let target = drop_zone::register(hwnd).expect("register STA drop target");
+        drop(target);
         let create = Instant::now();
         let mut app = App::create(
             hwnd,
@@ -1484,7 +1512,12 @@ fn run_hidden(reference: Option<PathBuf>) {
         }
         let timer = app.v.hits.iter().find(|p| p.1 == Time).unwrap().0;
         assert!(timer.2 < 400 && timer.3 == 28);
-        assert!(app.v.hits.iter().any(|(r, a)| *a == Pick(0) && r.3 > 40));
+        assert!(
+            app.v
+                .hits
+                .iter()
+                .any(|(r, a)| *a == Pick(0) && (30..=38).contains(&r.3))
+        );
         app.session.queue = original;
         app.session.title = title;
         app.v.tc_mode = 0;
@@ -1714,12 +1747,19 @@ fn run_hidden(reference: Option<PathBuf>) {
             ] {
                 opt[k] = 1;
             }
+            let wave_height = app.v.viewport().3;
             opt[prefs::guides] = 3;
             app.apply_prefs(opt, false);
             wait_for(&mut app, |a| {
                 a.session.use_proxy && !a.session.studio.busy()
             });
             assert_eq!(app.v.deck, 30);
+            assert_eq!(app.v.viewport().3, wave_height);
+            assert!(app.session.studio.peak_near(0.3).is_some());
+            app.shortcut(51, false, false, false, true);
+            assert_eq!(app.session.back, Backdrop::White);
+            app.shortcut(49, false, false, false, true);
+            assert_eq!(app.session.back, Backdrop::Tiles);
             assert!(app.displays.audio.open);
             render(&mut app, "waveform");
             let video_hwnd = app.video;

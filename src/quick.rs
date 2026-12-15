@@ -12,7 +12,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const BUDGET: usize = 160 * 1024 * 1024;
 const REST: Duration = Duration::from_millis(90);
 type Slot = OnceLock<Box<[u8]>>;
 
@@ -38,17 +37,24 @@ impl Buffer {
         }
         self.slots.get(i as usize)?.get().map(Box::as_ref)
     }
-    fn build(&self, file: &Path) -> io::Result<()> {
+    fn build(&self, file: &Path, quality: usize) -> io::Result<()> {
         // Rebase timestamps, then sample on the same grid as Status::snap.
         // For VFR this is a time preview, never the source of a release seek.
         // Size long clips for the fixed byte budget. Never drop alternate frames.
-        let height = match self.slots.len() {
-            0..=3600 => 288,
-            3601..=9000 => 216,
-            _ => 162,
+        let tier = match self.slots.len() {
+            0..=1800 => 0,
+            1801..=3600 => 1,
+            3601..=9000 => 2,
+            _ => 3,
         };
+        let height = [
+            [288, 288, 216, 162],
+            [540, 432, 324, 216],
+            [720, 540, 432, 288],
+        ][quality][tier];
+        let width = height * 16 / 9;
         let filter = format!(
-            "setpts=PTS-STARTPTS,fps={:.8}:start_time=0:round=near,scale=512:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear",
+            "setpts=PTS-STARTPTS,fps={:.8}:start_time=0:round=near,scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic",
             self.fps
         );
         let mut p = Process(
@@ -73,7 +79,7 @@ impl Buffer {
                 .spawn()?,
         );
         let mut input = BufReader::with_capacity(65536, p.0.stdout.take().unwrap());
-        let mut left = BUDGET;
+        let mut left = [160, 256, 384][quality] * 1024 * 1024;
         for slot in &self.slots {
             while self.pause.load(Ordering::Relaxed) && !self.stop.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(32));
@@ -151,6 +157,9 @@ impl Drop for Quick {
     }
 }
 impl Quick {
+    pub fn at(&self, t: f64) -> Option<&[u8]> {
+        self.buffer.as_ref()?.get(t)
+    }
     pub fn active(&self) -> bool {
         self.buffer.is_some()
     }
@@ -206,10 +215,10 @@ impl Quick {
     }
 }
 impl Session {
-    pub fn quick_tick(&mut self, c: prefs::Prefs, single: bool) {
+    pub fn quick_tick(&mut self, c: prefs::Prefs, enabled: bool, secondary_ready: bool) {
         let st = &self.st;
         let file = self.queue.current().filter(|file| {
-            single
+            enabled
                 && self.ready
                 && self.seq.is_none()
                 && c.flag(prefs::quick_mp4)
@@ -255,6 +264,7 @@ impl Session {
             b.pause.store(self.limit_preview(), Ordering::Relaxed);
             if let Some(t) = self.quick.shown {
                 if !self.settled()
+                    || !secondary_ready
                     || st.seeking
                     || (self.scrubbing && self.drag_target() != Some(t))
                 {
@@ -276,6 +286,7 @@ impl Session {
         } else if self.settled() && !self.limit_preview() {
             let buffer = Arc::new(Buffer::new(st.fps, (st.dur * st.fps).round() as usize));
             let file = path.to_owned();
+            let quality = c[prefs::fast_quality];
             self.quick.buffer = Some(buffer.clone());
             // Missing or incompatible FFmpeg leaves empty slots. The normal
             // player handles every miss without waiting for the worker.
@@ -283,7 +294,7 @@ impl Session {
                 .name("mp4-preview".into())
                 .spawn(move || {
                     if file.is_file() {
-                        let _ = buffer.build(&file);
+                        let _ = buffer.build(&file, quality);
                     }
                 });
         }

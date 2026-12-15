@@ -69,6 +69,15 @@ static void ApplyUiScale(float s,bool large=false) {
     st.Colors[ImGuiCol_Header]=ImVec4(.04f,.15f,.35f,1);
     st.Colors[ImGuiCol_HeaderHovered]=ImVec4(.07f,.19f,.4f,1);
     st.Colors[ImGuiCol_SliderGrab]=ImVec4(.28f,.52f,.95f,1);
+    st.FrameRounding=3.f; st.PopupRounding=6.f; st.GrabRounding=3.f;
+    st.FrameBorderSize=st.PopupBorderSize=0;
+    st.Colors[ImGuiCol_WindowBg]=ImVec4(.070f,.084f,.108f,.99f);
+    st.Colors[ImGuiCol_PopupBg]=ImVec4(.100f,.122f,.157f,.99f);
+    st.Colors[ImGuiCol_Border]=ImVec4(.17f,.20f,.25f,1);
+    st.Colors[ImGuiCol_Button]=st.Colors[ImGuiCol_FrameBg]=ImVec4(.13f,.16f,.21f,1);
+    st.Colors[ImGuiCol_ButtonHovered]=st.Colors[ImGuiCol_FrameBgHovered]=ImVec4(.16f,.26f,.40f,1);
+    st.Colors[ImGuiCol_ButtonActive]=st.Colors[ImGuiCol_FrameBgActive]=ImVec4(.067f,.243f,.463f,1);
+    st.Colors[ImGuiCol_SliderGrab]=st.Colors[ImGuiCol_CheckMark]=ImVec4(.54f,.73f,.98f,1);
     st.ScaleAllSizes(s);
     ImGui::GetStyle() = st;
     g_controlsRescale = true;  // ImGuiCond_FirstUseEver won't re-size it, so we do
@@ -99,7 +108,7 @@ static void DrawControlsWindow(float btnX, float btnY) {
         // Continuous quality: 1 = per pixel (default), higher = downsample the
         // source sampling by that factor (for weaker GPUs).
         char qfmt[48];
-        if (g_set.perPixelQuality()) snprintf(qfmt, sizeof(qfmt), pvText("逐像素","per pixel","全画素","픽셀 단위"));
+        if (g_set.perPixelQuality()) snprintf(qfmt, sizeof(qfmt), "%s", pvText("逐像素","per pixel","全画素","픽셀 단위"));
         else snprintf(qfmt, sizeof(qfmt), pvText("分辨率 1/%.2f","1/%.2f resolution","解像度 1/%.2f","해상도 1/%.2f"), g_set.qualityDownsample);
         ImGui::SetNextItemWidth(160 * u);
         if (ImGui::SliderFloat(pvText("采样精度","Quality","サンプリング精度","샘플링 품질"), &g_set.qualityDownsample, 1.0f, 8.0f, qfmt, ImGuiSliderFlags_Logarithmic))
@@ -374,8 +383,8 @@ static void LayoutRects(ImVec2 p0, ImVec2 p1, int count, bool stacked, float spl
     float w = a1.x - a0.x, h = a1.y - a0.y;
     const float pad = 2.0f;
     if (count == 2) {
-        out0[0] = a0;                                   out1[0] = ImVec2(a0.x + w * 0.5f - pad, a1.y);
-        out0[1] = ImVec2(a0.x + w * 0.5f + pad, a0.y);  out1[1] = a1;
+        out0[0] = a0;                                   out1[0] = ImVec2((split>0 ? split:a0.x+w*.5f) - pad, a1.y);
+        out0[1] = ImVec2((split>0 ? split:a0.x+w*.5f) + pad, a0.y);  out1[1] = a1;
     } else {
         float mx = (split > 0.0f) ? split : a0.x + w * 0.5f, my = a0.y + h * 0.5f;
         out0[0] = a0;                          out1[0] = ImVec2(mx - pad, my - pad);

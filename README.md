@@ -1,18 +1,24 @@
 <p align="center"><img alt="PvPlayer 标志" src="assets/PvPlayer.svg" width="76"></p>
 <h1 align="center">PvPlayer</h1>
 <p align="center"><strong>给游戏 PV、动画和视效团队的 Windows 审片播放器</strong></p>
-<p align="center">0.8.5　·　Windows x64　·　Rust + libmpv　·　Mengjing_moe</p>
+<p align="center">0.9.0　·　Windows x64　·　Rust + libmpv　·　Mengjing_moe</p>
 
 <p align="center">
-  <a href="https://github.com/Mengj1ng/PvPlayer/releases/download/v0.8.5/PvPlayer-v0.8.5-win-x64-Setup.exe">下载安装包</a>　·　
-  <a href="https://github.com/Mengj1ng/PvPlayer/releases/download/v0.8.5/PvPlayer-v0.8.5-win-x64.zip">便携版 ZIP</a>　·　
-  <a href="https://github.com/Mengj1ng/PvPlayer/releases/download/v0.8.5/PvPlayer-v0.8.5-win-x64-SHA256.txt">SHA-256</a>　·　
+  <a href="https://github.com/Mengj1ng/PvPlayer/releases/download/v0.9.0/PvPlayer-v0.9.0-win-x64-Setup.exe">下载安装包</a>　·　
+  <a href="https://github.com/Mengj1ng/PvPlayer/releases/download/v0.9.0/PvPlayer-v0.9.0-win-x64.zip">便携版 ZIP</a>　·　
+  <a href="https://github.com/Mengj1ng/PvPlayer/releases/download/v0.9.0/PvPlayer-v0.9.0-win-x64-SHA256.txt">SHA-256</a>　·　
   <a href="CHANGELOG.md">更新记录</a>
 </p>
 
 **刚渲染完一组特效，想知道节奏对不对、透明边缘干不干净、这次改动影响了哪几帧？** PvPlayer 能直接播放编号的 PNG、EXR 和带透明通道的 MOV。你可以在原片上检查边缘，把两个版本叠起来看差异，再把问题帧和时间码一起发给制作同事。整个检查过程都能在本地完成。
 
-<p align="center"><img src="docs/player-0.8.5.png" width="64.7%" alt="PvPlayer 播放合成色彩样片"> <img src="docs/monitor-0.8.5.png" width="33.9%" alt="同步显示的波形、色度图、直方图和矢量图"></p>
+**0.9.0 新增**　把新版本拖到画面左侧可直接替换，拖到右侧就能与原片并排看。文件名结尾的版本号会保留在列表里。按 F8 可查黑帧、闪帧、定格和音画间隔。安装包和便携版都带好音频分析工具。
+
+<p align="center"><img src="docs/setup-0.9.0.png" width="64%" alt="安装向导与内置播放、音频分析和色彩监看组件"><img src="docs/scopes-0.9.0.png" width="32.9%" alt="独立色彩监看窗口"></p>
+
+[这次更新与实测](docs/release-0.9.0.md) · [格式支持范围](docs/formats-0.9.0.md) · [安装与卸载](docs/publishing.md)
+
+<p align="center"><img src="docs/player-0.8.5.png" width="64.7%" alt="PvPlayer 播放合成色彩样片"> <img src="docs/monitor-0.8.5.png" width="32.9%" alt="同步显示的波形、色度图、直方图和矢量图"></p>
 
 *同一时刻的主画面和独立监看窗口。示波器跟随播放，打开后主画面保持原尺寸。*
 
@@ -53,7 +59,7 @@
 
 [完整测试方法与限制](docs/validation-0.8.5.md) · [图像序列与 AE](docs/sequences.md) · [双片对比与批注](docs/studio.md) · [色彩监看](docs/scopes.md) · [安装与文件关联](docs/publishing.md)
 
-普通播放和实时示波器可直接使用。MP4 快速拖动、音频分析、自动切镜及部分导出功能还需安装 FFmpeg。安装包和便携包均未签名，下载后可校验 SHA-256。
+两个版本都包含 FFmpeg、ffprobe、libmpv、监看模块和着色器。安装包和便携包均未签名，下载后可校验 SHA-256。
 
 <details>
 <summary><strong>查看操作方法、快捷键和兼容性说明</strong></summary>
@@ -62,17 +68,17 @@
 
 **图像序列**　打开任意一张编号 PNG 或 EXR，在画面上方点击当前 fps 数值调整帧率。默认 24 fps。切换时重新索引，选择会保存为下次打开序列的默认值。多通道 EXR 可在同一栏切换图层。
 
-**MP4 快速拖动**　默认开启。符合条件的短片会在后台生成低分辨率预览。拖到想看的镜头后，松手或停住约 90 毫秒会请求原片。标有「代理预览」的画面只用于定位，画质检查请等原片恢复。Shift 拖动可绕过自动预览。[缓存条件与实测](docs/validation-0.8.4.md)
+**MP4 快速拖动**　默认开启。符合条件的短片会在后台逐帧生成预览，均衡模式短片最高 960 × 540，高清模式最高 1280 × 720。拖到想看的镜头后，松手或停住约 90 毫秒会请求原片。标有「代理预览」的画面只用于定位，画质检查请等原片恢复。Shift 拖动可绕过自动预览。[双屏实测与限制](docs/release-0.9.0.md)
 
 **F5 → 基本** 可在简体中文、English、日本語、한국어 间切换。按 **Ctrl+B** 切换无边框窗口，按 **Esc** 返回。无边框窗口上沿可拖动。全屏和无边框默认静止 3 秒收起控制栏。
 
 - **F5 → 基本** 选择日常播放、专业审片、色彩监看或音频检查工作区。设置按分类连续滚动。多窗口、复用窗口和追加队列也在这里设置。
 - **F5 → 声音** 选择输出设备、独占、声道、PCM 或数字直通。主轨可调混音、延迟、十段均衡与动态处理。
 - **F8** 可直接开关波形和响度。自动切镜和逐帧代理位于「分析与代理」。代理只服务于拖动，松开后回到源画面。F8 的双片对比新增 RGB 绝对差值。
-- **F5 → 文件关联** 选择格式并在 Windows 中确认默认应用。34 种媒体文件共用播放器图标，右下角的格式名随扩展名变化。不同尺寸的文件缩略图与 Windows 图标缓存会影响实际显示。
-- 代理、音频分析、切镜与批注 PNG 需要本机完整的 FFmpeg 命令行工具，可放在播放器旁或放入 PATH。它与 libmpv 内部使用的解码库分开。普通播放、实时监看和色带不依赖该工具。
+- **F5 → 文件关联** 选择格式并在 Windows 中确认默认应用。64 种媒体扩展名共用播放器图标，右下角的格式名随扩展名变化。不同尺寸的文件缩略图与 Windows 图标缓存会影响实际显示。
+- F5 → 时间线可设置缩略图开关、大小、延时和拖动清晰度。F5 → 基本可选择关闭窗口后退出或保留后台。默认在托盘保留 5 分钟，右键可立即退出。
 
-[安装与私有发布流程](docs/publishing.md) · [旧版性能记录](docs/validation-0.6.md)
+[安装与发布流程](docs/publishing.md) · [旧版性能记录](docs/validation-0.6.md)
 
 ## 第一次播放
 
@@ -125,7 +131,7 @@ MOV 是容器。仅含不透明画面的文件切换底色后不会产生透明�
 
 常用键位按本机 PotPlayer 中文版默认菜单核对。PvPlayer 保留 F8 审片、F9 监看等专用操作，尚未覆盖 PotPlayer 的全部菜单或自定义键位。
 
-**设置保存**　F5 左侧选择分类，右侧更改选项。支持搜索、鼠标滚轮、滚动条与 Page Up / Page Down 连续浏览。外观即时预览，取消时恢复上次应用的主题。“应用”保留窗口，“确定”应用后关闭。Esc 取消尚未应用的更改。Tab 在分类和选项之间切换，方向键选择，空格切换开关。需要重置时选“恢复默认”并点击“应用”。应用会把偏好写入程序同目录的 pvplayer-settings.ini，未保存私人播放记录。同目录中没有新配置时会读取旧版 mplayer-settings.ini 或 luma-settings.ini。请先解压到有写权限的目录。
+**设置保存**　F5 左侧选择分类，右侧更改选项。支持搜索、鼠标滚轮、滚动条与 Page Up / Page Down 连续浏览。外观即时预览，取消时恢复上次应用的主题。“应用”保留窗口，“确定”应用后关闭。Esc 取消尚未应用的更改。Tab 在分类和选项之间切换，方向键选择，空格切换开关。需要重置时选“恢复默认”并点击“应用”。应用会把偏好写入程序同目录的 pvplayer-settings.ini，播放进度默认不保存，开启后在本机按路径散列保存最近 100 项。同目录中没有新配置时会读取旧版 mplayer-settings.ini 或 luma-settings.ini。请先解压到有写权限的目录。
 
 **大文件操作**　F5 → 播放 → 时间线可关闭缩略图，或只在松手时更新主画面。F5 → 滤镜可以改为软件解码，按 Ctrl + Y 重开生效。F7 的亮度、对比度、饱和度和伽马是手动预览修正，核对原始信号时均设为 0。
 

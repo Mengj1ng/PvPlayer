@@ -45,7 +45,7 @@ impl Auxiliary {
     pub(crate) fn running(&self) -> bool {
         self.open && unsafe { IsIconic(self.hwnd) == 0 }
     }
-    pub(super) fn redraw(&self) {
+    pub(crate) fn redraw(&self) {
         if self.running() {
             unsafe {
                 InvalidateRect(self.hwnd, null(), 0);
@@ -510,7 +510,8 @@ impl App {
                     }
                 }
                 WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP
-                | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_MOUSEWHEEL => {
+                | WM_LBUTTONDBLCLK | WM_MBUTTONDBLCLK | WM_MBUTTONDOWN | WM_MBUTTONUP
+                | WM_MOUSEWHEEL => {
                     let (x, y) = xy(l);
                     let mut p = POINT { x, y };
                     if msg == WM_MOUSEWHEEL {

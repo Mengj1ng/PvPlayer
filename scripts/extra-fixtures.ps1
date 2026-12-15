@@ -22,3 +22,5 @@ foreach ($mode in @(@("pq.mp4","hdr10.mp4",16,"smpte2084"),@("hlg.mkv","hlg10.mk
     & $Ffmpeg -n -nostdin -loglevel error -i (Join-Path $Out $mode[0]) -c copy -bsf:v "hevc_metadata=colour_primaries=9:transfer_characteristics=$($mode[2]):matrix_coefficients=9" -color_primaries bt2020 -color_trc $mode[3] -colorspace bt2020nc (Join-Path $Out $mode[1])
     if ($LASTEXITCODE) {throw "Could not apply HEVC VUI"}
 }
+
+& "$PSScriptRoot/transport.ps1" -Ffmpeg $Ffmpeg -Out $Out

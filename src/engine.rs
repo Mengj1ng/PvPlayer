@@ -107,7 +107,19 @@ pub fn player(host: isize, test: bool) -> Result<Mpv, String> {
     Ok(core)
 }
 /// Gate hardware decoding by codec, not container. Preserve software alpha paths.
+pub fn transport(path: &Path) -> bool {
+    path.extension().is_some_and(|e| {
+        matches!(
+            e.to_string_lossy().to_ascii_lowercase().as_str(),
+            "ts" | "mts" | "m2ts" | "m2t" | "trp" | "tod"
+        )
+    })
+}
 pub fn load(m: &Mpv, path: &Path, id: u64) {
+    if transport(path) {
+        m.command(id,&["loadfile",&path.to_string_lossy(),"replace","-1","demuxer-lavf-probesize=16777216,demuxer-lavf-analyzeduration=10,demuxer-lavf-o=scan_all_pmts=yes"]);
+        return;
+    }
     m.command(id, &["loadfile", &path.to_string_lossy(), "replace"]);
 }
 pub fn alpha_format(pix: &str) -> bool {

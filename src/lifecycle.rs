@@ -1,0 +1,382 @@
+//! Window lifetime, opt-in local history, and idle-time work.
+use super::*;
+use std::{
+    fs,
+    hash::{DefaultHasher, Hash, Hasher},
+    path::Path,
+    time::SystemTime,
+};
+pub const TRAY: u32 = WM_APP + 66;
+pub const RESTORE: u32 = WM_APP + 67;
+#[derive(Default)]
+pub struct Lifetime {
+    pub idle: Option<Instant>,
+    generation: u64,
+    tick: Option<Instant>,
+    playing: Option<(u64, f64)>,
+    pending: Option<(u64, f64, bool)>,
+    stamp: Option<(u64, SystemTime)>,
+    change: Option<(u64, SystemTime)>,
+}
+fn path(name: &str) -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.with_file_name(name))
+}
+fn key(p: &Path) -> u64 {
+    let mut h = DefaultHasher::new();
+    p.hash(&mut h);
+    h.finish()
+}
+pub fn startup(on: bool) -> std::io::Result<()> {
+    use windows_sys::Win32::System::Registry::*;
+    let exe = std::env::current_exe()?;
+    unsafe {
+        let mut k = null_mut();
+        let err = RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            wide(r"Software\Microsoft\Windows\CurrentVersion\Run").as_ptr(),
+            0,
+            KEY_SET_VALUE,
+            &mut k,
+        );
+        if err != 0 {
+            return Err(std::io::Error::from_raw_os_error(err as i32));
+        }
+        let name = wide("PvPlayer");
+        let line = wide(format!("\"{}\" --background", exe.display()));
+        let err = if on {
+            RegSetValueExW(
+                k,
+                name.as_ptr(),
+                0,
+                REG_SZ,
+                line.as_ptr().cast(),
+                (line.len() * 2) as u32,
+            )
+        } else {
+            RegDeleteValueW(k, name.as_ptr())
+        };
+        RegCloseKey(k);
+        if err != 0 && (on || err != 2) {
+            return Err(std::io::Error::from_raw_os_error(err as i32));
+        }
+    }
+    Ok(())
+}
+impl App {
+    fn tray(&self, on: bool) -> bool {
+        unsafe {
+            let mut n = NOTIFYICONDATAW {
+                cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: self.win,
+                uID: 1,
+                uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+                uCallbackMessage: TRAY,
+                hIcon: GetClassLongPtrW(self.win, GCLP_HICONSM) as HICON,
+                ..Default::default()
+            };
+            for (a, b) in n
+                .szTip
+                .iter_mut()
+                .zip(wide("PvPlayer   ·   点击打开，右键退出"))
+            {
+                *a = b;
+            }
+            Shell_NotifyIconW(if on { NIM_ADD } else { NIM_DELETE }, &n) != 0
+        }
+    }
+    pub fn close_window(&mut self) {
+        if self.prefs[prefs::warm] == 0 {
+            unsafe {
+                PostQuitMessage(0);
+            }
+        } else {
+            self.sleep_window();
+        }
+    }
+    pub fn sleep_window(&mut self) {
+        if self.life.idle.is_some() {
+            return;
+        }
+        if !self.tray(true) {
+            unsafe { PostQuitMessage(0) };
+            return;
+        }
+        self.save_layout();
+        self.record();
+        self.end_input(false);
+        if self.v.full {
+            self.fullscreen();
+        }
+        if self.v.panel != Panel::None {
+            self.expand_panel(false);
+        }
+        self.qc = Default::default();
+        self.search = Default::default();
+        self.v.query.clear();
+        self.v.matches.clear();
+        self.hide_preview();
+        self.popup = None;
+        self.compare = None;
+        self.session.stop();
+        self.session.queue = pvplayer::app::play_queue::PlayQueue::from_paths([]);
+        self.session.studio = Default::default();
+        self.session.scopes = Default::default();
+        self.session.strip = Default::default();
+        self.preview = Default::default();
+        self.v.panel = Panel::None;
+        self.show_tool(Tool::Scopes, false);
+        self.show_tool(Tool::Audio, false);
+        self.v.banner = None;
+        self.v.hidden = false;
+        self.v.drag = Blank;
+        self.life.idle = Some(Instant::now());
+        unsafe {
+            ReleaseCapture();
+            ShowWindow(self.win, SW_HIDE);
+            SetTimer(self.win, 1, 1000, None);
+        }
+    }
+    pub fn wake_window(&mut self) {
+        if self.life.idle.take().is_some() {
+            self.tray(false);
+            unsafe {
+                self.timer = 16;
+                SetTimer(self.win, 1, 16, None);
+                ShowWindow(self.win, SW_SHOW);
+                SetForegroundWindow(self.win);
+            }
+            self.restore_layout();
+            self.last_move = Instant::now();
+            self.layout();
+            self.refresh();
+        }
+    }
+    pub fn tray_action(&mut self, msg: u32) {
+        if msg == WM_LBUTTONUP {
+            self.wake_window();
+        }
+        if msg == WM_RBUTTONUP {
+            unsafe {
+                let menu = CreatePopupMenu();
+                AppendMenuW(menu, MF_STRING, 1, wide("打开 PvPlayer").as_ptr());
+                AppendMenuW(menu, MF_STRING, 2, wide("完全退出").as_ptr());
+                let mut p = POINT::default();
+                GetCursorPos(&mut p);
+                SetForegroundWindow(self.win);
+                let choice = TrackPopupMenu(
+                    menu,
+                    TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                    p.x,
+                    p.y,
+                    0,
+                    self.win,
+                    null(),
+                );
+                DestroyMenu(menu);
+                match choice {
+                    1 => self.wake_window(),
+                    2 => PostQuitMessage(0),
+                    _ => {}
+                }
+            }
+        }
+    }
+    pub fn shutdown(&mut self) {
+        if self.life.idle.is_some() {
+            self.tray(false);
+        } else {
+            self.save_layout();
+            self.record();
+        }
+    }
+    fn save_layout(&self) {
+        if cfg!(test) || !self.prefs.flag(prefs::remember_layout) || self.v.full {
+            return;
+        }
+        let Some(file) = path("pv-layout.ini") else {
+            return;
+        };
+        let mut lines = String::new();
+        for (win, mode) in [
+            (self.win, 1),
+            self.displays.scopes.layout_record(),
+            self.displays.audio.layout_record(),
+        ] {
+            let mut r = RECT::default();
+            unsafe {
+                if !win.is_null() && IsIconic(win) == 0 {
+                    GetWindowRect(win, &mut r);
+                }
+            }
+            lines += &format!(
+                "{mode} {} {} {} {}\n",
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top
+            );
+        }
+        let _ = fs::write(file, lines);
+    }
+    pub fn restore_layout(&mut self) {
+        if cfg!(test) || !self.prefs.flag(prefs::remember_layout) {
+            return;
+        }
+        let Some(txt) = path("pv-layout.ini").and_then(|p| fs::read_to_string(p).ok()) else {
+            return;
+        };
+        for (i, line) in txt.lines().take(3).enumerate() {
+            let v: Vec<i32> = line
+                .split_whitespace()
+                .filter_map(|v| v.parse().ok())
+                .collect();
+            let &[mode, x, y, w, h] = v.as_slice() else {
+                continue;
+            };
+            let win = if i == 0 {
+                self.win
+            } else {
+                let kind = if i == 1 { Tool::Scopes } else { Tool::Audio };
+                self.show_tool(kind, mode != 0);
+                if mode != 2 {
+                    continue;
+                }
+                self.toggle_attached(kind);
+                if i == 1 {
+                    self.displays.scopes.hwnd
+                } else {
+                    self.displays.audio.hwnd
+                }
+            };
+            unsafe {
+                if (300..=16384).contains(&w)
+                    && (200..=16384).contains(&h)
+                    && !MonitorFromPoint(
+                        POINT {
+                            x: x.saturating_add(40),
+                            y: y.saturating_add(18),
+                        },
+                        MONITOR_DEFAULTTONULL,
+                    )
+                    .is_null()
+                {
+                    SetWindowPos(win, null_mut(), x, y, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
+                }
+            }
+        }
+        self.layout();
+    }
+    fn record(&self) {
+        if cfg!(test) || !self.prefs.flag(prefs::resume_file) {
+            return;
+        }
+        let Some((hash, t)) = self.life.playing else {
+            return;
+        };
+        if let Some(file) = path("pv-progress.ini") {
+            let old = fs::read_to_string(&file).unwrap_or_default();
+            let id = format!("{hash:x} ");
+            let mut rows = if t > 0.5 {
+                format!("{id}{t:.6}\n")
+            } else {
+                String::new()
+            };
+            for row in old.lines().filter(|v| !v.starts_with(&id)).take(99) {
+                rows += row;
+                rows.push('\n');
+            }
+            let _ = fs::write(file, rows);
+        }
+    }
+    pub fn watch(&mut self) {
+        if cfg!(test) || self.life.idle.is_some() {
+            return;
+        }
+        let resume = self.prefs.flag(prefs::resume_file);
+        let follow = self.prefs.flag(prefs::follow_file);
+        if !(resume || follow) {
+            self.life.playing = None;
+            return;
+        }
+        let s = &self.session;
+        if self.life.generation != s.generation {
+            self.record();
+            self.life.playing = None;
+            self.life.stamp = None;
+            self.life.change = None;
+            self.life.generation = s.generation;
+            self.life.tick = None;
+        }
+        let Some(p) = s.queue.current() else { return };
+        if !s.ready || s.scrubbing || !s.settled() || s.st.dur <= 0. {
+            return;
+        }
+        let hash = key(p);
+        if self.life.tick.is_none() && resume && self.life.pending.is_none() {
+            let id = format!("{hash:x} ");
+            self.life.pending = path("pv-progress.ini")
+                .and_then(|p| fs::read_to_string(p).ok())
+                .and_then(|txt| {
+                    txt.lines()
+                        .find_map(|r| r.strip_prefix(&id)?.parse::<f64>().ok())
+                })
+                .map(|t| (hash, t, s.st.pause));
+        }
+        if let Some((id, t, paused)) = self.life.pending.take()
+            && id == hash
+            && (0.0..s.st.dur).contains(&t)
+        {
+            self.session.seek(t);
+            self.session.m.set("pause", &Value::Flag(paused));
+            self.life.tick = Some(Instant::now());
+            return;
+        }
+        self.life.playing = Some((
+            hash,
+            if s.st.eof || s.st.dur - s.st.time() < 0.25 {
+                0.
+            } else {
+                s.st.time()
+            },
+        ));
+        if self
+            .life
+            .tick
+            .is_some_and(|t| t.elapsed().as_millis() < 950)
+        {
+            return;
+        }
+        self.life.tick = Some(Instant::now());
+        if !follow || self.compare.is_some() || p.to_string_lossy().starts_with('\\') {
+            return;
+        }
+        if let Ok(m) = fs::metadata(p)
+            && let Ok(time) = m.modified()
+            && m.len() > 0
+        {
+            let stamp = (m.len(), time);
+            if *self.life.stamp.get_or_insert(stamp) == stamp {
+                self.life.change = None;
+            } else if self.life.change == Some(stamp) {
+                self.life.pending = Some((hash, s.st.time(), s.st.pause));
+                let index = s.queue.cursor();
+                self.session.start(index);
+                self.session.notice = Some("检测到重新渲染，正在恢复播放位置".into());
+            } else {
+                self.life.change = Some(stamp);
+            }
+        }
+    }
+}
+impl displays::tools::Auxiliary {
+    fn layout_record(&self) -> (HWND, i32) {
+        (
+            self.hwnd,
+            if self.floating() {
+                2
+            } else {
+                i32::from(self.open)
+            },
+        )
+    }
+}

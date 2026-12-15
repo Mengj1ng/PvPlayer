@@ -46,7 +46,6 @@ pub fn ffmpeg() -> Option<PathBuf> {
     let dir = std::env::current_exe().ok()?.parent()?.to_owned();
     [
         dir.join("ffmpeg.exe"),
-        PathBuf::from(r"C:\Program Files\Nickvision Parabolic\Release\ffmpeg.exe"),
         PathBuf::from(r"C:\ffmpeg\bin\ffmpeg.exe"),
     ]
     .into_iter()
@@ -403,6 +402,8 @@ pub struct Studio {
     rx: Option<mpsc::Receiver<Msg>>,
     sound: Vec<Audio>,
     wave: Vec<u8>,
+    birth: Option<std::time::Instant>,
+    arriving: std::collections::VecDeque<(usize, Instant)>,
     levels: Vec<Level>,
     cuts: Vec<f64>,
     frames: Option<Proxy>,
@@ -413,6 +414,28 @@ impl Drop for Studio {
     }
 }
 impl Studio {
+    pub fn peak_near(&self, t: f64) -> Option<f64> {
+        let center = (t * 100.).round() as usize;
+        let lo = center.saturating_sub(25);
+        let hi = (center + 26).min(self.wave.len());
+        let (i, _) = self
+            .wave
+            .get(lo..hi)?
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| **v > 3)
+            .max_by_key(|(i, v)| (**v, usize::MAX - (lo + i).abs_diff(center)))?;
+        Some((lo + i) as f64 / 100.)
+    }
+    pub fn reveal(&mut self) {
+        self.birth = Some(std::time::Instant::now());
+    }
+    pub fn growing(&self) -> bool {
+        self.arriving
+            .back()
+            .is_some_and(|(_, t)| t.elapsed().as_millis() < 130)
+            || self.birth.is_some_and(|b| b.elapsed().as_millis() < 330)
+    }
     pub fn busy(&self) -> bool {
         self.rx.is_some()
     }
@@ -444,13 +467,34 @@ impl Studio {
             let pos = |t: f64| (w as f64 * t / s.st.dur).round() as i32;
             c.rect(R(x, cy, w, 1), c.p.track);
             if cfg.flag(prefs::waveform) {
+                let ms = if v.motion {
+                    self.birth
+                        .map_or(400., |b| b.elapsed().as_secs_f32() * 1000.)
+                } else {
+                    400.
+                };
+                let now = Instant::now();
+                let mut recent = self.arriving.iter().peekable();
+                let mut age = 200.;
                 for i in 0..w as usize {
                     let lo = i * bars / w as usize;
                     let hi = ((i + 1) * bars / w as usize)
                         .max(lo + 1)
                         .min(self.wave.len());
                     if let Some(amp) = self.wave.get(lo..hi).and_then(|p| p.iter().max()) {
-                        let h = (*amp as i32 * 12 / 255).max(1);
+                        if v.motion {
+                            while recent.peek().is_some_and(|(idx, _)| *idx <= lo) {
+                                age = now.duration_since(recent.next().unwrap().1).as_secs_f32()
+                                    * 1000.;
+                            }
+                        }
+                        let f = ((ms - 190. * i as f32 / w as f32).min(age) / 125.).clamp(0., 1.);
+                        if f == 0. {
+                            continue;
+                        }
+                        let h = ((*amp as f32 * 12. / 255.).max(1.)
+                            * crate::argus::theme::ease_enter(f))
+                        .round() as i32;
                         c.rect(
                             R(x + i as i32, cy - h, 1, h * 2),
                             if (i as i32) < pos(t) {
@@ -544,6 +588,14 @@ impl Session {
         }
         let mut changed = false;
         let d = &mut self.studio;
+        while d
+            .arriving
+            .front()
+            .is_some_and(|(_, t)| t.elapsed().as_millis() > 130)
+        {
+            d.arriving.pop_front();
+        }
+        let mut batch = true;
         for _ in 0..512 {
             let Some(rx) = &d.rx else { break };
             let msg = match rx.try_recv() {
@@ -555,6 +607,13 @@ impl Session {
             match msg {
                 Msg::Sound(a, w) => {
                     d.sound.push(a);
+                    if d.wave.is_empty() {
+                        d.reveal();
+                    }
+                    if batch && c.flag(prefs::waveform) {
+                        d.arriving.push_back((d.wave.len(), Instant::now()));
+                        batch = false;
+                    }
                     d.wave.extend(w);
                 }
                 Msg::Level(l) => d.levels.push(l),

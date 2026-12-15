@@ -60,10 +60,15 @@ const OBS: &[(&str, i32)] = &[
     ("audio-device-list", MPV_FORMAT_NODE),
     ("audio-params/hr-channels", MPV_FORMAT_STRING),
     ("audio-out-params", MPV_FORMAT_NODE),
+    ("edition-list", MPV_FORMAT_NODE),
+    ("edition", MPV_FORMAT_INT64),
 ];
 #[derive(Default)]
 pub struct Status {
     pub rates: [f64; 2],
+    pub editions: Vec<Value>,
+    pub edition: usize,
+    pub clipboard: Option<crate::inspect::Pixels>,
     pub chapters: Vec<Value>,
     pub pos: f64,
     pub dur: f64,
@@ -200,6 +205,8 @@ impl Status {
         let n = v.double().unwrap_or_default();
         let s = || v.string().unwrap_or_default().to_owned();
         match id {
+            46 => self.editions = v.list().to_vec(),
+            47 => self.edition = n as usize,
             0 => self.pos = n,
             1 => self.dur = n,
             2 => self.pause = v.flag(),
@@ -316,6 +323,8 @@ pub struct Session {
     drag_job: Option<DragJob>,
     pub st: Status,
     pub queue: PlayQueue,
+    pub siblings: Option<std::sync::mpsc::Receiver<PlayQueue>>,
+    ts_retry: bool,
     pub back: Backdrop,
     pub repeat: bool,
     pub continue_playing: bool,
@@ -373,6 +382,8 @@ impl Session {
                 rate: 1.,
                 ..Default::default()
             },
+            siblings: None,
+            ts_retry: false,
             queue: PlayQueue::from_paths([]),
             back: Backdrop::Tiles,
             repeat: false,
@@ -411,8 +422,14 @@ impl Session {
             }
         }
     }
+    pub fn dragging_preview(&self) -> bool {
+        self.scrubbing && self.last_jump.is_none()
+    }
     pub fn drag_target(&self) -> Option<f64> {
-        self.last_jump.map(|(_, t)| t)
+        self.quick
+            .frame()
+            .map(|v| v.0)
+            .or_else(|| self.last_jump.map(|(_, t)| t))
     }
     pub fn scrub(&mut self, t: f64, fine: bool) {
         if !self.scrubbing {
@@ -434,7 +451,7 @@ impl Session {
             };
             // The next poll calls scrub with the latest pointer, even without
             // another mouse event. Don't keep aborting a slow 8K GOP.
-            if target == prev || busy && last.elapsed() < Duration::from_millis(750) {
+            if target == prev || busy && last.elapsed() < Duration::from_millis(95) {
                 return;
             }
         }
@@ -598,7 +615,15 @@ impl Session {
         }
         self.queue = q;
         self.pending_sub = subs;
-        self.start(0)
+        self.start(0);
+        self.siblings = None;
+        let mode = self.audio_cfg[crate::prefs::grouping];
+        if mode > 0
+            && self.queue.len() == 1
+            && let Some(p) = self.queue.current().filter(|p| crate::library::video(p))
+        {
+            self.siblings = Some(crate::library::siblings(p.to_owned(), mode));
+        }
     }
     pub fn start(&mut self, index: usize) {
         if index >= self.queue.len() {
@@ -609,6 +634,8 @@ impl Session {
             return;
         }
         self.scan = None;
+        self.ts_retry = false;
+        self.siblings = None;
         self.clear_sequence();
         self.queue.select(index);
         self.generation += 1;
@@ -670,6 +697,8 @@ impl Session {
         }
     }
     pub fn stop(&mut self) {
+        self.ts_retry = false;
+        self.siblings = None;
         self.clear_sequence();
         self.scan = None;
         self.m.command(1, &["stop"]);
@@ -706,11 +735,37 @@ impl Session {
             self.start(self.queue.cursor())
         }
     }
+    pub fn retry_ts(&mut self) {
+        if let Some(p) = self.queue.current().filter(|p| engine::transport(p)) {
+            self.ts_retry = true;
+            self.loading = true;
+            self.ready = false;
+            self.notice = Some("TS 兼容模式 · 软件解码并重新扫描节目".into());
+            self.m.command(101,&["loadfile",&p.to_string_lossy(),"replace","-1","hwdec=no,demuxer=lavf,demuxer-lavf-format=mpegts,demuxer-lavf-probesize=33554432,demuxer-lavf-analyzeduration=20,demuxer-lavf-o=scan_all_pmts=yes"]);
+        }
+    }
     pub fn poll(&mut self) -> bool {
         let mut changed = self.sequence_poll();
+        if let Some(rx) = &self.siblings
+            && let Ok(q) = rx.try_recv()
+        {
+            self.siblings = None;
+            if self.queue.len() == 1 && q.len() > 1 && q.current() == self.queue.current() {
+                self.queue = q;
+                changed = true;
+            }
+        }
         while let Some(e) = self.m.next_event() {
             changed = true;
             match e {
+                Event::CommandReply {
+                    id: 612, result, ..
+                } => {
+                    self.st.clipboard = crate::inspect::Pixels::read(result);
+                    if self.st.clipboard.is_none() {
+                        self.notice = Some("无法复制该帧".into());
+                    }
+                }
                 Event::CommandReply { id, result, .. } if id >= crate::displays::DELTA => {
                     self.delta = Some((id, crate::inspect::Pixels::read(result)))
                 }
@@ -838,7 +893,11 @@ impl Session {
                     self.loading = false;
                     self.ready = false;
                     self.pending_sub.clear();
-                    self.error = format!("无法播放 · {}", error.unwrap_or_default());
+                    if !self.ts_retry && self.queue.current().is_some_and(engine::transport) {
+                        self.retry_ts();
+                    } else {
+                        self.error = format!("无法播放 · {}", error.unwrap_or_default());
+                    }
                 }
                 Event::CommandReply {
                     id: 101,

@@ -45,6 +45,26 @@
             if (second > 0.0f && first <= 0.0f)      split = std::max(mid, hi - pad - second);
             else if (first > 0.0f && second <= 0.0f) split = std::min(mid, lo + pad + first);
         }
+        static float ratio[2][2] = {};
+        if(count==2||count==4){
+            const float start=stacked?scopeArea0.y:scopeArea0.x;
+            const float end=stacked?area1.y:area1.x;
+            const float span=std::max(1.f,end-start);
+            float& value=ratio[count==4][stacked];
+            if(value>0) split=start+span*value;
+            const float mark=split<0?start+span*.5f:split;
+            ImGui::SetCursorScreenPos(stacked?ImVec2(area0.x,mark-3*u):ImVec2(mark-3*u,scopeArea0.y));
+            ImGui::InvisibleButton("##pv-split",stacked?ImVec2(area1.x-area0.x,6*u):ImVec2(6*u,std::max(1.f,area1.y-scopeArea0.y)));
+            if(ImGui::IsItemHovered()||ImGui::IsItemActive()){
+                ImGui::SetMouseCursor(stacked?ImGuiMouseCursor_ResizeNS:ImGuiMouseCursor_ResizeEW);
+                ImGui::GetWindowDrawList()->AddRectFilled(ImGui::GetItemRectMin(),ImGui::GetItemRectMax(),IM_COL32(117,166,231,140),3*u);
+                if(ImGui::IsMouseDoubleClicked(0))value=0;
+                else if(ImGui::IsItemActive()&&ImGui::IsMouseDragging(0)){
+                    const auto pos=ImGui::GetIO().MousePos;
+                    value=std::clamp(((stacked?pos.y:pos.x)-start)/span,.24f,.76f);
+                }
+            }
+        }
         ImVec2 r0[4], r1[4]; LayoutRects(scopeArea0, area1, count, stacked, split, r0, r1);
         for (int i = 0; i < count; ++i)
         {
@@ -56,7 +76,7 @@
         // Panel borders.
         ImDrawList* dl = ImGui::GetWindowDrawList();
         for (int i = 0; i < count; ++i)
-            dl->AddRect(r0[i], r1[i], IM_COL32(6, 7, 10, 255));
+            dl->AddRect(r0[i], r1[i], IM_COL32(31, 38, 49, 255));
 
         // Per-panel combos sit right of each scope's left label margin (30px
         // for the waveform nit labels) so they never cover the numbers.

@@ -3,6 +3,7 @@ use windows_sys::Win32::UI::Controls::EM_SETSEL;
 pub enum Field {
     Note(u64),
     Offset,
+    Search,
 }
 pub struct Input {
     pub hwnd: HWND,
@@ -65,7 +66,9 @@ impl App {
         if !self.session.ready {
             return;
         }
-        self.session.m.set("pause", &Value::Flag(true));
+        if !matches!(field, Field::Search) {
+            self.session.m.set("pause", &Value::Flag(true));
+        }
         self.v.hidden = false;
         let (text, caption) = match field {
             Field::Note(frame) => (
@@ -77,6 +80,10 @@ impl App {
                     .map(|n| n.text.clone())
                     .unwrap_or_default(),
                 format!("帧 #{frame} 批注    Enter 保存    Esc 取消    清空后保存可删除"),
+            ),
+            Field::Search => (
+                self.v.query.clone(),
+                "播放列表搜索   名称 / 4K / 60fps / hevc   ·   留空清除".into(),
             ),
             Field::Offset => (
                 self.compare
@@ -160,6 +167,10 @@ impl App {
             let n = unsafe { GetWindowTextW(input.hwnd, buf.as_mut_ptr(), buf.len() as i32) };
             let text = String::from_utf16_lossy(&buf[..n as usize]);
             self.session.notice = Some(match input.field {
+                Field::Search => {
+                    self.filter_queue(text);
+                    "已更新列表筛选".into()
+                }
                 Field::Note(frame) => match self.session.notes.update(frame, &text) {
                     Err(e) => format!("批注仅保留在内存 · {e}"),
                     Ok(()) if text.trim().is_empty() => "已删除该帧批注".into(),

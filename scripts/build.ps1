@@ -46,6 +46,7 @@ try {
             Copy-Item -LiteralPath (Join-Path 'samples/charts' $file) -Destination $charts -Force
         }
         Copy-Item $dll,'assets/PvPlayer.ico','README.md','THIRD_PARTY.md' $OutDir -Force
+        & "$PSScriptRoot/ffmpeg.ps1" -OutDir $OutDir
         & "$PSScriptRoot/integration-package.ps1" -OutDir $OutDir
         foreach ($dir in 'notices','docs') {
             $to = Join-Path $OutDir $dir

@@ -56,6 +56,7 @@ fn create(owner: HWND, monitor: bool) -> HWND {
         let class = wide(CLASS);
         let instance = GetModuleHandleW(null());
         RegisterClassW(&WNDCLASSW {
+            style: CS_DBLCLKS,
             lpfnWndProc: Some(display),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             lpszClassName: class.as_ptr(),
@@ -278,6 +279,21 @@ impl App {
             return true;
         }
         if let Some((t, jpeg)) = s.quick.frame() {
+            if let Some(b) = &self.compare {
+                let Some(second) = b.target(s, t).and_then(|at| b.b.quick.at(at)) else {
+                    return false;
+                };
+                let w = area.2 / 2;
+                c.rect(area, 0x06070a);
+                if !c.jpeg(fit(R(0, 0, w, area.3), &s.st), jpeg)
+                    || !c.jpeg(fit(R(w, 0, area.2 - w, area.3), &b.b.st), second)
+                {
+                    s.quick.discard_frame();
+                    return false;
+                }
+                d.drawn = Some(t);
+                return true;
+            }
             let bounds @ R(x, y, w, h) = fit(area, &s.st);
             // Avoid a full-surface clear before a full-surface opaque blit.
             for bar in [

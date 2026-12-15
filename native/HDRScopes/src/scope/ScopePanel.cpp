@@ -83,7 +83,10 @@ void ScopePanel::Draw(int index, const ImVec2& panelP0, const ImVec2& panelP1,
         s.panY[index] += cuy * (s0 - s1);
         s.zoom[index] = z1;
     }
-    if (hov && io.MouseDown[2]) {
+    if (hov && ImGui::IsMouseDoubleClicked(0)) {
+        s.zoom[index]=1.f; s.panX[index]=s.panY[index]=0.f;
+    }
+    if (hov && (io.MouseDown[2] || (io.MouseDown[0] && s.zoom[index]>1.f && !ImGui::IsAnyItemActive()))) {
         float sc = 1.0f / std::max(1.0f, s.zoom[index]);
         s.panX[index] -= io.MouseDelta.x / gw * sc;
         s.panY[index] -= io.MouseDelta.y / gh * sc;

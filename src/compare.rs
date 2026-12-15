@@ -86,6 +86,16 @@ impl Compare {
             speed: 1.,
         })
     }
+    pub fn target(&self, a: &Session, t: f64) -> Option<f64> {
+        let u = &self.b.st;
+        let delta =
+            a.st.timeline()
+                .zip(u.timeline())
+                .and_then(|(x, y)| x.offset_to(y))
+                .unwrap_or_default();
+        let at = t + delta + self.offset as f64 / u.fps;
+        (self.b.ready && u.fps > 0. && at >= -0.00001 && at < u.dur - 0.00001).then(|| u.snap(at))
+    }
     fn sync(&mut self, a: &Session) {
         self.b.poll();
         if self.b.monitor.lut != a.monitor.lut || self.b.monitor.enabled != a.monitor.enabled {
@@ -125,8 +135,12 @@ impl Compare {
                 self.b.m.set("pause", &Value::Flag(true));
                 self.running = false;
             }
-            if self.overlap
+            if self.overlap && !released && a.quick.visible() && a.dragging_preview() {
+                self.last_target = Some(target);
+                self.last_seek = None;
+            } else if self.overlap
                 && (released
+                    || self.last_seek.is_none()
                     || self
                         .last_target
                         .is_none_or(|v| (v - target).abs() * u.fps > 0.4))
@@ -135,6 +149,13 @@ impl Compare {
                 if released {
                     self.b.release_at(pos);
                 } else if !a.use_proxy {
+                    if !self.b.settled()
+                        && self
+                            .last_seek
+                            .is_some_and(|x| x.elapsed() < Duration::from_millis(80))
+                    {
+                        return;
+                    }
                     self.b.drag_seek(pos);
                 }
                 self.last_target = Some(target);

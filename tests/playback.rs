@@ -353,6 +353,10 @@ fn formats() {
         "cineform.mov",
         "ffv1.mkv",
         "h264.ts",
+        "avc-aac.ts",
+        "hevc-ac3.m2ts",
+        "tv.ts",
+        "programs.ts",
         "mpeg2.mpg",
         "mjpeg.avi",
         "wmv2.wmv",
@@ -364,6 +368,19 @@ fn formats() {
             .join(file);
         engine::load(&m, &path, 52);
         wait_frame(&mut m);
+        if matches!(
+            file,
+            "avc-aac.ts" | "hevc-ac3.m2ts" | "tv.ts" | "programs.ts"
+        ) {
+            assert_eq!(prop(&mut m, "audio-params/samplerate"), "48000", "{file}");
+            if file == "programs.ts" {
+                assert_eq!(prop(&mut m, "edition-list/count"), "2");
+                m.set("edition", &Value::Int(1));
+                wait_frame(&mut m);
+                assert_eq!(prop(&mut m, "edition"), "1");
+                assert_eq!(prop(&mut m, "audio-params/samplerate"), "48000");
+            }
+        }
         let props = [
             "video-format",
             "video-params/pixelformat",

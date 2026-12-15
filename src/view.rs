@@ -36,6 +36,15 @@ pub enum Action {
     ChartOpen(usize),
     ScopeSelect(usize),
     CompareOpen,
+    CompareItem(usize),
+    FilterQueue,
+    TsRetry,
+    Zoom(usize),
+    CopyFrame,
+    ScanQc,
+    GoQc(usize),
+    SyncPeak,
+    Program(usize),
     CompareMode(crate::compare::Mode),
     CompareFlip,
     CompareEnd,
@@ -53,6 +62,7 @@ pub enum Action {
     Min,
     Max,
     Close,
+    Quit,
     Screen,
     Play,
     Prev,
@@ -109,6 +119,8 @@ pub enum Panel {
 #[derive(Default)]
 pub struct View {
     pub deck: i32,
+    pub query: String,
+    pub matches: Vec<usize>,
     pub panel_width: i32,
     pub rows_visible: usize,
     pub reveal_current: bool,
@@ -434,6 +446,13 @@ impl View {
                     c.glyph(icons::DOWN, w - XL, top - LG, MD, c.p.accent);
                 }
             } else {
+                let close = R(w - 38, top - 30, 32, 28);
+                self.hits.push((close, CompareEnd));
+                if close.hit(self.mouse) {
+                    c.round(close, 7, c.p.hot);
+                }
+                c.glyph(icons::CLOSE, w - 22, top - 16, 13, c.p.ink);
+                let w = w - 40;
                 let center = (w / 4).clamp(130, 250);
                 let side = (w - center) / 2;
                 for (x, k) in [(12, 0), (w - side + 8, 2)] {
@@ -608,7 +627,7 @@ impl View {
             }
             let left = (1. - theme::ease_enter(self.entry_progress())).max(0.);
             let start = 157 + (left * 13.) as i32;
-            // The title bar has one line. F6 keeps the full, wrapping queue entry.
+            // Title and playlist both use a single line. The queue keeps the suffix.
             c.raw_text(
                 R(start, 0, (end - start - SM).max(0), 46),
                 &s.title,
@@ -705,12 +724,24 @@ impl View {
                 }
                 let items = s.queue.items();
                 let text_w = sw - 72;
-                let available = (vh - 58).max(1);
-                let row_h = |i: usize| {
-                    let name = items[i].file_name().unwrap_or_default().to_string_lossy();
-                    (c.name_height(text_w, &name, MONO) + LG).clamp(40, available.max(40))
+                let search = R(vw + 12, top + 52, sw - 24, 30);
+                self.hits.push((search, FilterQueue));
+                c.round(search, 7, c.p.layer);
+                let full = self.query.is_empty();
+                let text = if full {
+                    "搜索名称、分辨率、帧率、编码   Ctrl+F".into()
+                } else {
+                    format!("{}   ·   {} 项", self.query, self.matches.len())
                 };
-                self.offset = self.offset.min(items.len().saturating_sub(1));
+                c.text(R(vw + 22, top + 52, sw - 44, 30), &text, 12, c.p.dim, false);
+                let count = if full {
+                    items.len()
+                } else {
+                    self.matches.len()
+                };
+                let available = (vh - 93).max(1);
+                let row_h = |_: usize| 38;
+                self.offset = self.offset.min(count.saturating_sub(1));
                 if self.reveal_current && !items.is_empty() {
                     self.reveal_current = false;
                     let mut used = row_h(self.offset);
@@ -723,9 +754,11 @@ impl View {
                         self.offset -= 1;
                     }
                 }
-                let mut y = top + 52;
+                let mut y = top + 87;
                 let mut visible = 0;
-                for (i, p) in items.iter().enumerate().skip(self.offset) {
+                for row in self.offset..count {
+                    let i = if full { row } else { self.matches[row] };
+                    let p = &items[i];
                     let height = row_h(i);
                     if y + height > top + vh - XS {
                         break;
@@ -749,11 +782,11 @@ impl View {
                     visible += 1;
                 }
                 self.rows_visible = visible;
-                if visible < items.len() {
-                    let grip = (available * visible as i32 / items.len() as i32).max(XL);
+                if visible < count {
+                    let grip = (available * visible as i32 / count as i32).max(XL);
                     let offset = ((available - grip) as i64 * self.offset as i64
-                        / (items.len() - visible) as i64) as i32;
-                    c.pill(R(w - 6, top + 52 + offset, 3, grip), c.p.faint);
+                        / (count - visible) as i64) as i32;
+                    c.pill(R(w - 6, top + 87 + offset, 3, grip), c.p.faint);
                 }
             } else {
                 let t = &s.st;
@@ -1234,7 +1267,78 @@ impl View {
                 _ => {}
             });
         }
+        if let Some(digits) = &self.entry {
+            c.round(R(mid - 206, h - 82, 412, 34), 8, c.p.active);
+            c.text(
+                R(mid - 201, h - 82, 402, 34),
+                &format!(
+                    "{}    {:_<width$}    ·    Enter 跳转    Esc 取消",
+                    if self.tc_mode == 2 || !t.timeline().is_some_and(|tc| tc.sourced) {
+                        "片内帧"
+                    } else {
+                        "源时码"
+                    },
+                    digits,
+                    width = if t.fps >= 100. { 9 } else { 8 }
+                ),
+                13,
+                c.p.mint,
+                true,
+            );
+        } else if let Some(sample) = &self.sample {
+            let width = (w - 36).min(800);
+            c.round(R(mid - width / 2, h - 82, width, 35), 10, c.p.layer);
+            c.text(
+                R(mid - width / 2 + 8, h - 82, width - 16, 35),
+                sample,
+                13,
+                c.p.ink,
+                true,
+            );
+        } else if let Some(text) = note_tip {
+            let x = (self.mouse.0 - 125).clamp(12, (w - 262).max(12));
+            c.round(R(x, h - 82, 250, 30), 9, c.p.active);
+            c.text(R(x + 10, h - 82, 230, 30), text, 13, c.p.ink, false);
+        } else if let Some((s, at)) = &self.toast {
+            let exit = if self.motion {
+                theme::ease_in((at.elapsed().as_secs_f32() - 1.43) / 0.17)
+            } else {
+                0.
+            };
+            c.round(
+                R(mid - 185, h - 82, 370, 34),
+                8,
+                blend(c.p.hot, c.p.bar, exit),
+            );
+            c.text(
+                R(mid - 179, h - 82, 358, 34),
+                s,
+                13,
+                blend(c.p.ink, c.p.bar, exit),
+                true,
+            );
+        }
+    }
+    pub fn hint(&self) -> Option<(R, &'static str)> {
+        use Action::*;
+        if !self.tips
+            || self.hidden
+            || self.entry.is_some()
+            || self.drag != Blank
+            || self.hover?.elapsed().as_millis() < 360
+        {
+            return None;
+        }
         let tip = match self.hit() {
+            CompareEnd => "关闭对比  Esc",
+            Pin => "窗口置顶  Ctrl+T",
+            Min => "最小化",
+            Max => "最大化 / 还原",
+            Close => "关闭窗口",
+            Menu => "主菜单",
+            Folder => "打开文件夹  F2",
+            Color => "色彩管理",
+            Volume => "音量",
             Stop => "关闭播放  F4",
             Options(_) => "选项  F5",
             Open => "打开文件  F3",
@@ -1262,64 +1366,7 @@ impl View {
             Play => "播放 / 暂停  Space",
             _ => "",
         };
-        if let Some(digits) = &self.entry {
-            c.round(R(mid - 206, h - 93, 412, 34), 8, c.p.active);
-            c.text(
-                R(mid - 201, h - 93, 402, 34),
-                &format!(
-                    "{}    {:_<width$}    ·    Enter 跳转    Esc 取消",
-                    if self.tc_mode == 2 || !t.timeline().is_some_and(|tc| tc.sourced) {
-                        "片内帧"
-                    } else {
-                        "源时码"
-                    },
-                    digits,
-                    width = if t.fps >= 100. { 9 } else { 8 }
-                ),
-                13,
-                c.p.mint,
-                true,
-            );
-        } else if let Some(sample) = &self.sample {
-            let width = (w - 36).min(800);
-            c.round(R(mid - width / 2, h - 94, width, 35), 10, c.p.layer);
-            c.text(
-                R(mid - width / 2 + 8, h - 94, width - 16, 35),
-                sample,
-                13,
-                c.p.ink,
-                true,
-            );
-        } else if let Some(text) = note_tip {
-            let x = (self.mouse.0 - 125).clamp(12, (w - 262).max(12));
-            c.round(R(x, h - 94, 250, 30), 9, c.p.active);
-            c.text(R(x + 10, h - 94, 230, 30), text, 13, c.p.ink, false);
-        } else if let Some((s, at)) = &self.toast {
-            let exit = if self.motion {
-                theme::ease_in((at.elapsed().as_secs_f32() - 1.43) / 0.17)
-            } else {
-                0.
-            };
-            c.round(
-                R(mid - 185, h - 93, 370, 34),
-                8,
-                blend(c.p.hot, c.p.bar, exit),
-            );
-            c.text(
-                R(mid - 179, h - 93, 358, 34),
-                s,
-                13,
-                blend(c.p.ink, c.p.bar, exit),
-                true,
-            );
-        } else if self.tips
-            && !tip.is_empty()
-            && self.drag == Blank
-            && self.hover.is_some_and(|at| at.elapsed().as_millis() > 380)
-        {
-            let x = (self.mouse.0 - 68).clamp(pad, (w - 136 - pad).max(pad));
-            c.round(R(x, h - 93, 136, 30), 7, c.p.hot);
-            c.text(R(x, h - 93, 136, 30), tip, 12, c.p.ink, true)
-        }
+        let (r, _) = self.hits.iter().rev().find(|(r, _)| r.hit(self.mouse))?;
+        (!tip.is_empty()).then_some((*r, tip))
     }
 }

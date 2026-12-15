@@ -88,7 +88,7 @@ settings! {
     compact,0,"设置密度","适应小尺寸屏幕",&["紧凑","宽松"],0;
     workspace,0,"工作区","打开面板与辅助工具的组合",&["日常播放","专业审片","色彩监看","音频检查"],0;
     instances,0,"新文件打开方式","从资源管理器启动时",&["多窗口","复用窗口","添加到队列"],0;
-    updates,0,"启动检查更新","私有仓库需已登录的 GitHub CLI",&[],0;
+    updates,0,"启动检查更新","从 GitHub 公开发行页读取版本信息",&[],0;
     checknow,0,"检查新版本","打开项目的最新版本页面",&["GitHub Releases"],0;
     offset_ms,7,"精细同步","输入 −5000 至 5000 毫秒，叠加至声音延迟",&["0 ms"],0;
     bitstream,7,"数字直通","直通时旁路混音和均衡器，需兼容设备",&["PCM","AC3 / DTS","HDMI 高清"],0;
@@ -149,7 +149,7 @@ settings! {
     peak_detect,6,"HDR 动态峰值检测","开启可能增加 GPU 开销",&["自动","开","关"],0;
     bits,6,"抖动目标位深","按显示链路选择输出位深",&["自动","8 bit","10 bit","关闭"],0;
     hdr_white,6,"HDR10 峰值亮度","仅适用于 HDR10 输出，单位 nit",&["1000","400","600","1500","2000","4000"],0;
-    video_zoom,6,"画面缩放","只改变显示比例，可能裁切画面",&["100%","125%","150%","200%"],0;
+    video_zoom,6,"画面缩放","只改变显示比例，可能裁切画面",&["100%","125%","150%","200%","400%","800%"],0;
     pan_fit,6,"填满画面","保持比例，按需裁掉画面边缘",&[],0;
     video_range,6,"显示输出范围","桌面通常使用全范围 RGB",&["自动","全范围","有限"],0;
     endpoint,7,"输出设备","按设备 ID 记忆，支持热插拔",&["系统默认"],0;
@@ -171,7 +171,16 @@ settings! {
     scope_aa,10,"示波器平滑","播放时抗锯齿质量，暂停使用高质量",&["性能","均衡","精细"],1;
     scope_light,10,"示波器文字大小","按屏幕 DPI 原生绘制",&["标准","较大"],0;
     pitch,7,"变速保持音调","改变播放速度时修正音调",&[],1;
-    quick_mp4,3,"MP4 快速拖动","短片预览最多使用 160 MB，需 FFmpeg",&[],1;
+    grouping,2,"同目录视频","单独打开时按文件名及版本号归组",&["仅当前","同名与版本","全部视频"],1;
+    fast_quality,3,"拖动清晰度","按帧数调节，每路上限 160 / 256 / 384 MiB",&["节省内存","均衡","高清"],1;
+    thumb_size,3,"预览尺寸","时间线悬停窗口宽度",&["224","320","448"],1;
+    thumb_delay,3,"预览延时","拖动时不等待",&["立即","120 ms","250 ms"],0;
+    warm,0,"关闭窗口后","驻留时从托盘可完全退出",&["直接退出","保留 5 分钟","常驻托盘"],1;
+    autorun,0,"登录时在后台启动","只在当前用户登录时生效",&[],0;
+    remember_layout,0,"记住工作区","恢复窗口位置及监看、响度面板",&[],1;
+    resume_file,2,"记住播放位置","仅在本机保存最近文件的进度",&[],0;
+    follow_file,10,"跟随重新渲染","检测到当前素材更新时恢复到同一位置",&[],0;
+    quick_mp4,3,"MP4 快速拖动","短片后台逐帧生成，松手精确回到原片",&[],1;
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Prefs([usize; FIELDS.len()], u64, [u8; 12], i32);
@@ -470,7 +479,20 @@ impl App {
         locale::select(cfg[language]);
         self.v.frameless = cfg.flag(frameless);
         draw::set_font(cfg[ui_size]);
-        self.v.deck = studio::Studio::height(cfg);
+        let height = studio::Studio::height(cfg);
+        if !first && height != self.v.deck {
+            self.resize_deck(height - self.v.deck);
+        }
+        self.v.deck = height;
+        if cfg[fast_quality] != old[fast_quality] {
+            self.session.quick = Default::default();
+            if let Some(b) = &mut self.compare {
+                b.b.quick = Default::default();
+            }
+        }
+        if !old.flag(waveform) && cfg.flag(waveform) {
+            self.session.studio.reveal();
+        }
         self.prefs = cfg;
         let changed = |k| {
             if first {
@@ -479,6 +501,16 @@ impl App {
                 cfg[k] != old[k]
             }
         };
+        if !first
+            && changed(autorun)
+            && !cfg!(test)
+            && let Err(e) = crate::lifecycle::startup(cfg.flag(autorun))
+        {
+            self.session.notice = Some(format!("登录启动设置失败 · {e}"));
+        }
+        if changed(video_zoom) {
+            self.reset_pan();
+        }
         if changed(workspace) {
             self.show_tool(Tool::Scopes, cfg[workspace] == 2);
         }
@@ -673,7 +705,7 @@ impl App {
             (
                 video_zoom,
                 "video-zoom",
-                &["0", "0.321928", "0.584963", "1"],
+                &["0", "0.321928", "0.584963", "1", "2", "3"],
             ),
             (pan_fit, "panscan", &["0", "1"]),
         ] {

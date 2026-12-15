@@ -55,12 +55,8 @@ try{
     $hasOrigin=(git remote) -contains 'origin'
     if($hasOrigin -and ((git remote get-url origin) -ne $url -or (git remote get-url --push origin) -ne $url)){throw 'Unexpected origin'}
     $visibility=gh repo view $repo --json visibility --jq .visibility 2>$null
-    if($LASTEXITCODE){
-        & gh repo create $repo --private --description 'PvPlayer | Windows x64 video player and review tools in Rust'
-        if($LASTEXITCODE){throw 'Cannot create private repo'}
-        $visibility=gh repo view $repo --json visibility --jq .visibility
-    }
-    if($visibility -ne 'PRIVATE'){throw 'Private repository required'}
+    if($LASTEXITCODE){throw "Cannot verify GitHub visibility"}
+    if($visibility -ne 'PUBLIC' -or $repo -ne 'Mengj1ng/PvPlayer'){throw 'Expected the public Mengj1ng/PvPlayer repository'}
     if(!$hasOrigin){git remote add origin $url;if($LASTEXITCODE){throw 'Cannot add origin'}}
     if(!$tagged){git tag -a $tag -m "PvPlayer $tag";if($LASTEXITCODE){throw 'Cannot tag release'}}
     git push --atomic --set-upstream origin main "refs/tags/$tag"

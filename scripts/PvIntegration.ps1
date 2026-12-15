@@ -1,4 +1,4 @@
-﻿param([ValidateSet('Manage','Check','Repair','Unregister')][string]$Task='Manage')
+﻿param([ValidateSet('Manage','Check','Repair','Register','Unregister')][string]$Task='Manage',[string]$Formats='')
 $ErrorActionPreference='Stop'
 $exe=Join-Path $PSScriptRoot 'PvPlayer.exe'
 $types=@(Get-Content -LiteralPath "$PSScriptRoot\icons\formats.txt" -Encoding ASCII)
@@ -57,6 +57,11 @@ function Save-PvFormats([string[]]$Chosen){
     Add-Type -Namespace Pv -Name Shell -MemberDefinition '[System.Runtime.InteropServices.DllImport("shell32.dll")] public static extern void SHChangeNotify(int id, uint flags, System.IntPtr a, System.IntPtr b);'
     [Pv.Shell]::SHChangeNotify(0x8000000,0,[IntPtr]::Zero,[IntPtr]::Zero)
 }
+if($Task -eq 'Register'){
+    $requested=$Formats -split ','
+    Save-PvFormats @($types|Where-Object {$_ -in $requested -or $_ -in $old})
+    return
+}
 if($Task -eq 'Repair'){Save-PvFormats $old;return}
 if($Task -eq 'Unregister'){Save-PvFormats @();return}
 Add-Type -AssemblyName System.Windows.Forms
@@ -91,7 +96,7 @@ function New-PvButton($X,$Width,$Title,$Event){
     $form.Controls.Add($btn)
     return $btn
 }
-$audio='mp3','flac','wav','ogg','aac','m4a','opus','mka','wma','aiff','alac','ac3'
+$audio='mp3','flac','wav','ogg','aac','m4a','opus','mka','wma','aiff','alac','ac3','eac3','dts','ape','aif','m4b','oga','caf','wv','amr','mp2'
 [void](New-PvButton 20 78 '视频' {for($k=0;$k -lt $types.Count;$k++){$list.SetItemChecked($k,$types[$k] -notin $audio)}})
 [void](New-PvButton 104 78 '音频' {for($k=0;$k -lt $types.Count;$k++){$list.SetItemChecked($k,$types[$k] -in $audio)}})
 [void](New-PvButton 188 78 '全选' {for($k=0;$k -lt $types.Count;$k++){$list.SetItemChecked($k,$true)}})
@@ -100,7 +105,8 @@ $ok=New-PvButton 382 178 '应用并打开默认应用' {
     try{
         $chosen=@($list.CheckedIndices|ForEach-Object {$types[$_]})
         Save-PvFormats $chosen
-        Start-Process 'ms-settings:defaultapps?registeredAppUser=PvPlayer'
+        $uri=if([Environment]::OSVersion.Version.Build -ge 22000){'ms-settings:defaultapps?registeredAppUser=PvPlayer'}else{'ms-settings:defaultapps'}
+        Start-Process $uri
         $form.Close()
     }catch{[void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'PvPlayer')}
 }

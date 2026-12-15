@@ -251,7 +251,7 @@ fn make_scaled(path: &Path, strip: bool) -> Option<Mpv> {
                 if strip {
                     "lavfi=[scale=96:54:force_original_aspect_ratio=decrease:flags=area]"
                 } else {
-                    "lavfi=[scale=224:126:force_original_aspect_ratio=decrease:flags=fast_bilinear]"
+                    "lavfi=[scale=448:252:force_original_aspect_ratio=decrease:flags=fast_bilinear]"
                 },
             ),
         ],
@@ -284,8 +284,8 @@ fn get_frame(m: &mut Mpv, t: f64, exact: bool) -> Option<Image> {
     let Value::Bytes(bytes) = result.get("data")? else {
         return None;
     };
-    if !(1..=224).contains(&width)
-        || !(1..=126).contains(&height)
+    if !(1..=448).contains(&width)
+        || !(1..=252).contains(&height)
         || stride < width * 4
         || stride.checked_mul(height)? > bytes.len()
     {
@@ -561,7 +561,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(8));
             }
             let img = p.image().unwrap();
-            assert_eq!(img.pixels.len(), 224 * 126 * 4);
+            assert_eq!(img.pixels.len(), 448 * 252 * 4);
             assert!(img.pixels.iter().any(|b| *b > 160));
             eprintln!("preview {name} {:?}", start.elapsed());
             p.request(&path, 2.3, 3.);

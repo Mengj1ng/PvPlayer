@@ -87,6 +87,14 @@ impl R {
         (self.0 + self.2 / 2, self.1 + self.3 / 2)
     }
 }
+fn compact_radius(side: i32, requested: i32) -> i32 {
+    requested.min(match side {
+        ..=24 => 3,
+        25..=32 => 4,
+        33..=40 => 5,
+        _ => 6,
+    })
+}
 pub struct Canvas {
     pub p: Palette,
     dc: HDC,
@@ -219,7 +227,26 @@ impl Canvas {
         if w <= 0 || h <= 0 {
             return;
         }
-        let a = (r as f32 * 1.36).min(w.min(h) as f32 / 2.);
+        let side = w.min(h);
+        // Compact controls use circular corners. Preserve true caps for slider
+        // stems and indicators, and continuous curvature on large surfaces.
+        if (16..=56).contains(&side) && r > 0 {
+            let radius = compact_radius(side, r) as f32;
+            self.fill(c, |brush| unsafe {
+                let mut path = null_mut();
+                GdipCreatePath(FillModeWinding, &mut path);
+                let d = 2. * radius;
+                let (l, t, b, right) = (x as f32, y as f32, (y + h) as f32 - d, (x + w) as f32 - d);
+                for (a, b, angle) in [(l, t, 180.), (right, t, 270.), (right, b, 0.), (l, b, 90.)] {
+                    GdipAddPathArc(path, a, b, d, d, angle, 90.);
+                }
+                GdipClosePathFigure(path);
+                GdipFillPath(self.g, brush, path);
+                GdipDeletePath(path);
+            });
+            return;
+        }
+        let a = (r as f32 * 1.36).min(side as f32 / 2.);
         if a < 0.5 {
             return self.rect(R(x, y, w, h), c);
         }
@@ -350,17 +377,19 @@ impl Canvas {
         };
         self.label(R(0, 0, 3600, 48), text, (size, role), 0, 3)
     }
-    pub fn name_height(&self, width: i32, text: &str, size: i32) -> i32 {
-        self.label(
-            R(0, 0, width, 240),
-            text,
-            (size, Self::name_role(text)),
-            0,
-            4,
-        )
-    }
     pub fn name(&self, r: R, text: &str, size: i32, c: u32) {
-        self.label(r, text, (size, Self::name_role(text)), c, 2);
+        if self.text_width(text, size, false) <= r.2 {
+            self.raw_text(r, text, size, c, false);
+            return;
+        }
+        let mut cuts: Vec<_> = text.char_indices().map(|x| x.0).collect();
+        cuts.push(text.len());
+        let i = cuts.partition_point(|&offset| {
+            self.text_width(&format!("…{}", &text[offset..]), size, false) > r.2
+        });
+        if let Some(&offset) = cuts.get(i) {
+            self.raw_text(r, &format!("…{}", &text[offset..]), size, c, false);
+        }
     }
     // Mode 0/1 draw a single line, 2 wraps, 3/4 measure width/wrapped height.
     fn label(
@@ -545,8 +574,8 @@ impl Canvas {
             zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions},
         };
         let options = DecoderOptions::default()
-            .set_max_width(960)
-            .set_max_height(540)
+            .set_max_width(1280)
+            .set_max_height(720)
             .jpeg_set_out_colorspace(ColorSpace::RGBA);
         let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
         if decoder.decode_headers().is_err() {
@@ -556,7 +585,7 @@ impl Canvas {
             return false;
         };
         let (w, h) = (info.width as i32, info.height as i32);
-        if w <= 0 || h <= 0 || w > 960 || h > 540 {
+        if w <= 0 || h <= 0 || w > 1280 || h > 720 {
             return false;
         }
         let mut pixels = self.proxy_pixels.borrow_mut();
@@ -572,9 +601,32 @@ impl Canvas {
         }
         self.stretch(r, w, h, &pixels, COLORONCOLOR)
     }
-    pub fn image(&self, img: &crate::preview::Image) {
+    pub fn image(&self, img: &crate::preview::Image, width: i32, height: i32) {
         let (w, h) = (img.width, img.height);
-        self.bitmap(R(118 - w / 2, 69 - h / 2, w, h), w, h, &img.pixels)
+        let factor = (width as f32 / w as f32).min(height as f32 / h as f32);
+        let (iw, ih) = ((w as f32 * factor) as i32, (h as f32 * factor) as i32);
+        self.bitmap(
+            R(6 + (width - iw) / 2, 6 + (height - ih) / 2, iw, ih),
+            w,
+            h,
+            &img.pixels,
+        )
+    }
+    pub fn with_clip(&self, r: R, paint: impl FnOnce()) {
+        unsafe {
+            GdipFlush(self.g, FlushIntentionSync);
+            let state = SaveDC(self.dc);
+            if state == 0 {
+                return;
+            }
+            let f = |x: i32| (x as f32 * self.scale).round() as i32;
+            IntersectClipRect(self.dc, f(r.0), f(r.1), f(r.0 + r.2), f(r.1 + r.3));
+            GdipSetClipRectI(self.g, r.0, r.1, r.2, r.3, CombineModeIntersect);
+            paint();
+            GdipFlush(self.g, FlushIntentionSync);
+            GdipResetClip(self.g);
+            RestoreDC(self.dc, state);
+        }
     }
     pub fn clipped_bitmap(&self, r: R, width: i32, pixels: &[u8]) {
         let f = |v| (v as f32 * self.scale).round() as i32;
@@ -761,5 +813,15 @@ fn icon_weight_follows_display_scale() {
             weights.iter().all(|v| (1.38..=1.85).contains(v)),
             "icons too thin or heavy at DPI {weights:?}"
         );
+    }
+}
+
+#[test]
+fn compact_controls_respect_their_short_edge() {
+    for side in 16..=56 {
+        for r in 1..=16 {
+            let n = compact_radius(side, r);
+            assert!(n <= r && n <= 6 && n * 5 <= side);
+        }
     }
 }

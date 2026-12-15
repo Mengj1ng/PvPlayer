@@ -3,6 +3,7 @@ mod argus;
 mod compare;
 mod displays;
 mod draw;
+mod drop_zone;
 mod health;
 mod input;
 mod inspect;
@@ -19,8 +20,11 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 mod layers;
+mod library;
+mod lifecycle;
 mod locale;
 mod preview;
+mod review_tools;
 mod sequence;
 mod session;
 mod studio;
@@ -121,6 +125,9 @@ fn motion_allowed() -> bool {
 const WAKE: u32 = WM_APP + 101;
 const MOUSE_LEAVE: u32 = 0x02a3;
 struct App {
+    life: lifecycle::Lifetime,
+    qc: review_tools::Quality,
+    pan: review_tools::Pan,
     jobs: (
         std::sync::mpsc::Sender<String>,
         std::sync::mpsc::Receiver<String>,
@@ -138,6 +145,10 @@ struct App {
     woken: Arc<AtomicBool>,
     timer: u32,
     tooltip_shown: bool,
+    tooltip: Option<(&'static str, i32)>,
+    dropping: Option<(R, bool)>,
+    extension: i32,
+    search: library::Search,
     fine: Option<(i32, f64)>,
     win: HWND,
     video: HWND,
@@ -210,16 +221,14 @@ fn select_files(win: HWND) -> Vec<PathBuf> {
 }
 fn dropped(h: HDROP) -> Vec<PathBuf> {
     unsafe {
-        let paths = (0..DragQueryFileW(h, u32::MAX, null_mut(), 0))
+        (0..DragQueryFileW(h, u32::MAX, null_mut(), 0))
             .map(|i| {
                 let n = DragQueryFileW(h, i, null_mut(), 0);
                 let mut data = vec![0u16; n as usize + 1];
                 DragQueryFileW(h, i, data.as_mut_ptr(), n + 1);
                 PathBuf::from(OsString::from_wide(&data[..n as usize]))
             })
-            .collect();
-        DragFinish(h);
-        paths
+            .collect()
     }
 }
 fn select_folder(owner: HWND) -> Vec<PathBuf> {
@@ -292,6 +301,9 @@ impl App {
             }
         });
         let mut app = Self {
+            life: Default::default(),
+            qc: Default::default(),
+            pan: Default::default(),
             jobs: std::sync::mpsc::channel(),
             displays: Default::default(),
             compare: None,
@@ -306,6 +318,10 @@ impl App {
             woken,
             timer: 0,
             tooltip_shown: false,
+            tooltip: None,
+            dropping: None,
+            extension: 0,
+            search: Default::default(),
             fine: None,
             win,
             video,
@@ -356,7 +372,12 @@ impl App {
             let overlay = self.v.panel == Panel::Queue
                 && self.compare.is_none()
                 && (self.panel_growth.is_none() || self.v.full || self.v.maximized);
-            let clip = if overlay {
+            let cover = self.v.deck > 0
+                && self.compare.is_none()
+                && !self.v.full
+                && !self.v.frameless
+                && (self.v.maximized || self.extension == 0);
+            let clip = if overlay || cover {
                 Some((r.2, r.3.max(1)))
             } else {
                 ((self.v.full || self.v.frameless)
@@ -374,7 +395,14 @@ impl App {
                     DeleteObject(region);
                 }
             }
-            let r = if overlay {
+            let r = if cover {
+                R(
+                    0,
+                    r.1,
+                    if overlay { rect.right } else { r.2 },
+                    r.3 + px(self.v.deck),
+                )
+            } else if overlay {
                 R(0, r.1, rect.right, r.3)
             } else if clip.is_some() {
                 R(0, r.1, r.2, rect.bottom - r.1)
@@ -437,11 +465,86 @@ impl App {
             EndPaint(self.win, &ps);
         }
     }
+    fn resize_deck(&mut self, delta: i32) {
+        unsafe {
+            if self.v.full || IsZoomed(self.win) != 0 || IsIconic(self.win) != 0 {
+                return;
+            }
+            let mut r = RECT::default();
+            GetWindowRect(self.win, &mut r);
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            GetMonitorInfoW(
+                MonitorFromWindow(self.win, MONITOR_DEFAULTTONEAREST),
+                &mut info,
+            );
+            let extra = if delta > 0 {
+                (delta as f32 * self.v.scale).round() as i32
+            } else {
+                -self.extension
+            };
+            if extra == 0 {
+                return;
+            }
+            let y = r.top - (r.bottom + extra - info.rcWork.bottom).max(0);
+            if y >= info.rcWork.top
+                && SetWindowPos(
+                    self.win,
+                    null_mut(),
+                    r.left,
+                    y,
+                    r.right - r.left,
+                    r.bottom - r.top + extra,
+                    SWP_NOACTIVATE | SWP_NOZORDER,
+                ) != 0
+            {
+                self.extension += extra;
+            }
+        }
+    }
+    fn thumb_width(&self) -> i32 {
+        [224, 320, 448][self.prefs[prefs::thumb_size]]
+            .min(self.v.w - 28)
+            .max(160)
+    }
     fn draw_preview(&self, c: &Canvas) {
-        c.rect(R(0, 0, 236, 164), c.p.layer);
-        c.round(R(6, 6, 224, 126), 12, c.p.floor);
+        if let Some((r, right)) = self.dropping {
+            c.rect(R(0, 0, r.2, r.3), c.p.bar);
+            for (i, title, sub) in [
+                (0, "替换播放", "将文件作为主画面 A"),
+                (1, "A/B 对比", "保留 A，载入参考画面 B"),
+            ] {
+                let x = i * r.2 / 2;
+                let on = i == (right as i32);
+                c.round(
+                    R(x + 6, 6, r.2 / 2 - 12, r.3 - 12),
+                    12,
+                    if on { c.p.active } else { c.p.layer },
+                );
+                c.text(
+                    R(x, 17, r.2 / 2, 32),
+                    title,
+                    -17,
+                    if on { c.p.accent } else { c.p.ink },
+                    true,
+                );
+                c.text(R(x, 49, r.2 / 2, 24), sub, 12, c.p.dim, true);
+            }
+            return;
+        }
+        if let Some((label, width)) = self.tooltip {
+            c.rect(R(0, 0, width, 32), c.p.hot);
+            c.text(R(4, 0, width - 8, 32), label, 13, c.p.ink, true);
+            return;
+        }
+        let width = self.thumb_width();
+        let height = width * 9 / 16;
+        c.rect(R(0, 0, width + 12, height + 38), c.p.layer);
+        c.round(R(6, 6, width, height), 12, c.p.floor);
         let label = if let Some(img) = self.preview.image() {
-            c.image(img);
+            c.image(img, width, height);
             if self.preview.precise() {
                 "定点预览"
             } else {
@@ -455,11 +558,11 @@ impl App {
             "读取中…"
         };
         if self.preview.image().is_none() {
-            c.text(R(6, 6, 224, 126), label, 13, c.p.dim, true)
+            c.text(R(6, 6, width, height), label, 13, c.p.dim, true)
         }
-        c.text(R(11, 132, 94, 30), label, 12, c.p.mint, false);
+        c.text(R(11, height + 6, 94, 30), label, 12, c.p.mint, false);
         c.mono(
-            R(101, 132, 128, 30),
+            R(width - 123, height + 6, 128, 30),
             &self.session.st.label(
                 if self.v.drag == Seek && self.v.tc_mode == 0 {
                     2
@@ -475,13 +578,94 @@ impl App {
     }
     fn hide_preview(&mut self) {
         self.preview.leave();
+        self.tooltip = None;
         if self.preview_pos.take().is_some() {
             unsafe {
                 ShowWindow(self.popup_win, SW_HIDE);
             }
         }
     }
+    fn scrub_pair(&mut self) {
+        let s = &mut self.session;
+        let miss = self.compare.as_ref().is_some_and(|b| {
+            b.mode != compare::Mode::Side
+                || b.target(s, s.st.snap(self.v.seek))
+                    .and_then(|t| b.b.quick.at(t))
+                    .is_none()
+        });
+        s.scrub(self.v.seek, self.fine.is_some() || miss);
+    }
+    fn show_bubble(&mut self, R(x, y, w, h): R) {
+        unsafe {
+            let px = |v: i32| (v as f32 * self.v.scale).round() as i32;
+            let mut p = POINT { x: px(x), y: px(y) };
+            ClientToScreen(self.win, &mut p);
+            let key = (p.x, p.y, u64::MAX, px(w));
+            if self.preview_pos == Some(key) {
+                return;
+            }
+            self.preview_pos = Some(key);
+            let region = CreateRoundRectRgn(0, 0, px(w) + 1, px(h) + 1, px(10), px(10));
+            if SetWindowRgn(self.popup_win, region, 0) == 0 {
+                DeleteObject(region);
+            }
+            SetWindowPos(
+                self.popup_win,
+                HWND_TOP,
+                p.x,
+                p.y,
+                px(w),
+                px(h),
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            InvalidateRect(self.popup_win, null(), 0);
+        }
+    }
     fn update_preview(&mut self) {
+        if self.dropping.is_some() {
+            return;
+        }
+        if let Some((r, label)) = self.v.hint()
+            && self.popup.is_none()
+            && unsafe { GetForegroundWindow() == self.win && IsIconic(self.win) == 0 }
+        {
+            let w = (locale::tr(label)
+                .chars()
+                .map(|ch| if ch.is_ascii() { 8 } else { 14 })
+                .sum::<i32>()
+                + 24)
+                .max(72);
+            let y = if r.1 < self.v.h / 2 {
+                r.1 + r.3 + 7
+            } else {
+                r.1 - 39
+            };
+            if self.tooltip != Some((label, w)) {
+                self.preview.leave();
+                self.preview_pos = None;
+            }
+            self.tooltip = Some((label, w));
+            self.show_bubble(R(
+                (r.0 + (r.2 - w) / 2).clamp(6, (self.v.w - w - 6).max(6)),
+                y,
+                w,
+                32,
+            ));
+            return;
+        }
+        if self.tooltip.is_some() {
+            self.hide_preview();
+        }
+        let width = self.thumb_width();
+        let height = width * 9 / 16;
+        if self.v.drag != Seek
+            && self.v.hover.is_some_and(|t| {
+                t.elapsed().as_millis() < [0, 120, 250][self.prefs[prefs::thumb_delay]]
+            })
+        {
+            self.hide_preview();
+            return;
+        }
         let s = &self.session;
         if self.popup.is_some()
             || s.quick.visible()
@@ -525,8 +709,8 @@ impl App {
         }
         let f = |x| (x as f32 * self.v.scale).round() as i32;
         let mut p = POINT {
-            x: f((self.v.mouse.0 - 118).clamp(6, (self.v.w - 242).max(6))),
-            y: f(self.v.h - 269),
+            x: f((self.v.mouse.0 - width / 2 - 6).clamp(6, (self.v.w - width - 18).max(6))),
+            y: f((self.v.h - height - 143 - self.v.deck).max(0)),
         };
         unsafe {
             ClientToScreen(self.win, &mut p);
@@ -544,14 +728,17 @@ impl App {
             if self.preview_pos == Some(location) {
                 return;
             }
+            {
+                SetWindowRgn(self.popup_win, null_mut(), 0);
+            }
             self.preview_pos = Some(location);
             SetWindowPos(
                 self.popup_win,
                 HWND_TOP,
                 p.x,
                 p.y,
-                f(236),
-                f(164),
+                f(width + 12),
+                f(height + 38),
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
             InvalidateRect(self.popup_win, null(), 0);
@@ -559,7 +746,19 @@ impl App {
     }
     fn tick(&mut self) {
         self.woken.store(false, Ordering::Relaxed);
+        if let Some(t) = self.life.idle {
+            self.session.poll();
+            if self.prefs[prefs::warm] == 1 && t.elapsed().as_secs() >= 300 {
+                unsafe {
+                    PostQuitMessage(0);
+                }
+            }
+            return;
+        }
         let mut dirty = self.session.poll();
+        self.watch();
+        dirty |= self.qc_tick();
+        dirty |= self.search_tick();
         if let Ok(msg) = self.jobs.1.try_recv() {
             self.session.notice = Some(msg);
             dirty = true;
@@ -570,9 +769,20 @@ impl App {
                 ReleaseCapture();
             }
         }
-        self.session.quick_tick(self.prefs, self.compare.is_none());
+        let paired = self
+            .compare
+            .as_ref()
+            .is_none_or(|b| b.mode == compare::Mode::Side);
+        if let Some(b) = &mut self.compare {
+            b.b.quick_tick(self.prefs, paired, true);
+        }
+        let secondary_ready = self
+            .compare
+            .as_ref()
+            .is_none_or(|b| !b.overlap || b.b.settled() && !b.b.st.seeking);
+        self.session.quick_tick(self.prefs, paired, secondary_ready);
         if self.v.drag == Seek && (self.prefs.flag(prefs::live) || self.session.use_proxy) {
-            self.session.scrub(self.v.seek, self.fine.is_some());
+            self.scrub_pair();
         }
         let old_banner = self.v.banner.take();
         let old_sample = self.v.sample.take();
@@ -660,7 +870,7 @@ impl App {
             self.v.playing = playing;
         }
         let anim = !self.v.hidden && self.v.animate();
-        dirty |= anim;
+        dirty |= anim || self.v.motion && self.session.studio.growing();
         // WM_MOUSEMOVE invalidates the bar. A stationary drag needs no timer repaint.
         if self.v.hover.is_some_and(|i| i.elapsed().as_millis() >= 380) && !self.tooltip_shown {
             self.tooltip_shown = true;
@@ -726,6 +936,7 @@ impl App {
             || self.session.scan.is_some()
             || self.session.quick.visible()
             || self.session.studio.busy()
+            || self.session.studio.growing()
             || self.prefs.flag(prefs::audio_meter) && playing
             || self.preview.active
             || self.v.hit() == Seek
@@ -760,7 +971,7 @@ impl App {
             self.refresh()
         }
     }
-    fn expand_panel(&mut self, open: bool) {
+    pub(crate) fn expand_panel(&mut self, open: bool) {
         unsafe {
             let mut r = RECT::default();
             GetWindowRect(self.win, &mut r);
@@ -1073,7 +1284,52 @@ impl App {
                     self.compare_tick();
                 }
             }
+            Zoom(n) => {
+                let mut cfg = self.prefs;
+                cfg[prefs::video_zoom] = n;
+                self.apply_prefs(cfg, false);
+                self.reset_pan();
+            }
+            ScanQc => self.analyze_clip(),
+            GoQc(i) => {
+                if let Some((at, _)) = self.qc.results.get(i) {
+                    s.m.set("pause", &Value::Flag(true));
+                    s.seek(*at);
+                }
+            }
+            SyncPeak => {
+                let t = s.st.time();
+                if let Some(peak) = s.studio.peak_near(t) {
+                    let diff = peak - t;
+                    s.notice = Some(format!(
+                        "附近最强音峰  {}    {:+.0} ms   ·   {:+.2} 帧",
+                        s.st.tc_label(peak),
+                        diff * 1000.,
+                        diff * s.st.fps
+                    ));
+                } else {
+                    let mut cfg = self.prefs;
+                    cfg[prefs::waveform] = 1;
+                    self.apply_prefs(cfg, false);
+                    self.session.notice = Some("请等待波形生成，在画面事件附近再次测量".into());
+                }
+            }
+            CopyFrame => s.m.command(612, &["screenshot-raw", "video", "rgba"]),
+            TsRetry => s.retry_ts(),
+            Program(index) => s.m.set("edition", &Value::Int(index as i64)),
+            FilterQueue => {
+                if self.v.panel != Panel::Queue {
+                    self.action(List);
+                }
+                self.begin_input(input::Field::Search);
+            }
+            CompareItem(i) => {
+                if let Some(path) = s.queue.items().get(i).cloned() {
+                    self.compare_file(path);
+                }
+            }
             CompareEnd => {
+                self.session.quick.clear();
                 self.compare = None;
                 self.compare_tick();
             }
@@ -1290,9 +1546,8 @@ impl App {
                     },
                 );
             },
-            Close => unsafe {
-                PostQuitMessage(0);
-            },
+            Close => self.close_window(),
+            Quit => unsafe { PostQuitMessage(0) },
             Mute => s.m.command(1, &["cycle", "mute"]),
             BackFrame | ForwardFrame => s.step(a == BackFrame),
             Prev if s.queue.previous_path().is_some() => s.start(s.queue.cursor() - 1),
@@ -1442,6 +1697,8 @@ impl App {
             return;
         }
         let a = match key {
+            67 if ctrl && shift && !alt => CopyFrame,
+            70 if ctrl && !alt && !shift => FilterQueue,
             37 | 39 if ctrl || shift => {
                 let delta = if key == 37 { -1 } else { 1 };
                 let amount = if ctrl && shift {
@@ -1504,6 +1761,14 @@ impl App {
                     0.
                 });
                 Blank
+            }
+            49..=52 if alt && !ctrl => SetBackground(key - 49),
+            65 if shift && !ctrl && !alt => {
+                ChannelView(if s.monitor.channel == inspect::Channel::AlphaOnly {
+                    inspect::Channel::Composite
+                } else {
+                    inspect::Channel::AlphaOnly
+                })
             }
             13 if alt => Full,
             72 if alt => SubToggle,
@@ -1644,6 +1909,7 @@ impl App {
             27 if self.displays.scopes.open || self.displays.audio.open => {
                 self.displays.last_action()
             }
+            27 if self.compare.is_some() => CompareEnd,
             27 if self.v.full => Full,
             27 if self.v.frameless => Frameless,
             37 => Step(-1),
@@ -1721,7 +1987,7 @@ impl App {
                 }
                 if !releasing && self.prefs.flag(prefs::live) {
                     let was_preview = self.session.quick.visible();
-                    self.session.scrub(self.v.seek, self.fine.is_some());
+                    self.scrub_pair();
                     if was_preview || self.session.quick.visible() {
                         self.display_tick(false, false);
                     }
@@ -1736,6 +2002,27 @@ impl App {
     }
     fn event(&mut self, msg: u32, w: usize, l: isize) -> Option<isize> {
         unsafe {
+            match msg {
+                lifecycle::TRAY => {
+                    self.tray_action(l as u32);
+                    return Some(0);
+                }
+                lifecycle::RESTORE => {
+                    if self.life.idle.is_some() {
+                        self.wake_window();
+                        return Some(1);
+                    }
+                    return Some(0);
+                }
+                WM_CLOSE => {
+                    self.close_window();
+                    return Some(0);
+                }
+                _ => {}
+            }
+            if self.pan_event(msg, w, l) {
+                return Some(0);
+            }
             if msg == WM_COPYDATA {
                 return Some(integration::accept(l, self));
             }
@@ -1840,7 +2127,7 @@ impl App {
                 WM_SYSKEYDOWN
                     if matches!(
                         w,
-                        13 | 72 | 75 | 65 | 76 | 86 | 79 | 69 | 37 | 39 | 219 | 221
+                        49..=52 | 13 | 72 | 75 | 65 | 76 | 86 | 79 | 69 | 37 | 39 | 219 | 221
                     ) =>
                 {
                     self.key(w, l & (1 << 30) != 0)
@@ -1858,32 +2145,8 @@ impl App {
                     let mut pt = POINT::default();
                     let client = DragQueryPoint(w as HDROP, &mut pt) != 0;
                     let paths = dropped(w as HDROP);
-                    let scale = self.v.scale;
-                    let point = ((pt.x as f32 / scale) as i32, (pt.y as f32 / scale) as i32);
-                    let R(_, top, video_w, _) = self.v.viewport();
-                    let queue = client
-                        && self.v.panel == Panel::Queue
-                        && point.0 >= video_w
-                        && (top..self.v.h - if video_w < 560 { 84 + self.v.deck } else { 0 })
-                            .contains(&point.1);
-                    let edge = client
-                        && self.v.viewport().hit(point)
-                        && self.session.ready
-                        && paths.len() == 1
-                        && point.0 >= video_w * 9 / 10
-                        && !paths[0].is_dir()
-                        && !pvplayer::app::media_ext::is_subtitle(&paths[0]);
-                    if queue {
-                        let added = self.session.enqueue(paths);
-                        if added > 0 {
-                            self.v.offset = self.session.queue.len().saturating_sub(1);
-                            self.v.reveal_current = true;
-                        }
-                    } else if edge {
-                        self.compare_file(paths[0].clone())
-                    } else {
-                        self.session.open(paths);
-                    }
+                    DragFinish(w as HDROP);
+                    self.receive(paths, client, pt);
                     self.refresh();
                 }
                 WM_RBUTTONUP | WM_NCRBUTTONUP => self.action(Menu),
@@ -2071,7 +2334,7 @@ unsafe extern "system" fn window(win: HWND, msg: u32, w: usize, l: isize) -> isi
                 );
                 return 0;
             }
-            WM_CLOSE | WM_DESTROY => {
+            WM_DESTROY => {
                 PostQuitMessage(0);
                 return 0;
             }
@@ -2097,12 +2360,16 @@ fn app_icon(instance: HINSTANCE, metric: i32) -> HICON {
 }
 fn run() -> Result<(), String> {
     unsafe {
+        let background = std::env::args_os()
+            .nth(1)
+            .is_some_and(|v| v == "--background");
         let files: Vec<_> = std::env::args_os()
             .skip(1)
             .map(PathBuf::from)
+            .filter(|p| p != "--background")
             .filter_map(|p| std::path::absolute(p).ok())
             .collect();
-        if integration::reuse(&files, prefs::Prefs::read()[prefs::instances]) {
+        if !background && integration::reuse(&files, prefs::Prefs::read()[prefs::instances]) {
             return Ok(());
         }
         let class = wide("PvPlayer.Main.1");
@@ -2143,14 +2410,22 @@ fn run() -> Result<(), String> {
             return Err(std::io::Error::last_os_error().to_string());
         }
         let mut a = App::create(win, files.is_empty())?;
+        let target = drop_zone::register(win);
         a.session.open(files);
         if a.prefs.flag(prefs::updates) {
             a.background(integration::updates);
         }
         a.v.launch();
-        APP.with(|cell| cell.replace(Some(a)));
         SetTimer(win, 1, 16, None);
-        ShowWindow(win, SW_SHOW);
+        if background {
+            a.sleep_window();
+        } else {
+            a.restore_layout();
+        }
+        APP.with(|cell| cell.replace(Some(a)));
+        if !background {
+            ShowWindow(win, SW_SHOW);
+        }
         UpdateWindow(win);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -2160,9 +2435,12 @@ fn run() -> Result<(), String> {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        drop(target);
         KillTimer(win, 1);
         ShowWindow(win, SW_HIDE);
-        drop(APP.with(|cell| cell.take()));
+        if let Some(mut app) = APP.with(|cell| cell.take()) {
+            app.shutdown();
+        }
         DestroyWindow(win);
         UnregisterClassW(class.as_ptr(), instance);
         DestroyIcon(wc.hIcon);
