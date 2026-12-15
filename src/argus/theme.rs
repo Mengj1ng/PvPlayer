@@ -4,7 +4,14 @@
 // theme.rs, adapted curve implementations, lines 698–716 and 736–754.
 /// A CSS cubic-bezier timing function sampled at `t`.
 pub fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
-    let t = t.clamp(0., 1.);
+    // Settled controls share this path on every paint. Avoid solving the
+    // cubic when the time and the result already coincide at an endpoint.
+    if t <= 0. {
+        return 0.;
+    }
+    if t >= 1. {
+        return 1.;
+    }
     let curve = |a: f32, b: f32, s: f32| {
         let u = 1. - s;
         3. * u * u * s * a + 3. * u * s * s * b + s * s * s
@@ -39,4 +46,13 @@ pub fn feedback_exit(t: f32) -> f32 {
 /// Fluent's curve for things moving between two places.
 pub fn ease_move(t: f32) -> f32 {
     bezier(0.33, 0., 0.1, 1., t)
+}
+
+#[test]
+fn all_curves_snap_to_exact_idle_values() {
+    for curve in [ease_out, ease_enter, ease_move, feedback_exit] {
+        for t in [-1., 0., 1., 2.] {
+            assert_eq!(curve(t), t.clamp(0., 1.));
+        }
+    }
 }

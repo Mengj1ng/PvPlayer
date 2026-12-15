@@ -933,7 +933,7 @@ impl App {
             || self.session.scan.is_some()
             || self.session.quick.visible()
             || self.session.studio.busy()
-            || self.session.studio.growing()
+            || self.v.motion && self.session.studio.growing()
             || self.prefs.flag(prefs::audio_meter) && playing
             || self.preview.active
             || self.v.hit() == Seek

@@ -1276,7 +1276,13 @@ impl Editor {
             flip,
             self.menu_birth.filter(|_| self.anim).map(|t| t.elapsed()),
         );
-        c.with_clip(clip, || {
+        // Integer clipping quickly reaches its final pixel. Subsequent paints
+        // can skip both GDI+ flush barriers and the saved DC.
+        let settled = clip.3 == height + XS;
+        if settled {
+            self.menu_birth = None;
+        }
+        let mut paint = || {
             c.round(R(x - XXS, top - XXS, w + XS, height + XS), MD, c.p.floor);
             c.round(R(x, top, w, height), SM, c.p.bar);
             for (n, name) in names.iter().enumerate().skip(self.menu_first).take(count) {
@@ -1304,7 +1310,12 @@ impl Editor {
                 let dy = (track - knob) * self.menu_first as i32 / (names.len() - count) as i32;
                 c.pill(R(x + w - XS, top + XS + dy, XXS, knob), c.p.faint);
             }
-        });
+        };
+        if settled {
+            paint();
+        } else {
+            c.with_clip(clip, paint);
+        }
     }
     fn choice_clip(r: R, flip: bool, age: Option<Duration>) -> R {
         let p = age.map_or(1., |dt| reveal::progress(dt, reveal::POPUP_MS));
@@ -1855,7 +1866,7 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                     }
                     if e.indicator.is_none()
                         && e.menu_birth.is_none()
-                        && (!e.anim || e.move_at.elapsed().as_millis() > 220)
+                        && (!e.anim || e.move_at.elapsed().as_millis() >= 190)
                         && (e.target - e.offset).abs() < 0.1
                     {
                         KillTimer(win, 1);
