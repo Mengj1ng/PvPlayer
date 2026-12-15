@@ -3,8 +3,7 @@
 // Modified 2026-12-14 for PvPlayer. Extracted toolkit-independent portions.
 // icon_motion.rs, LTR mapping. GPUI state replaced by View.
 //! Icons that move: a control's icon plays one short motion when the pointer
-//! comes onto the control, and comes in anew when the control swaps it for
-//! another (pause for play).
+//! comes onto one of the infrequent controls in the player.
 //!
 //! An icon is one rasterized sprite, so a motion is a transform of the whole
 //! icon: a turn, a swing, a nudge, a swell or a squash. Every motion ends on
@@ -28,8 +27,6 @@ pub(crate) enum Motion {
     Pop,
     /// Closes and opens, as an eye.
     Blink,
-    /// Comes in for the icon it replaced.
-    Enter,
 }
 
 /// How an icon is drawn at one moment of its motion.
@@ -97,7 +94,6 @@ impl Motion {
             Self::Nudge(..) => 200,
             Self::Pop => 180,
             Self::Blink => 240,
-            Self::Enter => 260,
         })
     }
 
@@ -143,15 +139,6 @@ impl Motion {
                 scale: (1., 1. - 0.82 * (PI * t).sin()),
                 ..Pose::REST
             },
-            Self::Enter => {
-                // Passes its size a little before it settles.
-                let scale = 0.6 + 0.4 * theme::bezier(0.34, 1.56, 0.64, 1., t);
-                Pose {
-                    scale: (scale, scale),
-                    alpha: theme::ease_out((t / 0.5).min(1.)),
-                    ..Pose::REST
-                }
-            }
         }
     }
 }
@@ -190,7 +177,7 @@ mod tests {
             && pose.alpha > 0.9999
     }
 
-    const ALL: [Motion; 8] = [
+    const ALL: [Motion; 7] = [
         Motion::Spin(-60.),
         Motion::Spin(360.),
         Motion::Swing(-18.),
@@ -198,7 +185,6 @@ mod tests {
         Motion::Nudge(1.5, -1.5),
         Motion::Pop,
         Motion::Blink,
-        Motion::Enter,
     ];
 
     #[test]
@@ -263,8 +249,5 @@ mod tests {
         assert_eq!(Motion::of("UpdateIcon"), Motion::Nudge(0., 2.));
         assert_eq!(Motion::of("ProcessesIcon"), Motion::Pop);
         assert_eq!(Motion::of("NoSuchIcon"), Motion::Pop);
-        // An icon coming in grows from small and faint.
-        let coming = Motion::Enter.pose(0.);
-        assert!(coming.scale.0 < 0.7 && coming.alpha < 0.1);
     }
 }

@@ -135,7 +135,6 @@ pub struct View {
     pub launch_at: Option<Instant>,
     pub entry: Option<String>,
     pub info_scroll: usize,
-    pub tab: f32,
     pub seek_hover: f32,
     pub motion: bool,
     pub tips: bool,
@@ -143,10 +142,6 @@ pub struct View {
     pub last_hot: Option<(Action, f32, Instant)>,
     pub feedback: Option<(Action, Instant)>,
     pub reveal: f32,
-    pub motion_at: Option<Instant>,
-    pub tab_start: f32,
-    pub switched: Option<Instant>,
-    pub playing: bool,
     pub epoch: u64,
     pub entered: Option<Instant>,
     pub loading_since: Option<Instant>,
@@ -315,22 +310,15 @@ impl View {
             return None;
         }
         let now = Instant::now();
-        if a == Play
-            && let Some(t) = Motion::Enter.played(self.switched, now)
-        {
-            return Some(Motion::Enter.pose(t));
-        }
         if self.hit() != a {
             return None;
         }
         let motion = match a {
             Options(_) => Motion::of("SettingsIcon"),
             Pin => Motion::of("PinIcon"),
-            Prev | BackFrame => Motion::Nudge(-2., 0.),
-            Next | ForwardFrame => Motion::of("ArrowRightIcon"),
-            Repeat => return None,
             Menu => Motion::of("ChevronDown"),
-            _ => Motion::Pop,
+            Open | Folder => Motion::Pop,
+            _ => return None,
         };
         motion.played(self.hover, now).map(|t| motion.pose(t))
     }
@@ -360,22 +348,17 @@ impl View {
             .map_or(1., |at| (at.elapsed().as_secs_f32() * 1000. / SLOW).min(1.))
     }
     pub fn animate(&mut self) -> bool {
-        let target = if self.panel == Panel::Media { 1. } else { 0. };
-        let k = self
-            .motion_at
-            .map_or(1., |at| (at.elapsed().as_secs_f32() * 1000. / SLOW).min(1.));
         let hot = self.hit() == Seek || self.drag == Seek;
         let progress = self
             .hover
             .map_or(1., |at| (at.elapsed().as_secs_f32() * 1000. / MED).min(1.));
-        let (tab, seek, reveal) = if self.motion {
+        let (seek, reveal) = if self.motion {
             (
-                self.tab_start + (target - self.tab_start) * theme::ease_move(k),
                 if hot { theme::ease_out(progress) } else { 0. },
                 self.reveal.max(theme::ease_out(progress)),
             )
         } else {
-            (target, if hot { 1. } else { 0. }, 1.)
+            (if hot { 1. } else { 0. }, 1.)
         };
         let feedback = self.feedback.is_some();
         if self
@@ -395,10 +378,6 @@ impl View {
             self.launch_at = None;
         }
         let dirty = launching
-            || (self.motion
-                && self
-                    .motion_at
-                    .is_some_and(|at| at.elapsed().as_millis() <= 175))
             || self.load_progress() < 1.
             || self.entry_progress() < 1.
             || (self.motion
@@ -406,15 +385,11 @@ impl View {
                     .toast
                     .as_ref()
                     .is_some_and(|(_, at)| at.elapsed().as_millis() > 1400))
-            || self.tab != tab
             || self.seek_hover != seek
             || self.last_hot.is_some()
             || self.reveal != reveal
-            || (self.motion
-                && (self.hover.is_some_and(|t| t.elapsed().as_millis() < 280)
-                    || self.switched.is_some_and(|t| t.elapsed().as_millis() < 300)));
+            || (self.motion && self.hover.is_some_and(|t| t.elapsed().as_millis() < 240));
         let finish = self.entry_progress() >= 1. && self.entered.take().is_some();
-        self.tab = tab;
         self.seek_hover = seek;
         self.reveal = reveal;
         dirty || finish
@@ -710,17 +685,6 @@ impl View {
                 vh
             };
             c.rect(R(vw, top, sw, vh), c.p.floor);
-            let dy = if self.motion {
-                self.motion_at.map_or(0, |at| {
-                    ((1. - theme::ease_enter(at.elapsed().as_secs_f32() / 0.146)) * 9.).round()
-                        as i32
-                })
-            } else {
-                0
-            };
-            let top = top + dy;
-            let vh = vh - dy;
-
             let tw = (sw - 62) / 2;
             for (i, act) in [List, Info].into_iter().enumerate() {
                 let r = R(vw + 10 + tw * i as i32, top + 4, tw, 40);
@@ -745,7 +709,7 @@ impl View {
 
             c.round(
                 R(
-                    vw + 10 + tw / 2 - 12 + (self.tab * tw as f32) as i32,
+                    vw + 10 + tw / 2 - 12 + if self.panel == Panel::Media { tw } else { 0 },
                     top + 44,
                     24,
                     3,
@@ -1166,14 +1130,14 @@ impl View {
         };
         let bg = blend(bg, c.p.on, self.pressure(Play) * 0.19);
         c.circle(XXL, y, LG, bg);
-        c.icon(XXL, y, self.pose(Play), |alpha| {
-            let col = blend(bg, c.p.on, alpha);
+        {
+            let col = c.p.on;
             if s.ready && !t.pause && !t.eof {
                 c.glyph(icons::PAUSE, XXL, y, LG, col);
             } else {
                 c.glyph(icons::CARET_RIGHT_FILLED, XXL, y, LG, col);
             }
-        });
+        }
         for (i, a) in [Stop, Prev, Next, BackFrame, ForwardFrame, Repeat]
             .into_iter()
             .enumerate()
@@ -1436,4 +1400,29 @@ fn interrupted_hover_keeps_intensity_and_honors_reduced_motion() {
     assert_eq!(v.pressure(Next), 0.);
     assert!(v.last_hot.is_none());
     assert_eq!(v.reveal, 1.);
+}
+
+#[test]
+fn transport_icons_are_stationary_on_hover() {
+    for a in [
+        Play,
+        Stop,
+        Prev,
+        Next,
+        ForwardFrame,
+        BackFrame,
+        Repeat,
+        Mute,
+        Seek,
+    ] {
+        let mut view = View {
+            motion: true,
+            mouse: (10, 10),
+            hover: Some(Instant::now()),
+            ..Default::default()
+        };
+        view.hits.push((R(0, 0, 20, 20), a));
+        assert_eq!(view.hit(), a);
+        assert!(view.pose(a).is_none());
+    }
 }

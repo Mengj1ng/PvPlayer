@@ -140,7 +140,6 @@ struct App {
     preview: preview::Preview,
     popup_win: HWND,
     preview_pos: Option<(i32, i32, u64, i32)>,
-    preview_at: Option<Instant>,
     back_buffer: Option<Canvas>,
     woken: Arc<AtomicBool>,
     timer: u32,
@@ -313,7 +312,6 @@ impl App {
             preview: Default::default(),
             popup_win: preview_window(win),
             preview_pos: None,
-            preview_at: None,
             back_buffer: None,
             woken,
             timer: 0,
@@ -714,16 +712,6 @@ impl App {
         };
         unsafe {
             ClientToScreen(self.win, &mut p);
-            if self.preview_pos.is_none() {
-                self.preview_at = self.v.motion.then(Instant::now);
-            }
-            if let Some(birth) = self.preview_at {
-                let ms = birth.elapsed().as_secs_f32() * 1000.;
-                p.y += f(((1. - argus::theme::ease_enter(ms / 112.)) * 9.) as i32);
-                if ms >= 112. {
-                    self.preview_at = None;
-                }
-            }
             let location = (p.x, p.y, self.preview.revision, self.v.mouse.0);
             if self.preview_pos == Some(location) {
                 return;
@@ -867,10 +855,6 @@ impl App {
             self.session.ready,
         );
         let playing = self.session.ready && !self.session.st.pause && !self.session.st.eof;
-        if self.v.playing != playing {
-            self.v.switched = Some(Instant::now());
-            self.v.playing = playing;
-        }
         let anim = !self.v.hidden && self.v.animate();
         dirty |= anim || self.v.motion && self.session.studio.growing();
         // WM_MOUSEMOVE invalidates the bar. A stationary drag needs no timer repaint.
@@ -1592,8 +1576,6 @@ impl App {
                     _ => Panel::None,
                 };
                 self.v.info_scroll = 0;
-                self.v.tab_start = self.v.tab;
-                self.v.motion_at = Some(Instant::now());
                 self.v.panel = if self.v.panel == panel {
                     Panel::None
                 } else {

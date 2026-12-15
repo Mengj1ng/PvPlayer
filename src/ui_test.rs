@@ -157,7 +157,6 @@ fn review_tools(app: &mut App, dir: &std::path::Path) {
     app.action(Info);
     let old = app.v.tc_mode;
     app.v.tc_mode = 2;
-    app.v.tab = 1.;
     app.v.toast = None;
     app.session.notice = None;
     if std::env::var_os("MPLAYER_TEST_FRAMES").is_some() {
@@ -173,7 +172,6 @@ fn review_tools(app: &mut App, dir: &std::path::Path) {
         });
         app.v.sample = None;
         app.v.toast = None;
-        app.v.tab = 1.;
         render(app, "review");
         app.session.monitor.probing = false;
         app.session.monitor.probe = None;
@@ -229,7 +227,6 @@ fn review_tools(app: &mut App, dir: &std::path::Path) {
     app.action(ScopeHold);
     assert!(app.session.scopes.frozen);
     if std::env::var_os("MPLAYER_TEST_FRAMES").is_some() {
-        app.v.motion_at = None;
         app.v.mouse = app.v.viewport().mid();
         app.action(Pixel);
         wait_for(app, |a| {
@@ -1624,7 +1621,6 @@ fn run_hidden(reference: Option<PathBuf>) {
             pvplayer::app::play_queue::PlayQueue::single(PathBuf::from(&app.session.title));
         app.v.tc_mode = 2;
         app.v.mouse = (281, app.v.h - 30);
-        app.v.motion_at = None;
         app.v.animate();
         render(&mut app, "queue-long");
         let rect = |a| app.v.hits.iter().find(|item| item.1 == a).unwrap().0;
