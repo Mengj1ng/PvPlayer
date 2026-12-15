@@ -642,6 +642,7 @@ impl App {
                 self.preview.leave();
                 self.preview_pos = None;
             }
+            self.v.recent_tip = Some((r.1 < self.v.h / 2, Instant::now()));
             self.tooltip = Some((label, w));
             self.show_bubble(R(
                 (r.0 + (r.2 - w) / 2).clamp(6, (self.v.w - w - 6).max(6)),

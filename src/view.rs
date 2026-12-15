@@ -138,6 +138,8 @@ pub struct View {
     pub seek_hover: f32,
     pub motion: bool,
     pub tips: bool,
+    pub recent_tip: Option<(bool, Instant)>,
+    pub icon_moving: bool,
     pub hover: Option<Instant>,
     pub last_hot: Option<(Action, f32, Instant)>,
     pub feedback: Option<(Action, Instant)>,
@@ -361,6 +363,9 @@ impl View {
             (if hot { 1. } else { 0. }, 1.)
         };
         let feedback = self.feedback.is_some();
+        let fading = self.last_hot.is_some();
+        let was_moving = self.icon_moving;
+        self.icon_moving = self.motion && self.hover.is_some() && self.pose(self.hit()).is_some();
         if self
             .feedback
             .is_some_and(|(_, at)| !self.motion || at.elapsed().as_millis() >= 150)
@@ -386,9 +391,10 @@ impl View {
                     .as_ref()
                     .is_some_and(|(_, at)| at.elapsed().as_millis() > 1400))
             || self.seek_hover != seek
-            || self.last_hot.is_some()
+            || fading
             || self.reveal != reveal
-            || (self.motion && self.hover.is_some_and(|t| t.elapsed().as_millis() < 240));
+            || was_moving
+            || self.icon_moving;
         let finish = self.entry_progress() >= 1. && self.entered.take().is_some();
         self.seek_hover = seek;
         self.reveal = reveal;
@@ -1309,7 +1315,7 @@ impl View {
             c.text(R(x + 10, h - 82, 230, 30), text, 13, c.p.ink, false);
         } else if let Some((s, at)) = &self.toast {
             let exit = if self.motion {
-                theme::ease_in((at.elapsed().as_secs_f32() - 1.43) / 0.17)
+                theme::feedback_exit((at.elapsed().as_secs_f32() - 1.43) / 0.17)
             } else {
                 0.
             };
@@ -1329,12 +1335,7 @@ impl View {
     }
     pub fn hint(&self) -> Option<(R, &'static str)> {
         use Action::*;
-        if !self.tips
-            || self.hidden
-            || self.entry.is_some()
-            || self.drag != Blank
-            || self.hover?.elapsed().as_millis() < 360
-        {
+        if !self.tips || self.hidden || self.entry.is_some() || self.drag != Blank {
             return None;
         }
         let tip = match self.hit() {
@@ -1375,7 +1376,11 @@ impl View {
             _ => "",
         };
         let (r, _) = self.hits.iter().rev().find(|(r, _)| r.hit(self.mouse))?;
-        (!tip.is_empty()).then_some((*r, tip))
+        let adjacent = self
+            .recent_tip
+            .is_some_and(|(top, at)| top == (r.1 < self.h / 2) && at.elapsed().as_millis() < 300);
+        (!tip.is_empty() && (adjacent || self.hover?.elapsed().as_millis() >= 360))
+            .then_some((*r, tip))
     }
 }
 
@@ -1425,4 +1430,37 @@ fn transport_icons_are_stationary_on_hover() {
         assert_eq!(view.hit(), a);
         assert!(view.pose(a).is_none());
     }
+}
+
+#[test]
+fn neighbouring_hints_and_idle_repaint_are_bounded() {
+    use std::time::Duration;
+    let now = Instant::now();
+    let old = now - Duration::from_secs(1);
+    let mut view = View {
+        h: 700,
+        motion: true,
+        tips: true,
+        mouse: (10, 10),
+        hover: Some(now),
+        ..Default::default()
+    };
+    view.hits.push((R(0, 0, 24, 24), Pin));
+    assert!(view.hint().is_none());
+    view.recent_tip = Some((true, now));
+    assert!(view.hint().is_some());
+    view.drag = Seek;
+    assert!(view.hint().is_none());
+    view.drag = Blank;
+    view.recent_tip = Some((false, now));
+    assert!(view.hint().is_none());
+    view.recent_tip = Some((true, old));
+    assert!(view.hint().is_none());
+    view.hover = Some(old);
+    assert!(view.hint().is_some());
+    view.animate();
+    view.last_hot = Some((Play, 1., old));
+    assert!(view.animate());
+    assert!(!view.animate());
+    assert!(theme::feedback_exit(0.5) > 0.90);
 }
