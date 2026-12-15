@@ -88,7 +88,8 @@ settings! {
     compact,0,"设置密度","适应小尺寸屏幕",&["紧凑","宽松"],0;
     workspace,0,"工作区","打开面板与辅助工具的组合",&["日常播放","专业审片","色彩监看","音频检查"],0;
     instances,0,"新文件打开方式","从资源管理器启动时",&["多窗口","复用窗口","添加到队列"],0;
-    updates,0,"启动检查更新","从 GitHub 公开发行页读取版本信息",&[],0;
+    updates,0,"启动时检查更新","仅下载，安装需手动确认",&["关闭","仅提醒","自动下载"],0;
+    fetch_update,0,"获取安装包","从 GitHub 下载并校验 SHA-256",&["检查并下载"],0;
     checknow,0,"检查新版本","打开项目的最新版本页面",&["GitHub Releases"],0;
     offset_ms,7,"精细同步","输入 −5000 至 5000 毫秒，叠加至声音延迟",&["0 ms"],0;
     bitstream,7,"数字直通","直通时旁路混音和均衡器，需兼容设备",&["PCM","AC3 / DTS","HDMI 高清"],0;
@@ -966,6 +967,13 @@ impl Editor {
                     self.message = "正在刷新设备".into();
                 } else if i == offset_ms as usize {
                     self.number = Some(String::new());
+                } else if i == fetch_update as usize {
+                    APP.with(|a| {
+                        if let Some(app) = a.borrow().as_ref() {
+                            app.background(|| crate::integration::updates(true, true));
+                        }
+                    });
+                    self.message.clear();
                 } else if [format_manage, format_default, checknow]
                     .iter()
                     .any(|v| *v as usize == i)
@@ -1440,6 +1448,8 @@ impl Editor {
                 let center = y + height / 2;
                 let detail = if i == refresh_ao as usize {
                     ACTUAL.with(|a| a.borrow().clone())
+                } else if i == fetch_update as usize {
+                    crate::integration::update_status().unwrap_or_else(|| field.desc.into())
                 } else {
                     field.desc.to_string()
                 };

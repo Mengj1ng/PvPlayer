@@ -2445,7 +2445,8 @@ fn run() -> Result<(), String> {
         let target = drop_zone::register(win);
         a.session.open(files);
         if a.prefs.flag(prefs::updates) {
-            a.background(integration::updates);
+            let download = a.prefs[prefs::updates] == 2;
+            a.background(move || integration::updates(download, false));
         }
         a.v.launch();
         SetTimer(win, 1, 16, None);

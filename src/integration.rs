@@ -136,19 +136,88 @@ fn version(v: &str) -> Option<[u32; 3]> {
     ];
     it.next().is_none().then_some(nums)
 }
-pub fn updates() -> Option<String> {
+static STATE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+pub fn update_status() -> Option<String> {
+    STATE.lock().ok()?.clone()
+}
+fn run_updater(options: &str) -> Option<String> {
     let exe = PathBuf::from(std::env::var_os("SystemRoot")?)
         .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let release=std::process::Command::new(exe).args(["-NoProfile","-NonInteractive","-Command","(Invoke-RestMethod -TimeoutSec 8 -Uri https://api.github.com/repos/Mengj1ng/PvPlayer/releases/latest).tag_name"])
+    let script = format!(
+        "& {{\n{}\n}} -Current '{}' {}",
+        include_str!("../scripts/update.ps1"),
+        env!("CARGO_PKG_VERSION"),
+        options
+    );
+    // Windows PowerShell 5 must discover its own modules even if a parent uses pwsh 7.
+    let result = std::process::Command::new(&exe)
+        .env("PSModulePath", exe.parent()?.join("Modules"))
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .creation_flags(0x08000000)
         .output()
         .ok()?;
-    if !release.status.success() {
+    if !result.status.success() {
+        #[cfg(test)]
+        eprintln!(
+            "{:?} {}",
+            result.status,
+            String::from_utf8_lossy(&result.stderr)
+        );
         return None;
     }
-    let name = String::from_utf8(release.stdout).ok()?;
-    (version(&name)? > version(env!("CARGO_PKG_VERSION"))?)
-        .then(|| format!("可更新至 {} · 在基本设置中查看", name.trim()))
+    Some(String::from_utf8(result.stdout).ok()?.trim().to_string())
+}
+fn fetch(download: bool, manual: bool) -> Option<String> {
+    let status = run_updater(if download { "-Download" } else { "" })?;
+    if status == "current" {
+        return Some("已是最新版本".into());
+    }
+    let (phase, tag) = status.split_once(' ')?;
+    if version(tag)? <= version(env!("CARGO_PKG_VERSION"))? {
+        return None;
+    }
+    match phase {
+        "available" => Some(format!("可更新至 {tag} · 在基本设置中下载")),
+        "ready" if download => {
+            if manual {
+                let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("PvPlayer/Updates");
+                unsafe {
+                    if ShellExecuteW(
+                        std::ptr::null_mut(),
+                        wide("open").as_ptr(),
+                        wide(&dir).as_ptr(),
+                        std::ptr::null(),
+                        std::ptr::null(),
+                        SW_SHOWNORMAL,
+                    ) as usize
+                        <= 32
+                    {
+                        return Some(format!("更新包已校验 · {}", dir.display()));
+                    }
+                }
+            }
+            Some(format!("更新包已校验 {tag} · 在基本设置中查看"))
+        }
+        _ => None,
+    }
+}
+pub fn updates(download: bool, manual: bool) -> Option<String> {
+    {
+        let mut state = STATE.lock().ok()?;
+        if state.as_deref() == Some("正在后台检查更新") {
+            return None;
+        }
+        *state = Some("正在后台检查更新".into());
+    }
+    let message = fetch(download, manual);
+    let show = manual || message.as_deref().is_some_and(|s| s != "已是最新版本");
+    let status = message.unwrap_or_else(|| "更新检查或校验失败".into());
+    *STATE.lock().ok()? = Some(status.clone());
+    show.then_some(status)
+}
+#[test]
+fn offline_update_fixtures() {
+    assert_eq!(run_updater("-SelfTest").as_deref(), Some("PASS"));
 }
 #[test]
 fn numeric_version() {
