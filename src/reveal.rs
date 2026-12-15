@@ -30,9 +30,10 @@ impl Fade {
             }
             SetWindowLongW(win, GWL_EXSTYLE, (style | WS_EX_LAYERED) as i32);
             self.ms = ms;
-            self.last = 0;
+            // A zero-alpha HWND is click-through until the next timer tick.
+            self.last = 1;
             self.start = Some(Instant::now());
-            if SetLayeredWindowAttributes(win, 0, 0, LWA_ALPHA) == 0 {
+            if SetLayeredWindowAttributes(win, 0, self.last, LWA_ALPHA) == 0 {
                 self.finish(win);
             }
         }
@@ -41,14 +42,18 @@ impl Fade {
         let Some(start) = self.start else {
             return false;
         };
-        let alpha = (progress(start.elapsed(), self.ms) * 255.).round() as u8;
-        if !motion || alpha == 255 {
+        let elapsed = start.elapsed();
+        if !motion || elapsed >= Duration::from_millis(self.ms) {
             self.finish(win);
             return false;
         }
+        let alpha = (progress(elapsed, self.ms) * 255.).round().clamp(1., 255.) as u8;
         if self.last != alpha {
             unsafe {
-                SetLayeredWindowAttributes(win, 0, alpha, LWA_ALPHA);
+                if SetLayeredWindowAttributes(win, 0, alpha, LWA_ALPHA) == 0 {
+                    self.finish(win);
+                    return false;
+                }
             }
             self.last = alpha;
         }
@@ -101,6 +106,12 @@ fn transient_layer_is_removed_on_cancel_and_completion() {
         let prior = style();
         let mut fade = Fade::default();
         fade.begin(win, POPUP_MS);
+        let mut alpha = 0;
+        assert_ne!(
+            GetLayeredWindowAttributes(win, null_mut(), &mut alpha, null_mut()),
+            0
+        );
+        assert!(alpha > 0);
         assert_ne!(style() as u32 & WS_EX_LAYERED, 0);
         assert!(!fade.step(win, false));
         assert_eq!(style(), prior);

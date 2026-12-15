@@ -1061,7 +1061,18 @@ impl Editor {
             self.target = 0.;
         }
     }
+    fn settle(&mut self) {
+        self.indicator = None;
+        self.menu_birth = None;
+        self.move_from = self.page as f32;
+        self.offset = self.target;
+    }
     fn key(&mut self, k: usize) -> bool {
+        let close = self.handle_key(k);
+        self.settle();
+        close
+    }
+    fn handle_key(&mut self, k: usize) -> bool {
         if self.page == ABOUT {
             return matches!(k, 13 | 27);
         }
@@ -1848,6 +1859,10 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                     return Some(0);
                 }
                 WM_THEMECHANGED | WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
+                    e.anim = e.draft.flag(motion) && motion_allowed();
+                    if !e.anim {
+                        e.settle();
+                    }
                     skin::select(e.draft[appearance]);
                     skin::frame(win, false);
                 }
@@ -1866,7 +1881,9 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                     }
                     if e.indicator.is_none()
                         && e.menu_birth.is_none()
-                        && (!e.anim || e.move_at.elapsed().as_millis() >= 190)
+                        && (!e.anim
+                            || e.move_from == e.page as f32
+                            || e.move_at.elapsed().as_millis() >= 190)
                         && (e.target - e.offset).abs() < 0.1
                     {
                         KillTimer(win, 1);
@@ -1940,10 +1957,8 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                     }
                 }
                 WM_KEYDOWN => {
-                    e.indicator = None;
-                    e.menu_birth = None;
                     close = e.key(w);
-                    SetTimer(win, 1, 16, None);
+                    KillTimer(win, 1);
                 }
                 _ => return None,
             }
@@ -2070,6 +2085,17 @@ mod tests {
             editor.select(Hit::Select(language as usize,option));
             proptest::prop_assert_eq!(editor.applied,p);
             proptest::prop_assert_eq!(editor.draft[language],option);
+        }
+        #[test]
+        fn keyboard_navigation_settles_immediately(from in 0usize..12, presses in 1..20) {
+            let mut editor=Editor::new(Prefs::default(),from,1.);
+            editor.anim=true;
+            for _ in 0..presses {
+                editor.key(40);
+                proptest::prop_assert_eq!(editor.nav_pos(),editor.page as f32);
+                proptest::prop_assert_eq!(editor.offset,editor.target);
+                proptest::prop_assert!(editor.indicator.is_none() && editor.menu_birth.is_none());
+            }
         }
         #[test]
         fn switching_categories_restores_the_saved_scroll(from in 0usize..13, delta in 1usize..13, y in 0u16..4000, z in 0u16..4000) {

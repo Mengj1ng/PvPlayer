@@ -13,6 +13,10 @@ $driver=@'
 $window.ShowInTaskbar=$false
 $window.ShowActivated=$false
 $PathBox.Text='%LocalAppData%\Programs\PvPlayer'
+$script:keyboardPage=$true
+Show-PvPage 1
+if($RailTwo.RenderTransform.HasAnimatedProperties -or $RailTwo.RenderTransform.ScaleX -ne 1){throw 'Keyboard navigation must settle immediately'}
+Show-PvPage 0
 $seq=@(0,1,0,1,3,4)
 $times=@(0,1740,1860,2020,3580,5490)
 $script:k=0

@@ -282,11 +282,11 @@ $window.Add_Loaded({
 })
 $flow=[PvFlow]::new()
 [void]$Signal.Children.Add($flow)
-function Move-PvValue($obj,$prop,[double]$to,[int]$ms){
+function Move-PvValue($obj,$prop,[double]$to,[int]$ms,[bool]$animate){
     $from=[double]$obj.GetValue($prop)
     $obj.BeginAnimation($prop,$null)
     $obj.SetValue($prop,$to)
-    if([Windows.SystemParameters]::ClientAreaAnimation -and $from -ne $to){
+    if($animate -and $from -ne $to){
         $anim=[Windows.Media.Animation.DoubleAnimation]::new($from,$to,[Windows.Duration]::new([TimeSpan]::FromMilliseconds($ms)))
         $anim.EasingFunction=[Windows.Media.Animation.CubicEase]::new()
         $anim.EasingFunction.EasingMode='EaseOut'
@@ -294,15 +294,20 @@ function Move-PvValue($obj,$prop,[double]$to,[int]$ms){
         $obj.BeginAnimation($prop,$anim)
     }
 }
-function Set-PvSignal([int]$id){
-    $flow.Select($id,[Windows.SystemParameters]::ClientAreaAnimation)
-    Move-PvValue $RailTwo.RenderTransform ([Windows.Media.ScaleTransform]::ScaleXProperty) ([int]($id -ne 0)) 280
+function Set-PvSignal([int]$id,[bool]$animate){
+    $flow.Select($id,$animate)
+    Move-PvValue $RailTwo.RenderTransform ([Windows.Media.ScaleTransform]::ScaleXProperty) ([int]($id -ne 0)) 280 $animate
 }
 $script:index=-1
+# Space can raise Click on key-up, after IsKeyDown has already become false.
+$script:keyboardPage=$false
+$window.Add_PreviewKeyDown({if($_.Key -in 'Return','Space'){$script:keyboardPage=$true}})
+$window.Add_PreviewMouseDown({$script:keyboardPage=$false})
 function Show-PvPage([int]$id){
     $direction=if($id -lt $script:index){-1}else{1}
     $first=$script:index -lt 0
-    $keyboard=[Windows.Input.Keyboard]::IsKeyDown([Windows.Input.Key]::Return) -or [Windows.Input.Keyboard]::IsKeyDown([Windows.Input.Key]::Space)
+    $keyboard=$script:keyboardPage
+    $script:keyboardPage=$false
     if(!$first -and !$keyboard -and $Page.ActualWidth -gt 0 -and $Page.ActualHeight -gt 0 -and [Windows.SystemParameters]::ClientAreaAnimation){
         $oldPage=[Windows.Media.Imaging.RenderTargetBitmap]::new([int]$Page.ActualWidth,[int]$Page.ActualHeight,96,96,[Windows.Media.PixelFormats]::Pbgra32)
         $oldPage.Render($Page)
@@ -313,7 +318,7 @@ function Show-PvPage([int]$id){
         $Previous.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::XProperty,[Windows.Media.Animation.DoubleAnimation]::new(0.0,[double](-5*$direction),$short))
     }
     $script:index=$id
-    Set-PvSignal $id
+    Set-PvSignal $id (!$keyboard -and [Windows.SystemParameters]::ClientAreaAnimation)
     foreach($item in $Location,$Includes,$Options,$KeepBox,$Busy,$Back){$item.Visibility='Collapsed'}
     $Next.Visibility='Visible';$Cancel.IsEnabled=$true
     $Busy.IsIndeterminate=$false
