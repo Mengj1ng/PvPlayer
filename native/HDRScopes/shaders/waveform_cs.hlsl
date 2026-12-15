@@ -17,7 +17,8 @@ cbuffer WaveformCB : register(b0)
     uint gGraphCols, gBins, gChannels, gMode;          // mode 0=luma,1=rgb
     uint gExtentCols, gSampleW, gSampleH, gUseBilinear;
     int  gCropX, gCropY, gCropW, gCropH;
-    uint gSrcW, gSrcH, gLowPassRadius, gBlurExtents;   // lowpass radius (samples); blur->extents flag
+    uint gSrcW, gSrcH, gLowPassRadius, gBlurExtents;
+    uint gCode; uint3 _spare;   // lowpass radius (samples); blur->extents flag
 };
 
 Texture2D<float4> gSource    : register(t0); // possibly source-blurred (counts)
@@ -29,6 +30,7 @@ RWTexture2D<uint> gColorRW   : register(u2); // (gGraphCols, gBins * 3) luma col
 
 float ScrgbLuminance(float3 c)
 {
+    if(gCode!=0u) return dot(c,float3(.2126,.7152,.0722));
     return dot(c, float3(0.2126390039920806884765625,
                          0.715168654918670654296875,
                          0.072192318737506866455078125));
@@ -36,6 +38,7 @@ float ScrgbLuminance(float3 c)
 
 int ValueToBin(float scrgbValue)
 {
+    if(gCode!=0u) return int(saturate(scrgbValue)*(gBins-1)+.5);
     float x = pow(max(scrgbValue, 0.0) / MAX_PQ_SCRGB, PQ.N);
     float nd = (PQ.C1 + PQ.C2 * x) / (1.0 + PQ.C3 * x);
     float pos01 = pow(nd, PQ.M);

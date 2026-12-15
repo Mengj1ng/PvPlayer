@@ -53,14 +53,14 @@ void HistogramScope::Compute(const ScopeInput& in, const Settings& s) {
         HCB* cb = (HCB*)ms.pData;
         cb->bins = bins_; cb->sampleW = sw; cb->sampleH = sh; cb->useBilinear = s.bilinearDownsample ? 1u : 0u;
         cb->cropX = in.cropX; cb->cropY = in.cropY; cb->cropW = in.cropW; cb->cropH = in.cropH;
-        cb->srcW = in.srcW; cb->srcH = in.srcH; cb->p0 = cb->p1 = 0;
+        cb->srcW = in.srcW; cb->srcH = in.srcH; cb->p0 = s.displayCode; cb->p1 = 0;
         context_->Unmap(computeCB_.Get(), 0);
     }
     const UINT zero[4] = { 0, 0, 0, 0 };
     context_->ClearUnorderedAccessViewUint(histUAV_.Get(), zero);
     ID3D11Buffer* cbs[] = { computeCB_.Get() }; context_->CSSetConstantBuffers(0, 1, cbs);
     ID3D11UnorderedAccessView* uavs[] = { histUAV_.Get() }; context_->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-    ID3D11ShaderResourceView* srvs[] = { in.srcSRV }; context_->CSSetShaderResources(0, 1, srvs);
+    ID3D11ShaderResourceView* srvs[] = { s.displayCode?in.codeSRV:in.srcSRV }; context_->CSSetShaderResources(0, 1, srvs);
     ID3D11SamplerState* samp[] = { linear_.Get() }; context_->CSSetSamplers(0, 1, samp);
     context_->CSSetShader(cs_.Get(), nullptr, 0);
     context_->Dispatch(DivUp(sw, 8), DivUp(sh, 8), 1);
@@ -110,17 +110,17 @@ void HistogramScope::Render(UINT outW, UINT outH, const ScopeFrame& f, const Set
 }
 
 double HistogramScope::XAxisTop01(const ScopeFrame& f, const Settings& s) const {
-    return s.histoSdrWhiteZoom ? std::max(pq::NitsToPos01(f.sdrWhiteNits), 1e-4) : 1.0;
+    return !s.displayCode && s.histoSdrWhiteZoom ? std::max(pq::NitsToPos01(f.sdrWhiteNits), 1e-4) : 1.0;
 }
 float HistogramScope::NitsToScreenX(double nits, const ScopeFrame& f, const Settings& s) const {
-    double pos01 = pq::NitsToPos01(nits) / XAxisTop01(f, s);
+    double pos01 = s.displayCode ? std::pow(std::max(nits,0.)*.01,1./2.4) : pq::NitsToPos01(nits) / XAxisTop01(f, s);
     double screenUVx = (pos01 - f.panX) * f.zoom;
     return f.graphP0.x + (float)(screenUVx * (f.graphP1.x - f.graphP0.x));
 }
 double HistogramScope::ScreenXToNits(float x, const ScopeFrame& f, const Settings& s) const {
     double screenUVx = (double)(x - f.graphP0.x) / (double)(f.graphP1.x - f.graphP0.x);
     double pos01 = (screenUVx / f.zoom + f.panX) * XAxisTop01(f, s);
-    return pq::Pos01ToNits(std::clamp(pos01, 0.0, 1.0));
+    return s.displayCode ? 100.*std::pow(std::clamp(pos01,0.,1.),2.4) : pq::Pos01ToNits(std::clamp(pos01, 0.0, 1.0));
 }
 
 void HistogramScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) {
@@ -128,9 +128,26 @@ void HistogramScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& 
     const float u = UiScale();
     const ImVec4 gc(s.graticuleColor.x, s.graticuleColor.y, s.graticuleColor.z, s.graticuleOpacity);
     const ImU32 colMajor = ImGui::GetColorU32(gc);
-    const ImU32 colText = ImGui::GetColorU32(ImVec4(0.82f, 0.82f, 0.82f, std::max(0.5f, s.graticuleOpacity)));
+    const ImU32 colText = ImGui::GetColorU32(ImVec4(0.62f, 0.68f, 0.78f, 0.56f));
     auto inX = [&](float x) { return x >= left - 0.5f && x <= right + 0.5f; };
 
+    if(s.displayCode) {
+        int steps=(right-left<425*u) ? 4 : 10;
+        for(int k=0;k<=steps;k++){
+            int val=k==steps?1023:k*(1024/steps);
+            float x=left+(val/1023.f-f.panX)*f.zoom*(right-left);
+            if(!inX(x))continue;
+            dl->AddLine(ImVec2(x,top),ImVec2(x,bot),colMajor);
+            char lab[12]; snprintf(lab,sizeof(lab),"%d",val);
+            float tx=std::max(left,std::min(right-ImGui::CalcTextSize(lab).x,x-ImGui::CalcTextSize(lab).x*.5f));
+            dl->AddText(ImVec2(tx,top-ImGui::GetFontSize()-4*u),colText,lab);
+            int ticks=right-left>500*u ? 10:5;
+            if(k<steps) for(int m=1;m<ticks;++m) {
+                float tick=x+(right-left)*m*f.zoom/(steps*ticks);
+                if(inX(tick)) dl->AddLine(ImVec2(tick,top),ImVec2(tick,top+4*u),colMajor);
+            }
+        }
+    }else{
     dl->PushClipRect(f.graphP0, f.graphP1, true);
     const double decades[] = { 1, 10, 100, 1000, 10000 };
     for (double dec : decades) {
@@ -151,6 +168,7 @@ void HistogramScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& 
         dl->AddText(ImVec2(x - ts.x * 0.5f, bot + 4.0f * u), colText, lab);
     }
 
+    }
     // Nit value of the axis position under the cursor, attached to the cursor.
     ImGuiIO& io = ImGui::GetIO();
     if (s.showCursorNits && ImGui::IsMouseHoveringRect(f.graphP0, f.graphP1) && ImGui::IsWindowHovered()) {
@@ -169,6 +187,10 @@ void HistogramScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& 
         dl->PushClipRect(f.graphP0, f.graphP1, true);
         if (s.histoMode == 2) {
             double lum = 0.2126390 * f.probeRGB[0] + 0.7151686 * f.probeRGB[1] + 0.0721923 * f.probeRGB[2];
+            if(s.displayCode) {
+                auto code=[](double v){return std::pow(std::clamp(v*.8,0.,1.),1./2.4);};
+                lum=1.25*std::pow(.2126*code(f.probeRGB[0])+.7152*code(f.probeRGB[1])+.0722*code(f.probeRGB[2]),2.4);
+            }
             float x = NitsToScreenX(std::max(0.0, lum) * 80.0, f, s);
             if (inX(x)) dl->AddLine(ImVec2(x, top), ImVec2(x, bot), IM_COL32(255, 255, 255, 220), 1.2f);
         } else {
@@ -184,8 +206,8 @@ void HistogramScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& 
 
 void HistogramScope::DrawControls(Settings& s) {
     const float u = UiScale();
-    const char* modes[] = { pvText("亮度与 RGB 分行","LRGB rows","LRGB 段表示","LRGB 분리"), pvText("叠加 RGB","Overlay RGB","RGB 重ね表示","RGB 중첩"), pvText("亮度","Luma","輝度","휘도") };
-    ImGui::SetNextItemWidth(160 * u); ImGui::Combo(pvText("模式","Mode","モード","모드"), &s.histoMode, modes, 3);
+    const char* modes[] = { pvText("亮度与 RGB 分行","LRGB rows","LRGB 段表示","LRGB 분리"), pvText("叠加 RGB","Overlay RGB","RGB 重ね表示","RGB 중첩"), pvText("亮度","Luma","輝度","휘도"), pvText("RGB 曲线分行","RGB curves","RGB カーブ","RGB 곡선") };
+    ImGui::SetNextItemWidth(160 * u); ImGui::Combo(pvText("模式","Mode","モード","모드"), &s.histoMode, modes, 4);
     UiReset(s.histoMode, UiDefaults().histoMode);
     UiTip(pvText("选择分行、叠加或仅查看亮度。","LRGB rows: four stacked bands (luma, R, G, B). Overlay RGB: the channels "
           "drawn over each other in one band. Luma: a single luminance band.","段表示、重ね表示、輝度のみを選択します。","분리, 중첩 또는 휘도를 선택합니다."));

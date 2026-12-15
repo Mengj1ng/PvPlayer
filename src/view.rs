@@ -138,6 +138,8 @@ pub struct View {
     pub motion: bool,
     pub tips: bool,
     pub hover: Option<Instant>,
+    pub last_hot: Option<(Action, f32, Instant)>,
+    pub feedback: Option<(Action, Instant)>,
     pub reveal: f32,
     pub motion_at: Option<Instant>,
     pub tab_start: f32,
@@ -255,21 +257,46 @@ impl View {
             .map(|(r, _)| ((self.mouse.0 - r.0) as f64 / r.2 as f64).clamp(0., 1.))
             .unwrap_or_default()
     }
+    // Preserve the current intensity when reversing across adjacent buttons.
+    pub(crate) fn hover_changed(&mut self, old: Action) {
+        let current = self.hit();
+        let back = self.afterglow(current);
+        self.last_hot = self.motion.then(|| (old, self.reveal, Instant::now()));
+        self.hover = Some(Instant::now());
+        self.reveal = if self.motion { back } else { 1. };
+    }
+    fn afterglow(&self, a: Action) -> f32 {
+        self.last_hot
+            .filter(|(prev, _, _)| *prev == a && self.motion)
+            .map_or(0., |(_, level, at)| {
+                level * (1. - theme::ease_out(at.elapsed().as_secs_f32() / 0.12))
+            })
+    }
+    fn pressure(&self, a: Action) -> f32 {
+        self.feedback
+            .filter(|(pressed, _)| *pressed == a && self.motion)
+            .map_or(0., |(_, at)| {
+                (1. - at.elapsed().as_secs_f32() / 0.15).max(0.).powi(2)
+            })
+    }
     pub(crate) fn button(&mut self, c: &Canvas, r: R, a: Action, active: bool) -> u32 {
         self.hits.push((r, a));
         let hover = r.hit(self.mouse);
-        if hover || active {
-            c.round(
-                r,
-                SM,
-                if a == Close {
-                    blend(c.p.bar, c.p.danger, self.reveal)
-                } else if active {
-                    c.p.active
-                } else {
-                    blend(c.p.bar, c.p.hot, self.reveal)
-                },
-            );
+        let heat = if hover {
+            self.reveal
+        } else {
+            self.afterglow(a)
+        };
+        let press = self.pressure(a);
+        if heat > 0. || active || press > 0. {
+            let base = if a == Close {
+                blend(c.p.bar, c.p.danger, heat)
+            } else if active {
+                blend(c.p.active, c.p.accent, heat * 0.10)
+            } else {
+                blend(c.p.bar, c.p.hot, heat)
+            };
+            c.round(r, SM, blend(base, c.p.ink, press * 0.17));
         }
         if hover && a == Close && self.reveal > 0.55 {
             0xffffff
@@ -343,12 +370,25 @@ impl View {
             (
                 self.tab_start + (target - self.tab_start) * theme::ease_move(k),
                 if hot { theme::ease_out(progress) } else { 0. },
-                theme::ease_out(progress),
+                self.reveal.max(theme::ease_out(progress)),
             )
         } else {
             (target, if hot { 1. } else { 0. }, 1.)
         };
-        let launching = self.launch_at.is_some();
+        let feedback = self.feedback.is_some();
+        if self
+            .feedback
+            .is_some_and(|(_, at)| !self.motion || at.elapsed().as_millis() >= 150)
+        {
+            self.feedback = None;
+        }
+        if self
+            .last_hot
+            .is_some_and(|(_, _, at)| !self.motion || at.elapsed().as_millis() >= 120)
+        {
+            self.last_hot = None;
+        }
+        let launching = self.launch_at.is_some() || feedback;
         if self.launch_stage(0.) >= 0.99999 {
             self.launch_at = None;
         }
@@ -366,9 +406,10 @@ impl View {
                     .is_some_and(|(_, at)| at.elapsed().as_millis() > 1400))
             || self.tab != tab
             || self.seek_hover != seek
+            || self.last_hot.is_some()
             || self.reveal != reveal
             || (self.motion
-                && (self.hover.is_some_and(|t| t.elapsed().as_millis() < 660)
+                && (self.hover.is_some_and(|t| t.elapsed().as_millis() < 280)
                     || self.switched.is_some_and(|t| t.elapsed().as_millis() < 300)));
         let finish = self.entry_progress() >= 1. && self.entered.take().is_some();
         self.tab = tab;
@@ -1121,6 +1162,7 @@ impl View {
         } else {
             c.p.accent
         };
+        let bg = blend(bg, c.p.on, self.pressure(Play) * 0.19);
         c.circle(XXL, y, LG, bg);
         c.icon(XXL, y, self.pose(Play), |alpha| {
             let col = blend(bg, c.p.on, alpha);
@@ -1369,4 +1411,27 @@ impl View {
         let (r, _) = self.hits.iter().rev().find(|(r, _)| r.hit(self.mouse))?;
         (!tip.is_empty()).then_some((*r, tip))
     }
+}
+
+#[test]
+fn interrupted_hover_keeps_intensity_and_honors_reduced_motion() {
+    let mut v = View {
+        motion: true,
+        reveal: 0.7,
+        mouse: (5, 5),
+        ..Default::default()
+    };
+    v.hits.push((R(0, 0, 10, 10), Next));
+    v.hover_changed(Prev);
+    assert_eq!(v.reveal, 0.);
+    v.mouse = (20, 20);
+    v.hits.push((R(18, 18, 10, 10), Prev));
+    v.hover_changed(Next);
+    assert!((0.0..=0.7).contains(&v.reveal));
+    v.feedback = Some((Next, Instant::now()));
+    v.motion = false;
+    v.animate();
+    assert_eq!(v.pressure(Next), 0.);
+    assert!(v.last_hot.is_none());
+    assert_eq!(v.reveal, 1.);
 }

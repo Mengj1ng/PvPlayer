@@ -69,7 +69,7 @@ impl Motion {
             "ResetIcon" => Self::Spin(360.),
             "HistoryIcon" | "DataIcon" => Self::Swing(-40.),
             "ThemeIcon" => Self::Swing(180.),
-            "PinIcon" | "PinFilledIcon" | "UnpinIcon" => Self::Swing(-18.),
+            "PinIcon" | "PinFilledIcon" | "UnpinIcon" => Self::Swing(-9.),
             "TimerIcon" | "SparkleIcon" | "MotionIcon" => Self::Swing(18.),
             "ServicesIcon" => Self::Swing(12.),
             "TrashIcon" => Self::Swing(-10.),
@@ -92,10 +92,10 @@ impl Motion {
     pub(crate) fn duration(self) -> Duration {
         Duration::from_millis(match self {
             Self::Spin(degrees) if degrees.abs() >= 180. => 620,
-            Self::Spin(_) => 420,
-            Self::Swing(_) => 460,
-            Self::Nudge(..) => 420,
-            Self::Pop => 320,
+            Self::Spin(_) => 240,
+            Self::Swing(_) => 240,
+            Self::Nudge(..) => 200,
+            Self::Pop => 180,
             Self::Blink => 240,
             Self::Enter => 260,
         })
@@ -133,7 +133,7 @@ impl Motion {
                 }
             }
             Self::Pop => {
-                let scale = 1. + 0.14 * there_and_back(t);
+                let scale = 1. + 0.055 * there_and_back(t);
                 Pose {
                     scale: (scale, scale),
                     ..Pose::REST
@@ -169,7 +169,9 @@ mod tests {
         // Never set moving: at rest.
         assert_eq!(motion.played(None, at(0)), None);
         // Partway through, by the play's own clock.
-        let t = motion.played(Some(since), at(210)).unwrap();
+        let t = motion
+            .played(Some(since), since + motion.duration() / 2)
+            .unwrap();
         assert!((t - 0.5).abs() < 1e-3, "{t}");
         // Drawn again after the play is over (another page and back, a
         // dialog opened again): at rest rather than playing anew.

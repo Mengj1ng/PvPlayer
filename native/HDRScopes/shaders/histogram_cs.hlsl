@@ -14,8 +14,9 @@ Texture2D<float4> gSource : register(t0);
 SamplerState      gLinear : register(s0);
 RWTexture2D<uint> gHist   : register(u0); // (gBins, 4): row 0=L,1=R,2=G,3=B
 
-float ScrgbLum(float3 c) { return dot(c, float3(0.2126390, 0.7151686, 0.0721923)); }
+float ScrgbLum(float3 c) { if(_p0!=0u) return dot(c,float3(.2126,.7152,.0722)); return dot(c, float3(0.2126390, 0.7151686, 0.0721923)); }
 int ToBin(float v) {
+    if(_p0!=0u) return int(saturate(v)*(gBins-1)+.5);
     float x = pow(max(v, 0.0) / MAX_PQ_SCRGB, PQ.N);
     float nd = (PQ.C1 + PQ.C2 * x) / (1.0 + PQ.C3 * x);
     float p = pow(nd, PQ.M);

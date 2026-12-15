@@ -20,7 +20,7 @@ fn run() -> io::Result<()> {
     fs::create_dir(&dir)?;
     let script = dir.join("Install.ps1");
     let mut file = fs::File::create_new(&script)?;
-    file.write_all(include_bytes!("Install.ps1"))?;
+    file.write_all(include_bytes!(env!("PV_INSTALL_SCRIPT")))?;
     drop(file);
     let mut cmd = Command::new(
         std::path::PathBuf::from(env::var_os("SystemRoot").unwrap())

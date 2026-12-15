@@ -2,6 +2,7 @@
 #include "scope/VectorScope.h"
 #include "scope/ChromaMath.h"
 #include "util/UiReset.h"
+#include <algorithm>
 #include <cmath>
 
 // Rec.709 OETF (sign/range preserving) — mirrors the compute shader.
@@ -13,7 +14,8 @@ static double OETF709(double x) {
 
 // Per-channel encode matching chroma_cs: PQ (absolute nits, sign preserving)
 // or Rec.709 gamma normalized to SDR white.
-static double Encode(double x, double sdrNorm, bool usePQ) {
+static double Encode(double x, double sdrNorm, int usePQ) {
+    if (usePQ==2) return std::pow(std::clamp(x/sdrNorm,0.,1.),1./2.4);
     if (usePQ) {
         double v = pq::LinearToPQ(std::fabs(x));
         return (x < 0 ? -v : v);
@@ -22,7 +24,7 @@ static double Encode(double x, double sdrNorm, bool usePQ) {
 }
 
 // scRGB (with given SDR-white) -> Y'CbCr plot point [0,1]^2, matching chroma_cs.
-static ImVec2 ScrgbToPlot(double r, double g, double b, double sdrNorm, bool usePQ, float scale) {
+static ImVec2 ScrgbToPlot(double r, double g, double b, double sdrNorm, int usePQ, float scale) {
     double rp = Encode(r, sdrNorm, usePQ), gp = Encode(g, sdrNorm, usePQ), bp = Encode(b, sdrNorm, usePQ);
     double cb, cr; chroma::Rec709YCbCr(rp, gp, bp, cb, cr);
     return ImVec2((float)(0.5 + cb * scale), (float)(0.5 - cr * scale));
@@ -35,12 +37,17 @@ void VectorScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) 
         return ImVec2(g0.x + (p.x - f.panX) * f.zoom * W, g0.y + (p.y - f.panY) * f.zoom * H);
     };
     const ImU32 col = ImGui::GetColorU32(ImVec4(s.graticuleColor.x, s.graticuleColor.y, s.graticuleColor.z, s.graticuleOpacity));
-    const ImU32 colText = ImGui::GetColorU32(ImVec4(0.82f, 0.82f, 0.82f, std::max(0.5f, s.graticuleOpacity)));
+    const ImU32 colText = ImGui::GetColorU32(ImVec4(0.62f, 0.68f, 0.78f, 0.55f));
     dl->PushClipRect(g0, g1, true);
 
     ImVec2 c = P(ImVec2(0.5f, 0.5f));
     float radius = std::min(W, H) * 0.5f * f.zoom;
-    dl->AddCircle(c, radius, col, 96, 1.0f);
+    dl->AddCircle(c, radius, col, 180, 1.0f);
+    for(int k=0;k<120;k++) {
+        float a=k*6.283185307f/120, length=(k%5==0 ? 7.f : 3.f)*ImGui::GetFontSize()/13;
+        auto ray=[&](float r){return ImVec2(c.x+cosf(a)*r,c.y+sinf(a)*r);};
+        dl->AddLine(ray(radius-length),ray(radius),col);
+    }
     dl->AddLine(ImVec2(c.x - radius, c.y), ImVec2(c.x + radius, c.y), col, 1.0f);
     dl->AddLine(ImVec2(c.x, c.y - radius), ImVec2(c.x, c.y + radius), col, 1.0f);
 
@@ -61,19 +68,19 @@ void VectorScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) 
         double cb, cr; chroma::Rec709YCbCr(t.rp, t.gp, t.bp, cb, cr);
         for (double sat : { 0.75, 1.0 }) {
             ImVec2 p = P(ImVec2((float)(0.5 + cb * sat * s.vectorScale), (float)(0.5 - cr * sat * s.vectorScale)));
-            // DaVinci-style corner-bracket box.
-            float b = (sat == 0.75) ? 6.0f : 4.5f;
-            dl->AddLine(ImVec2(p.x - b, p.y - b), ImVec2(p.x - b * 0.4f, p.y - b), t.c, 1.4f);
-            dl->AddLine(ImVec2(p.x - b, p.y - b), ImVec2(p.x - b, p.y - b * 0.4f), t.c, 1.4f);
-            dl->AddLine(ImVec2(p.x + b, p.y + b), ImVec2(p.x + b * 0.4f, p.y + b), t.c, 1.4f);
-            dl->AddLine(ImVec2(p.x + b, p.y + b), ImVec2(p.x + b, p.y + b * 0.4f), t.c, 1.4f);
-            if (sat == 0.75) dl->AddText(ImVec2(p.x + 7, p.y - 7), colText, t.n);
+            if(sat==1.0 && W<360) continue;
+            float b=(sat==0.75 ? .43f : .22f)*ImGui::GetFontSize();
+            for(float x : {-1.f,1.f}) for(float y : {-1.f,1.f}){
+                ImVec2 q(p.x+b*x,p.y+b*y);
+                dl->AddLine(q,ImVec2(q.x-.62f*b*x,q.y),colText);
+                dl->AddLine(q,ImVec2(q.x,q.y-.62f*b*y),colText);
+            }
+            if(sat==0.75) dl->AddText(ImVec2(p.x+b+3,p.y-ImGui::GetFontSize()*.5f),colText,t.n);
         }
     }
-
     // PQ mode: dots where 100% SDR primaries land at the current SDR-white level
     // (well inside the fixed targets — orientation aid, nonstandard).
-    if (s.vectorPQ && s.vectorSdrMarkers) {
+    if (s.vectorPQ() && s.vectorSdrMarkers) {
         const double sdrNorm = f.sdrWhiteNits / 80.0;
         for (auto& t : prim) {
             ImVec2 p = P(ScrgbToPlot(t.rp * sdrNorm, t.gp * sdrNorm, t.bp * sdrNorm, 1.0, true, s.vectorScale));
@@ -90,21 +97,20 @@ void VectorScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) 
 
     // Hover probe point.
     if (s.showHoverProbe && f.probeValid) {
-        ImVec2 p = P(ScrgbToPlot(f.probeRGB[0], f.probeRGB[1], f.probeRGB[2], f.sdrWhiteNits / 80.0, s.vectorPQ, s.vectorScale));
-        dl->AddCircle(p, s.hoverCircleRadius, IM_COL32(255, 255, 255, 255), 0, 1.6f);
+        ImVec2 p = P(ScrgbToPlot(f.probeRGB[0], f.probeRGB[1], f.probeRGB[2], f.sdrWhiteNits / 80.0, s.vectorEncoding(), s.vectorScale));
+        dl->AddCircle(p, s.hoverCircleRadius, colText, 0, 1.0f);
     }
     dl->PopClipRect();
 }
 
 void VectorScope::DrawControls(Settings& s) {
     const float u = UiScale();
-    int enc = s.vectorPQ ? 1 : 0;
-    if (ImGui::Combo(pvText("编码方式","Encoding","符号化","인코딩"), &enc, "Rec.709 (SDR)\0PQ (HDR)\0")) s.vectorPQ = (enc == 1);
-    UiReset(s.vectorPQ, UiDefaults().vectorPQ);
+    ImGui::Combo(pvText("编码方式","Encoding","符号化","인코딩"), &s.vectorMode, pvText("自动\0Rec.709 (SDR)\0PQ (HDR)\0","Auto\0Rec.709 (SDR)\0PQ (HDR)\0","自動\0Rec.709 (SDR)\0PQ (HDR)\0","자동\0Rec.709 (SDR)\0PQ (HDR)\0"));
+    UiReset(s.vectorMode, UiDefaults().vectorMode);
     UiTip(pvText("选择矢量图的色度编码方式。","How pixels are encoded before the Y'CbCr chroma plot. PQ (HDR) works in "
           "absolute nits - right for HDR signals. Rec.709 (SDR) matches a classic "
           "SDR vectorscope.","色差の符号化方式を選択します。","벡터스코프 색차 인코딩을 선택합니다."));
-    if (s.vectorPQ) {
+    if (s.vectorPQ()) {
         ImGui::Checkbox(pvText("SDR 原色标记","SDR primary markers","SDR 原色マーカー","SDR 원색 표시"), &s.vectorSdrMarkers);
         UiReset(s.vectorSdrMarkers, UiDefaults().vectorSdrMarkers);
         UiTip(pvText("标出 SDR 原色与补色位置。","Small markers showing where fully saturated SDR primaries and "

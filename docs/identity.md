@@ -20,9 +20,9 @@
 
 ## 安装向导
 
-左右两栏各宽 324 和 486 个逻辑像素。左侧用 53 条矢量曲线组成播放符号、波形和完成标记。右栏保持操作区位置固定。复选框圆角 3 像素，主按钮和路径输入框圆角 5 像素。旧页文字用 88 毫秒退出，新页在第 79 毫秒开始进入，降低标题叠影。Windows 关闭动画后跳过主转场和波形循环。
+左右两栏各宽 324 和 486 个逻辑像素。左侧用 57 条矢量曲线组成播放符号、波形、轨道和完成标记。切换目标时保留当前速度。右栏操作区位置固定，标题和说明依次淡入，选项行在 100 毫秒内错开启动。复选框圆角 3 像素，主按钮和路径输入框圆角 5 像素。旧页文字用 88 毫秒退出，新页在第 79 毫秒开始进入，降低标题叠影。Windows 关闭动画后跳过主转场和波形循环。
 
-版面层级参考 [Linear](https://linear.app/now/behind-the-latest-design-refresh) 和 [Raycast Windows](https://www.raycast.com/windows)，转场参考 [Microsoft 动效指南](https://learn.microsoft.com/en-us/windows/apps/design/motion/timing-and-easing)。图形由安装器在本地绘制。
+版面层级参考 [Linear](https://linear.app/now/behind-the-latest-design-refresh) 和 [Raycast Windows](https://www.raycast.com/windows)，转场参考 [Microsoft 动效指南](https://learn.microsoft.com/en-us/windows/apps/design/motion/timing-and-easing)。图形由安装器在本地绘制。参考 [AI for UI](https://aiforui.dev/skills) 的动画性能与中断检查方法，用 [WPF 测试程序](../scripts/test-flow.ps1) 记录绘制间隔。
 
 ## 字体与动画
 

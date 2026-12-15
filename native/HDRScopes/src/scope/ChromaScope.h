@@ -31,5 +31,5 @@ protected:
     ComPtr<ID3D11SamplerState> linear_;
     ComPtr<ID3D11Texture2D> accumTex_; ComPtr<ID3D11UnorderedAccessView> accumUAV_; ComPtr<ID3D11ShaderResourceView> accumSRV_;
     ComPtr<ID3D11Texture2D> rt_; ComPtr<ID3D11RenderTargetView> rtv_; ComPtr<ID3D11ShaderResourceView> rtSRV_;
-    UINT size_ = 512, rtW_ = 0, rtH_ = 0;
+    UINT size_ = 1024, rtW_ = 0, rtH_ = 0;
 };

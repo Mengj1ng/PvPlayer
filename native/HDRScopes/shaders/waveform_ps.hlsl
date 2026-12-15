@@ -28,12 +28,12 @@ VSOut VSMain(uint vid : SV_VertexID)
 }
 
 static const float3 kChan[3] = {
-    float3(1.0, 0.10, 0.10), float3(0.10, 1.0, 0.10), float3(0.25, 0.5, 1.0)
+    float3(1,.007,.003), float3(.003,1,.009), float3(.012,.056,1)
 };
 static const float3 kLumaGreen = float3(0.30, 1.0, 0.45);
 static const float3 kWhite     = float3(1.0, 1.0, 1.0);
 
-float Intensity(float count) { return saturate(1.0 - exp(-(float)count * gGain)); }
+float Intensity(float count) { return saturate(1.0 - exp(-count * gGain * .62)); }
 
 float3 ChannelColor(uint ch)
 {
@@ -56,7 +56,11 @@ float4 PSMain(VSOut i) : SV_Target
     uint extCol = min((uint)(uv.x * gExtentCols), gExtentCols - 1);
 
     float3 rgb = float3(0, 0, 0);
-    int radius = min(4, int(abs(ddy(fullPos))*gBins + .5));
+    float rowAt=fullPos*(gBins-1);
+    float colAt=uv.x*gGraphCols-.5;
+    int center=int(floor(colAt+.5));
+    float span=clamp(abs(ddy(rowAt))*.73,1.0,3.7);
+    int radius=int(ceil(span));
     uint chN = (gMode == 0) ? 1u : 3u;
     for (uint ch = 0; ch < chN; ++ch) {
         if (gMode == 1 && !(gChanMask & (1u << ch))) continue;
@@ -76,20 +80,21 @@ float4 PSMain(VSOut i) : SV_Target
         // PvPlayer: integrate a compact panel's pixel footprint. Keep the
         // raw bins, envelopes, probe and peak meter independent of filtering.
         float density = count;
-        if (radius > 0 && gMode == 1) {
-            float sum = 0.0, weight = 0.0;
-            [loop] for (int dy = -radius; dy <= radius; ++dy) {
-                int row = bin + dy;
-                if (row < 0 || row >= int(gBins)) continue;
-                float wy = float(radius+1-abs(dy));
-                [unroll] for (int dx=-1; dx<=1; ++dx) {
-                    float k=wy*(dx==0 ? 2.0 : 1.0);
-                    int x=clamp(int(col)+dx,0,int(gGraphCols)-1);
+        if (gMode == 1) {
+            float sum=0.0, weight=0.0;
+            [loop] for (int dy=-radius; dy<=radius; ++dy) {
+                int row=bin+dy;
+                if(row<0 || row>=int(gBins)) continue;
+                float wy=saturate(1-abs(rowAt-row)/(span+.36));
+                [unroll] for(int dx=-1;dx<=1;dx++) {
+                    int x=center+dx;
+                    if(x<0 || x>=int(gGraphCols)) continue;
+                    float k=wy*saturate(1-abs(colAt-x)/1.35);
                     sum+=k*gBinsTex.Load(int3(x,int(ch*gBins)+row,0));
                     weight+=k;
                 }
             }
-            density=sum/max(weight,1.0);
+            density=sum/max(weight,.001);
         }
         rgb += traceCol * Intensity(density);
 

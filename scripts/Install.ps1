@@ -151,7 +151,7 @@ function Invoke-PvSetup {
 if($Worker -or $VerifyOnly){Invoke-PvSetup;return}
 
 $script:setupScript=$PSCommandPath
-Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase,System.Windows.Forms
+Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase
 [xml]$xaml=@'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="PvPlayer" WindowStartupLocation="CenterScreen" WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="True" Background="Transparent" Width="834" Height="528" FontFamily="Microsoft YaHei UI, Segoe UI" Foreground="#F3F5FA" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType">
 <Window.Resources>
@@ -187,14 +187,14 @@ Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase,System
 <Ellipse Width="550" Height="535" Canvas.Left="-185" Canvas.Top="-44"><Ellipse.Fill><RadialGradientBrush><GradientStop Color="#913344BD"/><GradientStop Color="#002A3DB5" Offset="1"/></RadialGradientBrush></Ellipse.Fill></Ellipse>
 <Ellipse Width="370" Height="338" Canvas.Left="35" Canvas.Top="112"><Ellipse.Fill><RadialGradientBrush><GradientStop Color="#75336DDB"/><GradientStop Color="#00083EAE" Offset="1"/></RadialGradientBrush></Ellipse.Fill></Ellipse>
 <Canvas Name="GridLines" Opacity=".20"/>
-<Canvas Name="Signal" Width="324" Height="504" RenderTransformOrigin=".5,.5" IsHitTestVisible="False"><Canvas.RenderTransform><ScaleTransform/></Canvas.RenderTransform></Canvas>
+<Canvas Name="Signal" Width="324" Height="504" RenderTransformOrigin=".5,.5" IsHitTestVisible="False"></Canvas>
 <Path Stroke="#8EBDD9FF" StrokeThickness="1" Data="M29,134 L29,123 L40,123 M284,123 L295,123 L295,134 M29,370 L29,381 L40,381 M284,381 L295,381 L295,370"/>
 </Canvas>
 <StackPanel Orientation="Horizontal" VerticalAlignment="Top" Margin="28,26,0,0">
 <Border Width="26" Height="26" Background="#E7F0FF" CornerRadius="8"><Path Fill="#142653" Data="M 9,6.5 Q 9,5 11,6 L 20,12 Q 21.5,13 20,14 L 11,20 Q 9,21 9,19.5 Z"/></Border>
 <TextBlock FontSize="19" FontWeight="SemiBold" Margin="9,-1,0,0" VerticalAlignment="Center">PvPlayer</TextBlock></StackPanel>
 <Grid VerticalAlignment="Bottom" Margin="29,0,29,27">
-<TextBlock FontFamily="Consolas" FontSize="12" Foreground="#B9C7E0" Name="VersionLabel">v0.9.0</TextBlock>
+<TextBlock FontFamily="Consolas" FontSize="12" Foreground="#B9C7E0" Name="VersionLabel">v0.9.1</TextBlock>
 <TextBlock HorizontalAlignment="Right" FontFamily="Consolas" FontSize="12" Foreground="#9FAEC9" Name="Status">Windows  /  x64</TextBlock></Grid>
 </Grid>
 <Grid Grid.Column="1"><Grid.RowDefinitions><RowDefinition Height="76"/><RowDefinition/><RowDefinition Height="85"/></Grid.RowDefinitions>
@@ -212,7 +212,10 @@ Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase,System
 <StackPanel Name="Location">
 <TextBlock FontSize="13" FontWeight="SemiBold" Foreground="#E6E8F0" Margin="0,0,0,9">安装位置</TextBlock>
 <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="80"/></Grid.ColumnDefinitions>
-<Border Background="#1E2128" CornerRadius="5"><DockPanel>
+<Border CornerRadius="5"><Border.Style><Style TargetType="Border"><Setter Property="Background" Value="#1E2128"/><Style.Triggers>
+<Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="Background" Value="#1E304A"/></Trigger>
+<Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#243044"/></Trigger>
+</Style.Triggers></Style></Border.Style><DockPanel>
 <Path Margin="13,0,0,0" VerticalAlignment="Center" Stroke="#A9BCD8" StrokeThickness="1.35" StrokeLineJoin="Round" Data="M0,2 Q0,0 2,0 L6,0 L8,2 L15,2 Q17,2 17,4 L17,12 Q17,14 15,14 L2,14 Q0,14 0,12 Z M0,5 L17,5"/>
 <TextBox Name="PathBox" FontFamily="Segoe UI, Microsoft YaHei UI" Background="Transparent" Foreground="#E0E7F1" BorderThickness="0" VerticalAlignment="Center" Margin="8,0" FontSize="13" CaretBrush="White"/></DockPanel></Border>
 <Button Grid.Column="1" Name="Browse" Content="浏览"/></Grid></StackPanel>
@@ -245,14 +248,17 @@ $installed=(Get-ItemProperty -LiteralPath $regPath -ErrorAction SilentlyContinue
 $PathBox.Text=if($Remove){$Root}elseif($installed){$installed}else{Join-Path $env:LOCALAPPDATA 'Programs\PvPlayer'}
 $Header.Add_MouseLeftButtonDown({if($_.LeftButton -eq 'Pressed'){$window.DragMove()}})
 $Browse.Add_Click({
-    $dialog=[Windows.Forms.FolderBrowserDialog]::new()
-    $dialog.Description='选择安装目录，自动创建 PvPlayer 文件夹'
-    if($dialog.ShowDialog() -eq 'OK'){
-        $folder=$dialog.SelectedPath
-        if([IO.Path]::GetFileName($folder) -ne 'PvPlayer'){$folder=Join-Path $folder 'PvPlayer'}
-        $PathBox.Text=$folder
+    $handle=[Windows.Interop.WindowInteropHelper]::new($window).Handle
+    try{
+        $chosen=[PvFolder]::Pick($handle,$PathBox.Text,'选择安装位置 · 自动添加 PvPlayer 子文件夹','选择文件夹')
+        if($chosen){
+            $PathBox.Text=$chosen
+            $PathBox.CaretIndex=$chosen.Length
+            $PathBox.ScrollToEnd()
+        }
+    }catch{
+        [void][Windows.MessageBox]::Show($window,$_.Exception.GetBaseException().Message,'无法选择文件夹','OK','Warning')
     }
-    $dialog.Dispose()
 })
 $Brand.Add_MouseLeftButtonDown({if($_.LeftButton -eq 'Pressed'){$window.DragMove()}})
 # Vector artwork stays at native resolution on mixed-DPI displays.
@@ -265,58 +271,17 @@ for($i=-4;$i -le 4;$i++){
 }
 $grid.Data=[Windows.Media.Geometry]::Parse($lines.ToString())
 [void]$GridLines.Children.Add($grid)
-$ink=[Windows.Media.LinearGradientBrush]::new()
-$ink.StartPoint=[Windows.Point]::new(0.24,0.05)
-$ink.EndPoint=[Windows.Point]::new(0.74,0.96)
-foreach($stop in @(@(0,'#B1FCFF'),@(.18,'#45D5FF'),@(.43,'#368AFF'),@(.63,'#7970FF'),@(.84,'#C99DFF'),@(1,'#FFCBED'))){
-    $ink.GradientStops.Add([Windows.Media.GradientStop]::new([Windows.Media.ColorConverter]::ConvertFromString($stop[1]),$stop[0]))
+# EMBED_PV_FLOW
+if(!('PvFlow' -as [type])){
+    Add-Type -Path "$PSScriptRoot/Flow.cs","$PSScriptRoot/Folder.cs" -ReferencedAssemblies WindowsBase,PresentationCore,PresentationFramework,System.Xaml
 }
-# A single pass of light traces the film edge on first paint.
-if([Windows.SystemParameters]::ClientAreaAnimation){
-    $window.Add_Loaded({
-        for($i=1;$i -le 4;$i++){
-            $light=[Windows.Media.Animation.ColorAnimation]::new()
-            $light.To=[Windows.Media.ColorConverter]::ConvertFromString('#C7EEFF')
-            $light.BeginTime=[TimeSpan]::FromMilliseconds(240+$i*125)
-            $light.Duration=[Windows.Duration]::new([TimeSpan]::FromMilliseconds(365))
-            $light.AutoReverse=$true;$light.FillBehavior='Stop'
-            $ink.GradientStops[$i].BeginAnimation([Windows.Media.GradientStop]::ColorProperty,$light)
-        }
-    })
-}
-$forms=@()
-foreach($style in 'play','wave','done'){
-    $canvas=[Windows.Controls.Canvas]::new()
-    $canvas.Width=324;$canvas.Height=504;$canvas.Opacity=0
-    $canvas.RenderTransformOrigin=[Windows.Point]::new(.5,.5)
-    $canvas.RenderTransform=[Windows.Media.ScaleTransform]::new()
-    [void]$Signal.Children.Add($canvas)
-    $forms+=$canvas
-    for($i=0;$i -le 52;$i++){
-        $u=$i/52.0
-        $v=[Math]::Sin($u*[Math]::PI)
-        $line=[Windows.Shapes.Path]::new()
-        $line.Stroke=$ink;$line.StrokeThickness=.85
-        $line.Opacity=.55+.38*[Math]::Pow(2*$u-1,4)
-        if($style -eq 'play'){
-            # Vary the three bends independently so each strand crosses the next.
-            $a=@(69,202, 59,127, 88,127, 157,163, 211,191, 302,218, 269,267, 249,297, 154,374, 104,352, 58,331, 79,274, 69,202)
-            $b=@(118,186, 104,134, 167,198, 190,216, 223,242, 249,280, 207,303, 145,337, 114,294, 102,275, 83,246, 126,215, 118,186)
-            $bend=@(-18,-15, 3,0, -12,16, 9,12, 28,-12, 9,19, -6,1, -24,-26, 27,-9, 8,-12, -36,15, 30,13, -18,-15)
-            $p=for($k=0;$k -lt $a.Length;$k++){[Math]::Round($a[$k]*(1-$u)+$b[$k]*$u+$v*$bend[$k],2)}
-            $d="M $($p[0]) $($p[1]) C "
-            $d+=$p[2..25] -join ' '
-        }elseif($style -eq 'wave'){
-            $y=296-88*$u;$x=119+73*$u
-            $d="M 0,252 C 50,$y 72,$(119+227*$u) $x,252 C 209,$(390-314*$u) 266,$(311-93*$u) 324,252"
-        }else{
-            $d="M 66,$(229+34*$u) Q 100,$(249+38*$u) 136,$(299+26*$u) Q 186,$(218+63*$u) 260,$(179+34*$u)"
-        }
-        $line.Data=[Windows.Media.Geometry]::Parse($d)
-        $line.Data.Freeze()
-        [void]$canvas.Children.Add($line)
+$window.Add_Loaded({
+    foreach($control in $Next,$Back,$Cancel,$Browse,$Video,$Audio,$Transport,$KeepBox){
+        [PvInteractions]::Bind($control)
     }
-}
+})
+$flow=[PvFlow]::new()
+[void]$Signal.Children.Add($flow)
 function Move-PvValue($obj,$prop,[double]$to,[int]$ms){
     $from=[double]$obj.GetValue($prop)
     $obj.BeginAnimation($prop,$null)
@@ -330,45 +295,25 @@ function Move-PvValue($obj,$prop,[double]$to,[int]$ms){
     }
 }
 function Set-PvSignal([int]$id){
-    $target=if($id -eq 4){2}elseif($id -eq 1 -or $id -eq 3){1}else{0}
+    $flow.Select($id,[Windows.SystemParameters]::ClientAreaAnimation)
     Move-PvValue $RailTwo.RenderTransform ([Windows.Media.ScaleTransform]::ScaleXProperty) ([int]($id -ne 0)) 280
-    for($j=0;$j -lt $forms.Count;$j++){
-        $form=$forms[$j];$t=$form.RenderTransform
-        $enter=$j -eq $target
-        if($enter -and $form.Opacity -lt .01){
-            $t.ScaleX=.76;$t.ScaleY=if($j -eq 1){.12}else{.8}
-        }
-        Move-PvValue $form ([Windows.UIElement]::OpacityProperty) ([int]$enter) $(if($enter){395}else{170})
-        $size=if($enter){1.0}else{1.14}
-        Move-PvValue $t ([Windows.Media.ScaleTransform]::ScaleXProperty) $size 530
-        Move-PvValue $t ([Windows.Media.ScaleTransform]::ScaleYProperty) $size 600
-    }
-    $Signal.RenderTransform.BeginAnimation([Windows.Media.ScaleTransform]::ScaleYProperty,$null)
-    if([Windows.SystemParameters]::ClientAreaAnimation -and $id -eq 3){
-        $pulse=[Windows.Media.Animation.DoubleAnimation]::new(1.0,.44,[Windows.Duration]::new([TimeSpan]::FromMilliseconds(690)))
-        $pulse.AutoReverse=$true;$pulse.RepeatBehavior=[Windows.Media.Animation.RepeatBehavior]::Forever
-        $pulse.EasingFunction=[Windows.Media.Animation.SineEase]::new()
-        $pulse.EasingFunction.EasingMode='EaseInOut'
-        $Signal.RenderTransform.BeginAnimation([Windows.Media.ScaleTransform]::ScaleYProperty,$pulse)
-    }
 }
 $script:index=-1
 function Show-PvPage([int]$id){
     $direction=if($id -lt $script:index){-1}else{1}
     $first=$script:index -lt 0
-    if(!$first -and $Page.ActualWidth -gt 0 -and $Page.ActualHeight -gt 0 -and [Windows.SystemParameters]::ClientAreaAnimation){
+    $keyboard=[Windows.Input.Keyboard]::IsKeyDown([Windows.Input.Key]::Return) -or [Windows.Input.Keyboard]::IsKeyDown([Windows.Input.Key]::Space)
+    if(!$first -and !$keyboard -and $Page.ActualWidth -gt 0 -and $Page.ActualHeight -gt 0 -and [Windows.SystemParameters]::ClientAreaAnimation){
         $oldPage=[Windows.Media.Imaging.RenderTargetBitmap]::new([int]$Page.ActualWidth,[int]$Page.ActualHeight,96,96,[Windows.Media.PixelFormats]::Pbgra32)
         $oldPage.Render($Page)
         $Previous.Source=$oldPage
         $short=[Windows.Duration]::new([TimeSpan]::FromMilliseconds(88))
         $Previous.BeginAnimation([Windows.UIElement]::OpacityProperty,[Windows.Media.Animation.DoubleAnimation]::new(0.9,0.0,$short))
         $Previous.RenderTransform=[Windows.Media.TranslateTransform]::new()
-        $Previous.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::XProperty,[Windows.Media.Animation.DoubleAnimation]::new(0.0,[double](-18*$direction),$short))
+        $Previous.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::XProperty,[Windows.Media.Animation.DoubleAnimation]::new(0.0,[double](-5*$direction),$short))
     }
     $script:index=$id
-    if($first -and [Windows.SystemParameters]::ClientAreaAnimation){
-        $window.Add_Loaded({Set-PvSignal $script:index})
-    }else{Set-PvSignal $id}
+    Set-PvSignal $id
     foreach($item in $Location,$Includes,$Options,$KeepBox,$Busy,$Back){$item.Visibility='Collapsed'}
     $Next.Visibility='Visible';$Cancel.IsEnabled=$true
     $Busy.IsIndeterminate=$false
@@ -382,18 +327,8 @@ function Show-PvPage([int]$id){
         4 {$Step.Text='完成';$Heading.Text=if($Remove){'卸载完成'}else{'安装完成'};$Body.Text=if($Remove){'已移除 PvPlayer。'}elseif($script:selected){'下一步将在系统默认应用中确认文件关联。'}else{'现在可以从桌面或开始菜单打开 PvPlayer。'};$Next.Content=if($script:selected){'设置默认应用'}else{'完成'}}
         5 {$Heading.Text='操作未完成';$Body.Text=$script:problem;$Next.Content='返回检查'}
     }
-    if([Windows.SystemParameters]::ClientAreaAnimation){
-        $ease=[Windows.Media.Animation.CubicEase]::new();$ease.EasingMode='EaseOut'
-        $time=[Windows.Duration]::new([TimeSpan]::FromMilliseconds(210))
-        $move=[Windows.Media.Animation.DoubleAnimation]::new([double]($direction*22),0.0,$time);$move.EasingFunction=$ease
-        $Page.RenderTransform=[Windows.Media.TranslateTransform]::new()
-        $Page.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::XProperty,$move)
-        # Let the previous text leave before the next heading becomes legible.
-        $Page.Opacity=0.0
-        $fade=[Windows.Media.Animation.DoubleAnimation]::new(0.0,1.0,[Windows.Duration]::new([TimeSpan]::FromMilliseconds(150)))
-        $fade.BeginTime=[TimeSpan]::FromMilliseconds($(if($first){0}else{79}))
-        $Page.BeginAnimation([Windows.UIElement]::OpacityProperty,$fade)
-    }
+    if($keyboard){$Previous.BeginAnimation([Windows.UIElement]::OpacityProperty,$null)}
+    [PvInteractions]::Reveal($Page,($keyboard -or ![Windows.SystemParameters]::ClientAreaAnimation),$first)
 }
 $timer=[Windows.Threading.DispatcherTimer]::new()
 $timer.Interval=[TimeSpan]::FromMilliseconds(70)

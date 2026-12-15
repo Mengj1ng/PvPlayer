@@ -77,8 +77,22 @@ void CIEScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) {
     };
     dl->PushClipRect(g0, g1, true);
     auto XY = [&](double x, double y) { return S(XyToPlot(x, y, r.mode, r.minX, r.maxX, r.minY, r.maxY)); };
-    const ImU32 col = ImGui::GetColorU32(ImVec4(s.graticuleColor.x, s.graticuleColor.y, s.graticuleColor.z, s.graticuleOpacity * 0.8f));
-    const ImU32 colText = ImGui::GetColorU32(ImVec4(0.82f, 0.82f, 0.82f, std::max(0.5f, s.graticuleOpacity)));
+    const ImU32 col = IM_COL32(146,149,146,135);
+    const ImU32 colText = IM_COL32(157,174,191,165);
+    const ImU32 grid = ImGui::GetColorU32(ImVec4(s.graticuleColor.x,s.graticuleColor.y,s.graticuleColor.z,s.graticuleOpacity*.80f));
+    // The grid follows pan/zoom in the actual xy or u'v' domain.
+    for (int k=0;k<=10;++k) {
+        float v=k*.1f;
+        ImVec2 px=S(ImVec2((v-r.minX)/(r.maxX-r.minX),0));
+        ImVec2 py=S(ImVec2(0,1-(v-r.minY)/(r.maxY-r.minY)));
+        if(v<=r.maxX) dl->AddLine(ImVec2(px.x,g0.y),ImVec2(px.x,g1.y),grid);
+        if(v<=r.maxY) dl->AddLine(ImVec2(g0.x,py.y),ImVec2(g1.x,py.y),grid);
+        if(W>=315 && k%2==0){
+            char label[12]; snprintf(label,sizeof(label),"%.1f",v);
+            if(v<r.maxX) dl->AddText(ImVec2(px.x+3,g1.y-ImGui::GetFontSize()-2),colText,label);
+            if(v>0 && v<=r.maxY) dl->AddText(ImVec2(g0.x+3,py.y+1),colText,label);
+        }
+    }
 
     // Spectral locus, spline-densified (closed with the straight line of
     // purples, which is a real straight edge and must not be smoothed).
@@ -90,9 +104,9 @@ void CIEScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) {
 
     // Gamut triangles.
     Tri tris[3] = {
-        { {0.640,0.330},{0.300,0.600},{0.150,0.060}, IM_COL32(180,180,180,220), "Rec.709" },
-        { {0.680,0.320},{0.265,0.690},{0.150,0.060}, IM_COL32(160,200,255,220), "P3" },
-        { {0.708,0.292},{0.170,0.797},{0.131,0.046}, IM_COL32(120,255,160,220), "Rec.2020" },
+        { {0.640,0.330},{0.300,0.600},{0.150,0.060}, IM_COL32(153,162,159,122), "Rec.709" },
+        { {0.680,0.320},{0.265,0.690},{0.150,0.060}, IM_COL32(110,148,196,128), "P3" },
+        { {0.708,0.292},{0.170,0.797},{0.131,0.046}, IM_COL32(99,159,142,128), "Rec.2020" },
     };
     bool show[3] = { s.cieShowRec709, s.cieShowP3, s.cieShowRec2020 };
     for (int i = 0; i < 3; ++i) {
@@ -100,13 +114,13 @@ void CIEScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) {
         ImVec2 R = XY(tris[i].r[0], tris[i].r[1]);
         ImVec2 G = XY(tris[i].g[0], tris[i].g[1]);
         ImVec2 B = XY(tris[i].b[0], tris[i].b[1]);
-        dl->AddTriangle(R, G, B, tris[i].col, 1.4f);
-        dl->AddText(ImVec2(G.x + 4, G.y - 4), tris[i].col, tris[i].name);
+        dl->AddTriangle(R, G, B, tris[i].col, 1.0f);
+        dl->AddText(ImVec2(G.x + 4, G.y - 4), IM_COL32(151,154,149,190), tris[i].name);
     }
 
     // D65 white point.
     ImVec2 wp = XY(0.3127, 0.3290);
-    dl->AddCircle(wp, 3.5f, colText, 12, 1.5f);
+    dl->AddCircleFilled(wp, 1.5f, colText, 10);
 
     // Hover probe point.
     if (s.showHoverProbe && f.probeValid) {
@@ -116,7 +130,7 @@ void CIEScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) {
         double sum = X + Y + Z;
         if (sum > 1e-6) {
             ImVec2 p = XY(X / sum, Y / sum);
-            dl->AddCircle(p, s.hoverCircleRadius, IM_COL32(255, 255, 255, 255), 0, 1.6f);
+            dl->AddCircle(p, s.hoverCircleRadius, colText, 0, 1.0f);
         }
     }
     dl->PopClipRect();

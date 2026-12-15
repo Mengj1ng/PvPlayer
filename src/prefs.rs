@@ -121,7 +121,7 @@ settings! {
     quota,3,"代理缓存上限","自动清除最早生成的缓存",&["1 GB","4 GB","12 GB","32 GB"],1;
     storage,3,"代理位置","仅清理 PvPlayer 生成的缓存",&["本机缓存","程序目录"],0;
     scope_bins,10,"基础直方图","按回读精度选择统计档位",&["自动","256","1024"],0;
-    scope_kind,10,"基础直方图通道","独立亮度或 RGB 监看",&["RGB 叠加","分离","亮度"],0;
+    scope_kind,10,"基础直方图通道","独立亮度或 RGB 监看",&["RGB 叠加","分离","亮度"],1;
     scope_log,10,"直方图纵轴","对数适合观察暗部细节",&["对数","线性"],0;
     persist,10,"基础视图余辉","仅平滑显示轨迹，暂停后恢复",&["关闭","短","长"],0;
     guides,10,"画面辅助线","叠加在监看区，保留源信号",&["关闭","安全框","三分线","组合"],0;
@@ -787,6 +787,7 @@ struct Editor {
     applied: Prefs,
     hits: Vec<(R, Hit)>,
     pressed: Option<Hit>,
+    indicator: Option<(usize, f32, Instant)>,
     mouse: (i32, i32),
     anim: bool,
     focus: Option<usize>,
@@ -819,6 +820,7 @@ impl Editor {
             applied: draft,
             hits: vec![],
             pressed: None,
+            indicator: None,
             mouse: (-1, -1),
             anim: draft.flag(motion) && motion_allowed(),
             focus: None,
@@ -1160,6 +1162,17 @@ impl Editor {
             .find(|(r, _)| r.hit(self.mouse))
             .map(|e| e.1)
     }
+    fn indicator_pos(&self, i: usize, index: usize) -> f32 {
+        let target = index as f32;
+        if let Some((field, origin, at)) = self.indicator
+            && self.anim
+            && i == field
+        {
+            return origin
+                + (target - origin) * theme::ease_out((at.elapsed().as_secs_f32() / 0.16).min(1.));
+        }
+        target
+    }
     fn nav_pos(&self) -> f32 {
         let t = if self.anim {
             theme::ease_move((self.move_at.elapsed().as_secs_f32() / 0.19).min(1.))
@@ -1175,8 +1188,10 @@ impl Editor {
         c.round(
             r,
             8,
-            if primary {
-                c.p.accent
+            if self.pressed == Some(a) && hot {
+                view::blend(if primary { c.p.accent } else { c.p.active }, c.p.ink, 0.16)
+            } else if primary {
+                view::blend(c.p.accent, c.p.ink, if hot { 0.09 } else { 0. })
             } else if hot {
                 c.p.active
             } else {
@@ -1439,17 +1454,17 @@ impl Editor {
                     false,
                 );
                 if sz == 0 {
-                    let on = idx != 0;
+                    let state = self.indicator_pos(i, idx).clamp(0., 1.);
                     let right = x + width - 17;
                     c.pill(
                         R(right - 36, center - 10, 36, 20),
-                        if on { c.p.accent } else { c.p.track },
+                        view::blend(c.p.track, c.p.accent, state),
                     );
                     c.circle(
-                        right - if on { 10 } else { 26 },
+                        right - 26 + (state * 16.).round() as i32,
                         center,
                         8,
-                        if on { c.p.on } else { c.p.bar },
+                        view::blend(c.p.bar, c.p.on, state),
                     );
                     if eligible {
                         self.hits
@@ -1463,11 +1478,25 @@ impl Editor {
                         .all(|s| s.chars().count() as i32 * 13 + 11 <= control_w / sz as i32)
                 {
                     c.round(R(cx, center - 15, control_w, 30), 8, c.p.chip);
+                    let dx = (self.indicator_pos(i, idx) * control_w as f32 / sz as f32) as i32;
+                    c.round(
+                        R(cx + dx + 2, center - 13, control_w / sz as i32 - 3, 26),
+                        5,
+                        c.p.selected,
+                    );
                     for (j, title) in field.options.iter().enumerate() {
                         let x0 = cx + j as i32 * control_w / sz as i32;
                         let r = R(x0 + 2, center - 13, control_w / sz as i32 - 3, 26);
-                        if j == idx {
-                            c.round(r, 6, c.p.selected);
+                        if j != idx && r.hit(self.mouse) {
+                            c.round(
+                                r,
+                                5,
+                                if self.pressed == Some(Hit::Select(i, j)) {
+                                    c.p.active
+                                } else {
+                                    c.p.hot
+                                },
+                            );
                         }
                         c.text(
                             r,
@@ -1779,7 +1808,13 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                     skin::frame(win, false);
                 }
                 WM_TIMER => {
-                    if (!e.anim || e.move_at.elapsed().as_millis() > 220)
+                    if e.indicator
+                        .is_some_and(|(_, _, t)| !e.anim || t.elapsed().as_millis() >= 160)
+                    {
+                        e.indicator = None;
+                    }
+                    if e.indicator.is_none()
+                        && (!e.anim || e.move_at.elapsed().as_millis() > 220)
                         && (e.target - e.offset).abs() < 0.1
                     {
                         KillTimer(win, 1);
@@ -1817,13 +1852,23 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                             * ((e.mouse.1 - 86) as f32 / (e.h - 149).max(1) as f32).clamp(0., 1.);
                         e.offset = e.target;
                     }
-                    if msg == WM_LBUTTONUP {
+                    let pressed = if msg == WM_LBUTTONUP {
+                        let was = e.pressed.take();
                         ReleaseCapture();
-                    }
-                    if msg == WM_LBUTTONUP
-                        && let Some(hit) = e.pressed.take()
+                        was
+                    } else {
+                        None
+                    };
+                    if let Some(hit) = pressed
                         && e.hit() == Some(hit)
                     {
+                        if let Hit::Select(i, _) = hit
+                            && e.anim
+                            && i < e.draft.0.len()
+                        {
+                            e.indicator =
+                                Some((i, e.indicator_pos(i, e.draft.0[i]), Instant::now()));
+                        }
                         close = e.select(hit);
                         if hit == Hit::Apply {
                             skin::frame(win, false);
@@ -1832,6 +1877,7 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                     }
                 }
                 WM_KEYDOWN => {
+                    e.indicator = None;
                     close = e.key(w);
                     SetTimer(win, 1, 16, None);
                 }

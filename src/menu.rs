@@ -640,9 +640,8 @@ impl Layer {
     }
     fn advance(&mut self) {
         if let Some(at) = self.birth {
-            let progress = (at.elapsed().as_secs_f32() / 0.13).min(1.);
-            let alpha =
-                (255. - 134. * (1. - crate::argus::theme::ease_out(progress))).round() as u8;
+            let progress = (at.elapsed().as_secs_f32() / 0.10).min(1.);
+            let alpha = (255. - 90. * (1. - crate::argus::theme::ease_out(progress))).round() as u8;
             unsafe {
                 SetLayeredWindowAttributes(self.hwnd, 0, alpha, LWA_ALPHA);
             }

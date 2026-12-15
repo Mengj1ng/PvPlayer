@@ -2164,8 +2164,7 @@ impl App {
                     });
                     self.mouse(l, w, false);
                     if self.v.hit() != a {
-                        self.v.hover = Some(Instant::now());
-                        self.v.reveal = if self.v.motion { 0. } else { 1. };
+                        self.v.hover_changed(a);
                         self.tooltip_shown = false;
                         if self.v.hit() != Seek && self.v.drag != Seek {
                             self.hide_preview();
@@ -2222,6 +2221,12 @@ impl App {
                         self.mouse(l, w, false);
                         self.refresh()
                     } else {
+                        if self.v.motion && !matches!(a, Blank | Screen) {
+                            self.v.feedback = Some((a, Instant::now()));
+                            self.timer = 16;
+                            SetTimer(self.win, 1, self.timer, None);
+                            self.refresh();
+                        }
                         self.action(a)
                     }
                 }

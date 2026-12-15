@@ -9,6 +9,7 @@
 #include <d3d11.h>
 
 struct ScopeInput {
+    ID3D11ShaderResourceView* codeSRV = nullptr; // encoded output, before scRGB conversion
     ID3D11ShaderResourceView* srcSRV = nullptr;  // possibly source-blurred
     ID3D11ShaderResourceView* rawSRV = nullptr;  // unblurred original (for extents)
     UINT srcW = 0, srcH = 0;

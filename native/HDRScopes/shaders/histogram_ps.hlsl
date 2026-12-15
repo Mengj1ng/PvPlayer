@@ -39,7 +39,34 @@ float4 PSMain(VSOut i) : SV_Target
     uint bin = min((uint)(ux * gXAxisTop01 * (gBins - 1) + 0.5), gBins - 1);
     float3 rgb = float3(0, 0, 0);
 
-    if (gMode == 0) {
+    if (gMode == 3) {
+        // Reconstruct the RGB densities at fractional X. Use pixel coverage
+        // for a fine crest and a dark fill even when the graph is zoomed.
+        float fb=i.uv.y*3.0;
+        uint ch=min(uint(fb)+1,3u);
+        float pos=ux*gXAxisTop01*(gBins-1);
+        // A compact Gaussian suppresses the 4-bin comb of upconverted
+        // 8-bit signals. The other display modes keep the raw bin detail.
+        float mass=0, norm=0;
+        float sigma=max(2.45,float(radius)*.73);
+        [unroll] for(int off=-8;off<=8;off++){
+            int x=int(bin)+off;
+            if(x>=0 && x<int(gBins)){
+                float z=(x-pos)/sigma;
+                float w=exp2(-.72134752*z*z);
+                mass+=w*gHist.Load(int3(x,ch,0));
+                norm+=w;
+            }
+        }
+        float h=1-exp(-mass*gGain*1.5/max(norm,.0001));
+        float local=1-frac(fb);
+        float dy=max(.00001,abs(ddy(fb)));
+        float thickness=1.45*dy+.66*min(abs(ddx(h)),dy*12);
+        float edge=saturate(1-abs(h-local)/thickness);
+        float3 c=ch==1 ? float3(.98,.036,.022) : ch==2 ? float3(.028,.92,.067) : float3(.018,.32,1);
+        float coverage=saturate(h/dy);
+        rgb=c*(.047*saturate((h-local)/dy+.5)*coverage+.79*edge*max(.26,coverage));
+    } else if (gMode == 0) {
         // 4 stacked bands top->bottom: L, R, G, B.
         float fb = i.uv.y * 4.0;
         uint band = min((uint)fb, 3u);

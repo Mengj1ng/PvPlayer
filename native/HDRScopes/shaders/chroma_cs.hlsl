@@ -51,7 +51,7 @@ bool MapPoint(float3 c, out float2 p)
         //   so authored HDR bar patterns need not land exactly on the targets.)
         //  Rec.709 gamma: classic SDR vectorscope (matches DaVinci SDR timelines) —
         //   normalized to SDR white so 100% SDR primaries hit full amplitude.
-        float3 sig = gVectorPQ ? PQEncode(c)
+        float3 sig = gVectorPQ==2 ? c : gVectorPQ ? PQEncode(c)
                                : Rec709OETF(c / max(gSdrNorm, 1e-4));
         float Y  = dot(sig, float3(0.2126, 0.7152, 0.0722));
         float Cb = (sig.b - Y) / 1.8556;
@@ -92,7 +92,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     c = Clamp_scRGB(c);
     float2 p;
     if (!MapPoint(c, p)) return;
-    if (p.x < 0 || p.x >= 1 || p.y < 0 || p.y >= 1) return;
-    uint2 px = uint2(p.x * gSize, p.y * gSize);
+    if (p.x < 0 || p.x > 1 || p.y < 0 || p.y > 1) return;
+    uint2 px = min(uint2(p * gSize),uint2(gSize-1,gSize-1));
     InterlockedAdd(gAccum[px], 1u);
 }

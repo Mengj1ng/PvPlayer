@@ -1,22 +1,24 @@
 <p align="center"><img alt="PvPlayer 标志" src="assets/PvPlayer.svg" width="76"></p>
 <h1 align="center">PvPlayer</h1>
 <p align="center"><strong>给游戏 PV、动画和视效团队的 Windows 审片播放器</strong></p>
-<p align="center">0.9.0　·　Windows x64　·　Rust + libmpv　·　Mengjing_moe</p>
+<p align="center">0.9.1　·　Windows x64　·　Rust + libmpv　·　Mengjing_moe</p>
 
 <p align="center">
-  <a href="https://github.com/Mengj1ng/PvPlayer/releases/download/v0.9.0/PvPlayer-v0.9.0-win-x64-Setup.exe">下载安装包</a>　·　
-  <a href="https://github.com/Mengj1ng/PvPlayer/releases/download/v0.9.0/PvPlayer-v0.9.0-win-x64.zip">便携版 ZIP</a>　·　
-  <a href="https://github.com/Mengj1ng/PvPlayer/releases/download/v0.9.0/PvPlayer-v0.9.0-win-x64-SHA256.txt">SHA-256</a>　·　
+  <a href="https://github.com/Mengj1ng/PvPlayer/releases/download/v0.9.1/PvPlayer-v0.9.1-win-x64-Setup.exe">下载安装包</a>　·　
+  <a href="https://github.com/Mengj1ng/PvPlayer/releases/download/v0.9.1/PvPlayer-v0.9.1-win-x64.zip">便携版 ZIP</a>　·　
+  <a href="https://github.com/Mengj1ng/PvPlayer/releases/download/v0.9.1/PvPlayer-v0.9.1-win-x64-SHA256.txt">SHA-256</a>　·　
   <a href="CHANGELOG.md">更新记录</a>
 </p>
 
 **刚渲染完一组特效，想知道节奏对不对、透明边缘干不干净、这次改动影响了哪几帧？** PvPlayer 能直接播放编号的 PNG、EXR 和带透明通道的 MOV。你可以在原片上检查边缘，把两个版本叠起来看差异，再把问题帧和时间码一起发给制作同事。整个检查过程都能在本地完成。
 
-**0.9.0 新增**　把新版本拖到画面左侧可直接替换，拖到右侧就能与原片并排看。文件名结尾的版本号会保留在列表里。按 F8 可查黑帧、闪帧、定格和音画间隔。安装包和便携版都带好音频分析工具。
+**0.9.1 · 色彩监看**　暗部的细线、RGB 三个峰和灰色是否偏色，现在可以分开看。直方图连续填色，悬停仍显示原始像素计数。SDR 图表按输出码值定位。安装时可以在 Windows 文件夹窗口里直接粘贴路径。
 
-<p align="center"><img src="docs/setup-0.9.0.png" width="64%" alt="安装向导与内置播放、音频分析和色彩监看组件"><img src="docs/scopes-0.9.0.png" width="32.9%" alt="独立色彩监看窗口"></p>
+**双片审片**　把新版本拖到画面左侧可直接替换，拖到右侧就能与原片并排看。文件名结尾的版本号会保留在列表里。按 F8 可查黑帧、闪帧、定格和音画间隔。安装包和便携版都带好音频分析工具。
 
-[这次更新与实测](docs/release-0.9.0.md) · [格式支持范围](docs/formats-0.9.0.md) · [安装与卸载](docs/publishing.md)
+<p align="center"><img src="docs/setup-0.9.1.png" width="64%" alt="安装向导与内置播放、音频分析和色彩监看组件"><img src="docs/scopes-0.9.1.png" width="32.9%" alt="独立色彩监看窗口"></p>
+
+[监看定位实测](docs/release-0.9.1.md) · [双屏与安装](docs/release-0.9.0.md) · [格式支持范围](docs/formats-0.9.0.md) · [安装与卸载](docs/publishing.md)
 
 <p align="center"><img src="docs/player-0.8.5.png" width="64.7%" alt="PvPlayer 播放合成色彩样片"> <img src="docs/monitor-0.8.5.png" width="32.9%" alt="同步显示的波形、色度图、直方图和矢量图"></p>
 

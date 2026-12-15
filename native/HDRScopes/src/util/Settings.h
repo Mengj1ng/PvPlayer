@@ -49,8 +49,8 @@ struct Settings {
     float  sourceBlur = 0.0f;         // gaussian blur radius (source px) before scoping
     bool   blurExtents = true;        // does source blur also affect the extents trace?
     Vec3f  graticuleColor = { 0.55f, 0.55f, 0.55f };
-    float  graticuleOpacity = 0.55f;
-    bool   showHoverProbe = true;
+    float  graticuleOpacity = 0.19f;
+    bool   showHoverProbe = false;
     float  hoverCircleRadius = 24.0f; // probe marker size (px)
     bool   showHoverReadout = true;   // L/R/G/B nits at top-center (peaks when not hovering)
     bool   readoutBg = true;          // translucent black box behind the readout
@@ -61,10 +61,13 @@ struct Settings {
     bool perPixelQuality() const { return qualityDownsample <= 1.0001f; }
 
     // ---- Waveform ----
+    bool autoCode = true;
+    bool eightBit = false; // waveform uses the actual code spacing on 8-bit readback
+    bool displayCode = false; // BT.1886 display RGB, HDR keeps the absolute PQ axis
     int    waveMode = 1;              // 0 = Luminance, 1 = RGB
     bool   channelEnabled[3] = { true, true, true };
     bool   waveColorize = true;
-    bool   waveExtents = true;
+    bool   waveExtents = false;
     int    waveExtentsStyle = 1;      // 0 = colored points, 1 = thin white line
     bool   waveExtentsSupersample = false;
     float  waveExtentsOpacity = 0.05f; // 0..1 opacity of the extents overlay
@@ -80,7 +83,7 @@ struct Settings {
     float  refLineOpacity = 0.2f;
 
     // ---- Histogram ----
-    int    histoMode = 0;             // 0 = LRGB rows, 1 = overlaid, 2 = luma
+    int    histoMode = 3;             // 0 = LRGB rows, 1 = overlaid, 2 = luma
     float  histoGain = 4.4721e-05f;   // geometric mid of the log brightness slider
     bool   histoChannelEnabled[3] = { true, true, true };
     bool   histoSdrWhiteZoom = false; // zoom X (nit) axis to SDR-white range
@@ -88,22 +91,24 @@ struct Settings {
 
     // ---- Vectorscope ----
     float  vectorGain = 0.004f;
-    bool   vectorShowSkin = true;
+    bool   vectorShowSkin = false;
     float  vectorScale = 1.0f;        // Cb/Cr -> plot radius
     float  vectorSkinAngleDeg = 123.0f; // flesh/I-line angle (math convention, Y up)
     bool   vectorColorize = true;
-    bool   vectorExtents = true;
+    bool   vectorExtents = false;
     float  vectorExtentsOpacity = 0.05f;
-    bool   vectorPQ = true;           // encode PQ (absolute nits) instead of Rec.709 gamma
-    bool   vectorSdrMarkers = true;   // PQ mode: mark where 100% SDR primaries land
+    int vectorMode = 0; // automatic, Rec.709 OETF, ST.2084
+    int vectorEncoding() const { return vectorMode==0 ? (displayCode?2:1) : vectorMode-1; }
+    bool vectorPQ() const {return vectorEncoding()==1;}           // encode PQ (absolute nits) instead of Rec.709 gamma
+    bool   vectorSdrMarkers = false;   // PQ mode: mark where 100% SDR primaries land
 
     // ---- CIE ----
     int    cieDiagram = 0;            // 0 = xy (1931), 1 = u'v' (1976)
     float  cieGain = 0.005f;
-    bool   cieShowRec2020 = true, cieShowP3 = true, cieShowRec709 = true;
+    bool   cieShowRec2020 = false, cieShowP3 = false, cieShowRec709 = true;
     int    chromaDotRadius = 0;       // plotted-point dilation radius (grid px), shared by vector/CIE
     bool   cieColorize = true;
-    bool   cieExtents = true;
+    bool   cieExtents = false;
     float  cieExtentsOpacity = 0.05f;
 
     // ---- Per-panel view (zoom/pan) ----

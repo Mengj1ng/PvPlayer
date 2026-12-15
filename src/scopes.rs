@@ -5,11 +5,10 @@ mod hdr;
 use hdr::{Display, Gpu, Mouse};
 use pvplayer::mpv::Mpv;
 use std::sync::mpsc;
-const W: usize = 480;
-const H: usize = 288;
-const V: usize = 400;
-const RGB: [u32; 3] = [0xff706c, 0x60ec9d, 0x67acff];
-const BASE: u32 = 0x10151c;
+const V: usize = 576;
+const RGB: [u32; 3] = [0xff4538, 0x32ef60, 0x248fff];
+const BASE: u32 = 0x030405;
+const SCALE: u32 = 0x90a4b2;
 pub const REPLY: u64 = 717_000_005;
 
 #[derive(Clone, Copy)]
@@ -265,7 +264,7 @@ impl Scopes {
             epoch: self.epoch,
             depth,
             time: st.time(),
-            full: paused,
+            full: paused || display.aa == 2,
             gain: [1., 2.8, 0.42][self.gain],
             trc: match st.out_gamma.as_str() {
                 "bt.1886" => "BT.1886",
@@ -596,10 +595,14 @@ fn analyze(shot: Value, sample: Input, renderer: &mut Option<Gpu>) -> Option<Cha
     } else {
         images = backgrounds().clone();
         let mut grid = (BASE | 0xff000000).to_le_bytes().repeat(pw * ph);
-        crate::oxi::draw_grid(&mut grid, pw as u32, ph as u32, 12, 8, [140, 122, 102, 48]);
-        crate::oxi::draw_grid(&mut grid, pw as u32, ph as u32, 6, 4, [169, 153, 136, 70]);
+        crate::oxi::draw_grid(&mut grid, pw as u32, ph as u32, 1, 8, [155, 135, 115, 73]);
         images[0] = grid.clone();
         images[1] = grid;
+        for x in [pw / 3, 2 * pw / 3] {
+            for y in 0..ph {
+                crate::oxi::blend_pixel(&mut images[1], (y * pw + x) * 4, [169, 153, 136, 80]);
+            }
+        }
         let density = (ph as f32 * sample.gain / (b - t).div_ceil(skip) as f32).clamp(0.1, 4.);
         for (i, bin) in [wave, parade].into_iter().enumerate() {
             let norm = if i == 0 {
@@ -609,9 +612,9 @@ fn analyze(shot: Value, sample: Input, renderer: &mut Option<Gpu>) -> Option<Cha
             };
             for (j, v) in bin.into_iter().enumerate().filter(|(_, n)| *n > 0.) {
                 let col = if i == 0 {
-                    0xc0f4ff
+                    0xe0f2f8
                 } else {
-                    RGB[(j % pw * 3) / pw]
+                    RGB[((j % pw + 1) * 3 - 1) / pw]
                 };
                 let power = (v * norm).ln_1p();
                 glow(&mut images[i], j, col, power / (power + 1.15));
@@ -621,7 +624,7 @@ fn analyze(shot: Value, sample: Input, renderer: &mut Option<Gpu>) -> Option<Cha
             let bin = &vectors;
             let (width, height) = (V, V);
             let mut buf = vec![0f32; width * height];
-            let kernel: &[f32] = &[1., 0.84, 0.57, 0.33, 0.16, 0.065, 0.021, 0.005];
+            let kernel: &[f32] = &[1., 0.74, 0.32, 0.08, 0.012];
             let radius = kernel.len() - 1;
             for (j, &hits) in bin.iter().enumerate().filter(|(_, n)| **n > 0) {
                 let x = j % width;
@@ -644,47 +647,7 @@ fn analyze(shot: Value, sample: Input, renderer: &mut Option<Gpu>) -> Option<Cha
                 glow(&mut images[2], j, col, (energy / (energy + 1.3)).min(1.));
             }
         }
-        let split = sample.style[1] == 1;
-        let mono = sample.style[1] == 2;
-        let chan = if mono { 3..4 } else { 0..3 };
-        let scale = |v: f32| if sample.style[2] == 0 { v.ln_1p() } else { v };
-        let max = scale(
-            bins.iter()
-                .map(|b| b[chan.clone()].iter().max().copied().unwrap_or(0))
-                .max()? as f32,
-        )
-        .max(1.);
-        let band = if split { H / 3 } else { H };
-        for k in chan {
-            let base = if split { (k + 1) * band } else { H };
-            let color = if mono { 0xe1edff } else { RGB[k] };
-            let mut path = vec![0f32; W];
-            for (j, bin) in bins.iter().enumerate() {
-                let x = j * (W - 1) / (levels - 1);
-                path[x] = path[x].max(scale(bin[k] as f32) / max);
-            }
-            for x in 0..W {
-                let mut v = 0f32;
-                for i in x.saturating_sub(2)..=(x + 2).min(W - 1) {
-                    v = v.max(path[i] * [1., 0.65, 0.21][i.abs_diff(x)]);
-                }
-                if v > 0. {
-                    let top = base - 1 - index(v, band);
-                    for y in top..base {
-                        glow(
-                            &mut images[3],
-                            y * W + x,
-                            color,
-                            if y <= top + 1 {
-                                0.95
-                            } else {
-                                0.36 + 0.24 * (base - y) as f32 / band as f32
-                            },
-                        );
-                    }
-                }
-            }
-        }
+        images[3] = histogram_plot(&bins, raster, sample.style);
     }
     Some(Chart {
         bins,
@@ -712,6 +675,21 @@ fn analyze(shot: Value, sample: Input, renderer: &mut Option<Gpu>) -> Option<Cha
     })
 }
 #[test]
+fn neutral_ramp_preserves_every_code_and_achromatic_center() {
+    for code in 0..1024 {
+        let value = ((code as f32 / 1023.) * 65535.).round() / 65535.;
+        for wide in [false, true] {
+            let (y, cb, cr) = signal([value; 3], wide);
+            assert_eq!(index(y, 1024), code);
+            assert!(cb.abs() < 1e-6 && cr.abs() < 1e-6);
+        }
+        let mut rows = [0.; 1024];
+        deposit(&mut rows, (1, 1024), 0, 1, value);
+        assert!(rows[1023 - code] > 0.99);
+    }
+}
+
+#[test]
 fn physical_plot_and_trace() {
     assert_eq!(raster(R(0, 42, 1100, 632), 1000), (1030, 513));
     assert_eq!(raster(R(0, 42, 1100, 632), 2000), (2060, 1026));
@@ -732,12 +710,104 @@ fn vector_tint(x: usize, y: usize, wide: bool) -> u32 {
         (color << 8) | ((1. + 1.35 * (t - max)).clamp(0.32, 1.) * 255.) as u32
     })
 }
+// Map discrete counts into a display density before applying the vertical
+// scale. Normalization at each sample handles the black/white endpoints.
+// Leave the actual bins untouched for the cursor, clipping and QC.
+fn histogram_curve(bins: &[[u32; 4]], channel: usize, width: usize, log: bool) -> Vec<f32> {
+    let sigma = if bins.len() > 256 { 2.45f32 } else { 0.86 };
+    let radius = (sigma * 3.).ceil() as usize;
+    let density: Vec<_> = (0..bins.len())
+        .map(|x| {
+            let mut sum = 0.;
+            let mut mass = 0.;
+            let lo = x.saturating_sub(radius);
+            for (i, cell) in bins.iter().enumerate().take(x + radius + 1).skip(lo) {
+                let dx = x.abs_diff(i) as f32 / sigma;
+                let w = (-0.5 * dx * dx).exp();
+                sum += cell[channel] as f32 * w;
+                mass += w;
+            }
+            let y = sum / mass;
+            if log { y.ln_1p() } else { y }
+        })
+        .collect();
+    // Interpolate between adjacent density samples, never extrapolate through
+    // a gap or overshoot the envelope with an unconstrained cubic.
+    (0..width)
+        .map(|x| {
+            let p = x as f32 * (density.len() - 1) as f32 / (width - 1) as f32;
+            let i = p.floor() as usize;
+            density[i] + (density[(i + 1).min(density.len() - 1)] - density[i]) * p.fract()
+        })
+        .collect()
+}
+
+fn histogram_plot(bins: &[[u32; 4]], size: (usize, usize), style: [usize; 4]) -> Vec<u8> {
+    let (w, h) = size;
+    let split = style[1] == 1;
+    let mono = style[1] == 2;
+    let channels = if mono { 3..4 } else { 0..3 };
+    let paths: Vec<_> = channels
+        .map(|k| histogram_curve(bins, k, w, style[2] == 0))
+        .collect();
+    let peak = paths
+        .iter()
+        .flatten()
+        .copied()
+        .fold(0f32, f32::max)
+        .max(0.0001);
+    let mut buf = 0xff000000u32.to_le_bytes().repeat(w * h);
+    for (k, path) in paths.iter().enumerate() {
+        let (top, base) = if split {
+            (h * k / 3, h * (k + 1) / 3)
+        } else {
+            (0, h)
+        };
+        let color = if mono { 0xe1edff } else { RGB[k] };
+        let height = |x: usize| (base - 1) as f32 - path[x] / peak * (base - 1 - top) as f32;
+        for x in 0..w {
+            let y = height(x);
+            let prev = height(x.saturating_sub(1));
+            let next = height((x + 1).min(w - 1));
+            let start = (y + y.min(prev).min(next)) * 0.5;
+            let end = (y + y.max(prev).max(next)) * 0.5;
+            for row in (start as usize).saturating_sub(1).max(top)..base {
+                let dist = (start - row as f32).max(row as f32 - end).max(0.);
+                let coverage = (1.38 - dist).clamp(0., 1.);
+                let fill = if row as f32 >= y { 0.21 } else { 0. };
+                glow(
+                    &mut buf,
+                    row * w + x,
+                    color,
+                    fill + (0.91 - fill) * coverage,
+                );
+            }
+        }
+    }
+    buf
+}
+
+#[test]
+fn histogram_fills_eight_bit_comb_without_inventing_distant_signal() {
+    let mut bins = vec![[0; 4]; 1024];
+    for i in (128..384).step_by(4) {
+        bins[i][0] = 100;
+    }
+    for width in [224, 480, 1024, 1973] {
+        for log in [false, true] {
+            let curve = histogram_curve(&bins, 0, width, log);
+            let plateau = &curve[width / 6..width / 3];
+            let min = plateau.iter().copied().fold(f32::INFINITY, f32::min);
+            let max = plateau.iter().copied().fold(0f32, f32::max);
+            assert!(min > 0. && max / min < 1.01);
+            assert_eq!(curve[width / 2], 0.);
+            assert_eq!(bins[129][0], 0);
+        }
+    }
+}
 fn backgrounds() -> &'static [Vec<u8>; 4] {
     static GRID_IMAGES: std::sync::OnceLock<[Vec<u8>; 4]> = std::sync::OnceLock::new();
     GRID_IMAGES.get_or_init(|| {
-        let mut rect = (BASE | 0xff000000).to_le_bytes().repeat(W * H);
-        crate::oxi::draw_grid(&mut rect, W as u32, H as u32, 12, 8, [140, 122, 102, 48]);
-        crate::oxi::draw_grid(&mut rect, W as u32, H as u32, 6, 4, [169, 153, 136, 70]);
         let mut vector = (BASE | 0xff000000).to_le_bytes().repeat(V * V);
         let center = (V - 1) as f32 * 0.5;
         for j in 0..V * V {
@@ -757,12 +827,6 @@ fn backgrounds() -> &'static [Vec<u8>; 4] {
                 188
             } else if r < radius && (x.abs() < 0.92 || y.abs() < 0.92) {
                 112
-            } else if r < radius
-                && ((r + radius / 8.).rem_euclid(radius / 4.) - radius / 8.).abs() < 0.85
-            {
-                70
-            } else if r < radius && distance(30.) < 0.36 && r > 15. {
-                46
             } else {
                 0
             };
@@ -770,7 +834,7 @@ fn backgrounds() -> &'static [Vec<u8>; 4] {
                 crate::oxi::blend_pixel(&mut vector, 4 * j, [153, 139, 125, intensity]);
             }
         }
-        [Vec::new(), Vec::new(), vector, rect]
+        [Vec::new(), Vec::new(), vector, Vec::new()]
     })
 }
 fn glow(buf: &mut [u8], i: usize, color: u32, a: f32) {
@@ -994,15 +1058,9 @@ impl View {
             };
             self.hits
                 .push((r, ScopeSelect(if single == 0 { k + 1 } else { 0 })));
-            c.round(r, 9, BASE);
-            c.circle(
-                r.0 + 14,
-                r.1 + 14,
-                3,
-                [0x93ebd3, 0x74a3ff, 0xffc479, 0xc6a0ff][k],
-            );
+            c.round(r, 4, BASE);
             c.text(
-                R(r.0 + 24, r.1, r.2 - 72, 28),
+                R(r.0 + 10, r.1, r.2 - 63, 28),
                 TITLES[k],
                 -12,
                 0xdee6ed,
@@ -1020,7 +1078,7 @@ impl View {
                 true,
             );
             if let Some(data) = &state.current {
-                c.with_clip(r, || {
+                c.with_clip(R(r.0, r.1 + 27, r.2, (r.3 - 27).max(1)), || {
                     paint_plot(c, data, k, state.pan.bounds(r), self.mouse)
                 });
             } else {
@@ -1093,7 +1151,7 @@ impl View {
     }
 }
 fn paint_plot(c: &Canvas, data: &Chart, k: usize, R(x, y, w, h): R, mouse: (i32, i32)) {
-    if h < 66 || w < 90 {
+    if h < 66 || w < 90 || (k == 3 && data.bins.len() < 2) {
         return;
     }
     if k == 2 {
@@ -1108,31 +1166,35 @@ fn paint_plot(c: &Canvas, data: &Chart, k: usize, R(x, y, w, h): R, mouse: (i32,
                 (mx - (radius * 0.46) as i32, my - (radius * 0.89) as i32),
             ],
             1.,
-            0x927f6b,
+            0x596e82,
         );
-        for (rgb, col, label) in [
-            ([0.75, 0., 0.], RGB[0], "R"),
-            ([0., 0.75, 0.], RGB[1], "G"),
-            ([0., 0., 0.75], RGB[2], "B"),
-            ([0., 0.75, 0.75], 0x4ad8de, "Cy"),
-            ([0.75, 0., 0.75], 0xe37ddc, "Mg"),
-            ([0.75, 0.75, 0.], 0xf7ce64, "Yl"),
+        for (rgb, label) in [
+            ([0.75, 0., 0.], "R"),
+            ([0., 0.75, 0.], "G"),
+            ([0., 0., 0.75], "B"),
+            ([0., 0.75, 0.75], "Cy"),
+            ([0.75, 0., 0.75], "Mg"),
+            ([0.75, 0.75, 0.], "Yl"),
         ] {
+            let col = 0x93a7bc;
             let (_, cb, cr) = signal(rgb, data.sample.wide);
             let (u, v) = vector(cb, cr);
             let px = r.0 + (side as f32 * u).round() as i32;
             let py = r.1 + (side as f32 * v).round() as i32;
-            c.stroke(
-                &[
-                    (px - 3, py - 3),
-                    (px + 3, py - 3),
-                    (px + 3, py + 3),
-                    (px - 3, py + 3),
-                    (px - 3, py - 3),
-                ],
-                1.,
-                col,
-            );
+            let d = if side >= 240 { 6 } else { 4 };
+            for a in [-1, 1] {
+                for b in [-1, 1] {
+                    c.stroke(
+                        &[
+                            (px + a * d / 2, py + b * d),
+                            (px + a * d, py + b * d),
+                            (px + a * d, py + b * d / 2),
+                        ],
+                        1.,
+                        col,
+                    );
+                }
+            }
             if side >= 122 {
                 c.mono(
                     R(px - 11 + if px < mx { -13 } else { 13 }, py - 9, 22, 18),
@@ -1145,40 +1207,56 @@ fn paint_plot(c: &Canvas, data: &Chart, k: usize, R(x, y, w, h): R, mouse: (i32,
         }
     } else {
         let r = if k == 3 {
-            R(x + 12, y + 30, w - 24, h - 51)
+            R(x + 12, y + 47, w - 24, h - 58)
         } else {
             R(x + 36, y + 32, w - 46, h - 47)
         };
-        let (rw, rh) = if k < 2 { data.raster } else { (W, H) };
+        let (rw, rh) = data.raster;
         c.bitmap(r, rw as i32, rh as i32, &data.image[k]);
         if k != 3 {
-            for (j, l) in ["1023", "768", "512", "256", "0"].iter().enumerate() {
-                if h < 130 && j % 2 == 1 {
-                    continue;
-                }
+            let divisions = if r.3 >= 250 {
+                8
+            } else if r.3 >= 100 {
+                4
+            } else {
+                2
+            };
+            for j in 0..=divisions {
+                let yy = r.1 + (r.3 - 1) * j / divisions;
+                let value = ((divisions - j) * 1024 / divisions).min(1023);
                 c.mono(
-                    R(x + 2, r.1 + r.3 * j as i32 / 4 - 9, 32, 18),
-                    l,
+                    R(x + 1, yy - 9, 32, 18),
+                    &value.to_string(),
                     10,
-                    0x90a4b2,
+                    SCALE,
                     true,
                 );
             }
         } else {
             let levels = data.bins.len();
-            let labels = if levels == 256 {
-                ["0", "64", "128", "192", "255"]
-            } else {
-                ["0", "256", "512", "768", "1023"]
-            };
-            for (j, l) in labels.iter().enumerate() {
+            let divisions = if w >= 450 { 10 } else { 4 };
+            for j in 0..=divisions {
+                let value = if j == divisions {
+                    levels - 1
+                } else {
+                    j as usize * (levels / divisions as usize)
+                };
+                let xx = r.0 + ((r.2 - 1) as usize * value / (levels - 1)) as i32;
+                c.stroke(&[(xx, r.1), (xx, r.1 + r.3 - 1)], 1., 0x2e3741);
+                let left = (xx - 16).clamp(x + 2, x + w - 34);
                 c.mono(
-                    R(x + (w - 32) * j as i32 / 4, y + h - 20, 32, 18),
-                    l,
+                    R(left, r.1 - 19, 32, 18),
+                    &value.to_string(),
                     10,
-                    0x90a4b2,
+                    SCALE,
                     true,
                 );
+                if j < divisions && w >= 260 {
+                    for n in 1..5 {
+                        let tick = xx + r.2 * n / (5 * divisions);
+                        c.rect(R(tick, r.1, 1, 4), 0x374451);
+                    }
+                }
             }
             if r.hit(mouse) && levels > 0 {
                 let bin = index((mouse.0 - r.0) as f32 / r.2 as f32, levels);

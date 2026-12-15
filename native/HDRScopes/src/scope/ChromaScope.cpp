@@ -54,7 +54,7 @@ void ChromaScope::Compute(const ScopeInput& in, const Settings& s) {
         *cb = {};
         cb->size = size_; cb->mode = (UINT)r.mode; cb->sampleW = sw; cb->sampleH = sh;
         cb->useBilinear = s.bilinearDownsample ? 1u : 0u;
-        cb->vectorPQ = s.vectorPQ ? 1u : 0u;
+        cb->vectorPQ = s.vectorEncoding();
         cb->cropX = in.cropX; cb->cropY = in.cropY; cb->cropW = in.cropW; cb->cropH = in.cropH;
         cb->srcW = in.srcW; cb->srcH = in.srcH;
         cb->minX = r.minX; cb->maxX = r.maxX; cb->minY = r.minY; cb->maxY = r.maxY;
@@ -66,7 +66,7 @@ void ChromaScope::Compute(const ScopeInput& in, const Settings& s) {
     context_->ClearUnorderedAccessViewUint(accumUAV_.Get(), zero);
     ID3D11Buffer* cbs[] = { computeCB_.Get() }; context_->CSSetConstantBuffers(0, 1, cbs);
     ID3D11UnorderedAccessView* uavs[] = { accumUAV_.Get() }; context_->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-    ID3D11ShaderResourceView* srvs[] = { in.srcSRV }; context_->CSSetShaderResources(0, 1, srvs);
+    ID3D11ShaderResourceView* srvs[] = { r.mode==0 && s.vectorEncoding()==2?in.codeSRV:in.srcSRV }; context_->CSSetShaderResources(0, 1, srvs);
     ID3D11SamplerState* samp[] = { linear_.Get() }; context_->CSSetSamplers(0, 1, samp);
     context_->CSSetShader(cs_.Get(), nullptr, 0);
     context_->Dispatch(DivUp(sw, 8), DivUp(sh, 8), 1);
@@ -95,7 +95,7 @@ void ChromaScope::Render(UINT outW, UINT outH, const ScopeFrame& f, const Settin
         GCB* cb = (GCB*)ms.pData;
         *cb = {};
         cb->size = size_; cb->mode = (UINT)r.mode; cb->colorize = Colorized(s) ? 1u : 0u;
-        cb->gain = Gain(s); cb->minX = r.minX; cb->maxX = r.maxX; cb->minY = r.minY; cb->maxY = r.maxY;
+        cb->gain = Gain(s)*2.4f; cb->minX = r.minX; cb->maxX = r.maxX; cb->minY = r.minY; cb->maxY = r.maxY;
         cb->scale = (r.mode == 0) ? s.vectorScale : r.scale;
         cb->uvScaleX = 1.0f / f.zoom; cb->uvScaleY = 1.0f / f.zoom;
         cb->uvOffX = f.panX; cb->uvOffY = f.panY;

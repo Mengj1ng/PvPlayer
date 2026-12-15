@@ -185,6 +185,8 @@ static void DrawControlsWindow(float btnX, float btnY) {
     }
 
     if (ImGui::CollapsingHeader(pvText("坐标网格","Graticule","目盛り","눈금"), ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::Checkbox(pvText("BT.1886 输出用 10 位刻度","10-bit scale for BT.1886","BT.1886 出力に10bit目盛","BT.1886 출력 10비트 눈금"), &g_set.autoCode);
+        UiReset(g_set.autoCode,UiDefaults().autoCode);
         // (no right-click reset on the swatch: ColorEdit owns that gesture)
         ImGui::ColorEdit3(pvText("颜色","Color","色","색상"), &g_set.graticuleColor.x, ImGuiColorEditFlags_NoInputs);
         UiTip(pvText("调节轴线、刻度和标签。","The graticule is the measurement scale drawn over the scopes - axis "
@@ -221,12 +223,12 @@ static void DrawControlsWindow(float btnX, float btnY) {
     ImGui::PopStyleColor(3);
     ImGui::End();
 }
-// sRGB-encode an SDR-normalized linear value to an 8-bit string ("255+" if HDR).
-static void Sdr8(float scrgb, float sdrNorm, char* out, size_t n) {
+// For the SDR code axis invert the same display EOTF as video.hlsl.
+static void Sdr8(float scrgb, float sdrNorm, bool displayCode, char* out, size_t n) {
     float v = scrgb / (sdrNorm > 1e-4f ? sdrNorm : 1.0f);
     if (v > 1.0f) { snprintf(out, n, "255+"); return; }
     if (v < 0.0f) v = 0.0f;
-    float e = (v <= 0.0031308f) ? 12.92f * v : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f;
+    float e = displayCode ? powf(v, 1.0f / 2.4f) : (v <= 0.0031308f) ? 12.92f * v : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f;
     snprintf(out, n, "%d", (int)(e * 255.0f + 0.5f));
 }
 
@@ -286,7 +288,7 @@ static void DrawHoverReadout(const ScopeFrame& probe, const Settings& s, float s
     if (s.showSdr8bit) {
         float sn = sdrNits / 80.0f;
         char r[8], g[8], b[8];
-        Sdr8(rgb[0], sn, r, sizeof(r)); Sdr8(rgb[1], sn, g, sizeof(g)); Sdr8(rgb[2], sn, b, sizeof(b));
+        Sdr8(rgb[0], sn, s.displayCode, r, sizeof(r)); Sdr8(rgb[1], sn, s.displayCode, g, sizeof(g)); Sdr8(rgb[2], sn, s.displayCode, b, sizeof(b));
         snprintf(line2, sizeof(line2), "SDR  %s, %s, %s", r, g, b);
     }
 

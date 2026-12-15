@@ -73,11 +73,7 @@
             g_panels[i].Draw(i, top, r1[i], input, g_set, g_sdrWhiteNits, probe, uiB);
         }
 
-        // Panel borders.
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        for (int i = 0; i < count; ++i)
-            dl->AddRect(r0[i], r1[i], IM_COL32(31, 38, 49, 255));
-
         // Per-panel combos sit right of each scope's left label margin (30px
         // for the waveform nit labels) so they never cover the numbers.
         auto panelComboX = [&](int) {return 7.f*u;};

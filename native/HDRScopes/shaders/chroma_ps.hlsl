@@ -127,7 +127,7 @@ float4 PSMain(VSOut i) : SV_Target
                        || ExtentsOccupied(pp + float2(0, 1), ss, eR)
                        || ExtentsOccupied(pp - float2(0, 1), ss, eR);
             if (nearby)
-                rgb = max(rgb, float3(1, 1, 1) * gExtentsOpacity);
+                rgb = max(rgb, float3(.32,.53,.78) * gExtentsOpacity);
         }
     }
 

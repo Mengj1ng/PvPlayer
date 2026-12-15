@@ -15,6 +15,8 @@ $private=Get-ChildItem -LiteralPath $dir -Force -File -Recurse|Where-Object {
 if($private){throw 'Personal settings, media or private cache found in staging directory'}
 & "$dir/PvIntegration.ps1" -Task Check
 $target=(& cargo metadata --manifest-path "$root/Cargo.toml" --no-deps --format-version 1 --locked | ConvertFrom-Json).target_directory
+& "$PSScriptRoot/flow.ps1" -Target $target
+$env:PV_INSTALL_SCRIPT="$target/InstallerUI.ps1"
 $flags=@()
 if((rustc -vV) -match 'host: x86_64-pc-windows-gnu'){
     $bin=Join-Path (& rustc --print sysroot) 'lib/rustlib/x86_64-pc-windows-gnu/bin'

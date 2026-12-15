@@ -49,10 +49,10 @@ struct Engine {
         g_set.layout=LayoutMode::Quad;
         g_set.checkForUpdates=false;
         g_set.showFps=false;
-        g_set.hoverCircleRadius=12;
+        g_set.hoverCircleRadius=5;
         g_set.cieGain=.085f; g_set.vectorGain=.07f;
-        g_set.lowPass=true;
-        g_set.lowPassAmount=.35f;
+        g_set.lowPass=false;
+        g_set.lowPassAmount=.20f;
         g_set.blurExtents=false;
         g_sdrWhiteNits=100;
         return true;
@@ -119,6 +119,9 @@ struct Engine {
             ApplyUiScale(std::clamp(dpi/1000.f,1.f,4.f),large!=0);
             g_controlsRescale=true;
         }
+        // Never put nit measurements on a code-value scale for HDR inputs.
+        g_set.eightBit = !f.depth;
+        g_set.displayCode=g_set.autoCode && f.transfer==0 && !f.wide && g_set.sourceBlur<=.05f;
         // Only reset the manual Controls overrides on an actual preset change.
         if(aa!=f.aa){aa=f.aa;g_set.renderSupersample=aa==2?2:1;}
         if(quality!=f.quality){quality=f.quality;g_set.qualityDownsample=quality/100.f;}
@@ -140,6 +143,7 @@ struct Engine {
         g_ctrlAlpha=1.f;
         ScopeInput input;
         input.rawSRV=input.srcSRV=view.Get();
+        input.codeSRV=rawView.Get();
         input.cropW=input.srcW=width; input.cropH=input.srcH=height;
         input.sdrWhiteNits=g_sdrWhiteNits;
         if(g_set.sourceBlur>.05f) input.srcSRV=g_blur.Apply(view.Get(),width,height,g_set.sourceBlur);

@@ -13,6 +13,7 @@ struct WaveCB {
     UINT extentCols, sampleW, sampleH, useBilinear;
     INT  cropX, cropY, cropW, cropH;
     UINT srcW, srcH, lowPassRadius, blurExtents;
+    UINT code, pad[3];
 };
 struct GraphCB {
     UINT  graphCols, bins, channels, mode;
@@ -49,8 +50,7 @@ bool WaveformScope::Init(ID3D11Device* dev) {
 }
 
 Margins WaveformScope::GetMargins(const Settings&) const {
-    // Only a left margin (room for nit labels); graph is flush top/right/bottom.
-    return { 30.0f, 0.0f, 0.0f, 0.0f };
+    return { 38.0f, 8.0f, 10.0f, 10.0f };
 }
 
 void WaveformScope::DimsFor(const Settings& s, int cropW, int cropH,
@@ -60,7 +60,7 @@ void WaveformScope::DimsFor(const Settings& s, int cropW, int cropH,
     float f = std::clamp(s.qualityDownsample, 1.0f, 16.0f);
     sampleW = (UINT)std::max(1l, std::lround(cropW / f));
     sampleH = (UINT)std::max(1l, std::lround(cropH / f));
-    bins = 1080;
+    bins = s.displayCode ? (s.eightBit && s.waveMode == 1 ? 256u : 1024u) : 1080u;
     graphCols = std::min(sampleW, 3840u);
     extCols = s.waveExtentsSupersample ? (UINT)std::min(cropW, 3840) : graphCols;
 }
@@ -121,7 +121,7 @@ void WaveformScope::Compute(const ScopeInput& in, const Settings& s) {
         cb->extentCols = extCols; cb->sampleW = sampleW; cb->sampleH = sampleH;
         cb->useBilinear = s.bilinearDownsample ? 1u : 0u;
         cb->cropX = in.cropX; cb->cropY = in.cropY; cb->cropW = in.cropW; cb->cropH = in.cropH;
-        cb->srcW = in.srcW; cb->srcH = in.srcH; cb->lowPassRadius = lowPassRadius; cb->blurExtents = blurExtents;
+        cb->srcW = in.srcW; cb->srcH = in.srcH; cb->lowPassRadius = lowPassRadius; cb->blurExtents = blurExtents; cb->code = s.displayCode;
         context_->Unmap(computeCB_.Get(), 0);
     }
 
@@ -138,7 +138,8 @@ void WaveformScope::Compute(const ScopeInput& in, const Settings& s) {
     context_->CSSetShader(csClearExt_.Get(), nullptr, 0);
     context_->Dispatch(DivUp(extCols, 8), DivUp(channels, 8), 1);
 
-    ID3D11ShaderResourceView* srvs[] = { in.srcSRV, in.rawSRV ? in.rawSRV : in.srcSRV };
+    ID3D11ShaderResourceView* srvs[] = { s.displayCode?in.codeSRV:in.srcSRV,
+        s.displayCode?in.codeSRV:(in.rawSRV ? in.rawSRV : in.srcSRV) };
     context_->CSSetShaderResources(0, 2, srvs);
     ID3D11SamplerState* samp[] = { linear_.Get() };
     context_->CSSetSamplers(0, 1, samp);
@@ -199,7 +200,7 @@ bool WaveformScope::EnsureRT(UINT w, UINT h) {
 }
 
 double WaveformScope::YAxisTop01(const ScopeFrame& f, const Settings& s) const {
-    return s.sdrWhiteZoom ? std::max(pq::NitsToPos01(f.sdrWhiteNits), 1e-4) : 1.0;
+    return !s.displayCode && s.sdrWhiteZoom ? std::max(pq::NitsToPos01(f.sdrWhiteNits), 1e-4) : 1.0;
 }
 
 void WaveformScope::Render(UINT outW, UINT outH, const ScopeFrame& f, const Settings& s) {
@@ -210,7 +211,9 @@ void WaveformScope::Render(UINT outW, UINT outH, const ScopeFrame& f, const Sett
         GraphCB* cb = (GraphCB*)ms.pData;
         cb->graphCols = graphCols_; cb->bins = bins_; cb->channels = channels_; cb->mode = curMode_;
         // Normalize brightness so a given gain looks the same across quality levels.
-        cb->gain = s.gain * (2025.0f / perColSamples_);
+        // Match trace density across R8 and R16 surfaces. A single 8-bit
+        // RGB bin covers four 10-bit code levels. Mixed luma retains 1024.
+        cb->gain = s.gain * (2025.0f / perColSamples_) * (bins_ == 256 ? .25f : 1.f);
         cb->colorize = s.waveColorize ? 1u : 0u;
         cb->extentsPoints = (s.waveExtents && s.waveExtentsStyle == 0) ? 1u : 0u;
         cb->chanMask = (s.channelEnabled[0] ? 1u : 0u) | (s.channelEnabled[1] ? 2u : 0u) | (s.channelEnabled[2] ? 4u : 0u);
@@ -245,7 +248,7 @@ void WaveformScope::Render(UINT outW, UINT outH, const ScopeFrame& f, const Sett
 
 // ---- axis mapping (mirrors the shader) --------------------------------------
 float WaveformScope::NitsToScreenY(double nits, const ScopeFrame& f, const Settings& s) const {
-    double pos01 = pq::NitsToPos01(nits);
+    double pos01 = s.displayCode ? std::pow(std::max(0.0,nits)*.01,1./2.4) : pq::NitsToPos01(nits);
     double yTop = YAxisTop01(f, s);
     double sampleUVy = 1.0 - pos01 / yTop;
     double screenUVy = (sampleUVy - f.panY) * f.zoom;
@@ -256,7 +259,7 @@ double WaveformScope::ScreenYToNits(float y, const ScopeFrame& f, const Settings
     double sampleUVy = screenUVy / f.zoom + f.panY;
     double yTop = YAxisTop01(f, s);
     double pos01 = (1.0 - sampleUVy) * yTop;
-    return pq::Pos01ToNits(std::clamp(pos01, 0.0, 1.0));
+    return s.displayCode ? 100.*std::pow(std::clamp(pos01,0.,1.),2.4) : pq::Pos01ToNits(std::clamp(pos01, 0.0, 1.0));
 }
 
 void WaveformScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) {
@@ -269,8 +272,27 @@ void WaveformScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s
     const ImVec4 gc = ImVec4(s.graticuleColor.x, s.graticuleColor.y, s.graticuleColor.z, s.graticuleOpacity);
     const ImU32 colMajor = ImGui::GetColorU32(gc);
     const ImU32 colMinor = ImGui::GetColorU32(ImVec4(gc.x, gc.y, gc.z, gc.w * 0.6f));
-    const ImU32 colText  = ImGui::GetColorU32(ImVec4(0.82f, 0.82f, 0.82f, std::max(0.5f, s.graticuleOpacity)));
+    const ImU32 colText  = ImGui::GetColorU32(ImVec4(0.62f, 0.68f, 0.78f, 0.56f));
 
+    if(s.displayCode) {
+        const int stride=graphH<210*u ? 2:1;
+        for(int k=0;k<=32;k++){
+            int code=std::min(1023,k*32);
+            float y=top+(1-code/1023.f-f.panY)*f.zoom*graphH;
+            if(!inRange(y)) continue;
+            if(k%(stride*4)){
+                dl->AddLine(ImVec2(left-4*u,y), ImVec2(left,y),colMinor);
+                continue;
+            }
+            if(k==16){
+                for(float x=left;x<right;x+=6*u)
+                    dl->AddLine(ImVec2(x,y),ImVec2(std::min(right,x+3*u),y),colMajor);
+            }else dl->AddLine(ImVec2(left,y),ImVec2(right,y),colMajor);
+            char lab[16]; snprintf(lab,sizeof(lab),"%d",code);
+            ImVec2 ts=ImGui::CalcTextSize(lab);
+            dl->AddText(ImVec2(left-6*u-ts.x,y-.5f*ts.y),colText,lab);
+        }
+    }else{
     // Major decade lines span the graph (clipped to it).
     const double decades[] = { 1, 10, 100, 1000, 10000 };
     dl->PushClipRect(f.graphP0, f.graphP1, true);
@@ -286,7 +308,7 @@ void WaveformScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s
         for (int m = 2; m <= 9; ++m) {
             double n = dec * m; if (n > 10000.0) break;
             float my = NitsToScreenY(n, f, s);
-            if (inRange(my)) dl->AddLine(ImVec2(left - 20.0f * u, my), ImVec2(left, my), colMinor, 1.0f);
+            if (inRange(my)) dl->AddLine(ImVec2(left - 5.0f * u, my), ImVec2(left, my), colMinor, 1.0f);
         }
     }
 
@@ -301,6 +323,8 @@ void WaveformScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s
         ImVec2 ts = ImGui::CalcTextSize(lab);
         float ly = std::max(y - ts.y * 0.5f, top);
         dl->AddText(ImVec2(left - 4.0f * u - ts.x, ly), colText, lab);
+    }
+
     }
 
     // Extents white envelope line (style 1).
@@ -379,6 +403,10 @@ void WaveformScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s
             float cr = s.hoverCircleRadius;
             if (curMode_ == 0) {
                 double lum = 0.2126390 * f.probeRGB[0] + 0.7151686 * f.probeRGB[1] + 0.0721923 * f.probeRGB[2];
+                if(s.displayCode){
+                    auto code=[](double v){return std::pow(std::clamp(v*.8,0.,1.),1./2.4);};
+                    lum=1.25*std::pow(.2126*code(f.probeRGB[0])+.7152*code(f.probeRGB[1])+.0722*code(f.probeRGB[2]),2.4);
+                }
                 float y = NitsToScreenY(std::max(0.0, lum) * 80.0, f, s);
                 dl->AddCircle(ImVec2(px, y), cr, IM_COL32(255, 255, 255, 255), 0, 1.6f);
             } else {

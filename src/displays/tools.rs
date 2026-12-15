@@ -538,13 +538,15 @@ impl App {
                             SetCapture(win);
                         }
                     }
+                    let pressed = if msg == WM_LBUTTONUP {
+                        std::mem::take(&mut tool.pressed)
+                    } else {
+                        Blank
+                    };
                     if msg == WM_LBUTTONUP && GetCapture() == win {
                         ReleaseCapture();
                     }
-                    if msg == WM_LBUTTONUP
-                        && hit == std::mem::take(&mut tool.pressed)
-                        && hit != Blank
-                    {
+                    if msg == WM_LBUTTONUP && hit == pressed && hit != Blank {
                         match hit {
                             Min => {
                                 ShowWindow(win, SW_MINIMIZE);
