@@ -178,10 +178,7 @@ MOV 是容器。仅含不透明画面的文件切换底色后不会产生透明�
 
 ## 代码与许可
 
-项目曾用名为 Mplayer、Luma Player，与 [MPlayer](https://mplayerhq.hu/) 无关联。
-
-
-[GPUI Kit 1.0.0](docs/identity.md) 提供图标和尺寸基准。主程序复用了 [Argus](https://github.com/Ray-lea/Argus/tree/acddf326d76863180b2b4ccaf1eb55c910cc7e91) 的主题、图标动作与缓动代码。Rust 主程序按 [AGPL-3.0-or-later](notices/Argus-AGPL-3.0.txt) 提供，保留其他组件的原始声明。便携包的 source 目录包含应用源码、构建脚本与锁文件。独立运行组件的版本和来源见 [第三方声明](THIRD_PARTY.md)。尚未完成面向公众分发的依赖审计。
+[GPUI Kit 1.0.0](docs/identity.md) 提供图标和尺寸基准。Rust 主程序按 [AGPL-3.0-or-later](notices/Argus-AGPL-3.0.txt) 提供，保留其他组件的原始声明。便携包的 source 目录包含应用源码、构建脚本与锁文件。独立运行组件的版本和来源见 [第三方声明](THIRD_PARTY.md)。尚未完成面向公众分发的依赖审计。
 
 ## 从仓库构建
 
