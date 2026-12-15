@@ -17,19 +17,20 @@
 
 ## 下载
 
-**Windows x64 · 正式版 v0.9.1**　[下载安装包](https://github.com/Mengj1ng/PvPlayer/releases/download/v0.9.1/PvPlayer-v0.9.1-win-x64-Setup.exe)　·　[下载便携版](https://github.com/Mengj1ng/PvPlayer/releases/download/v0.9.1/PvPlayer-v0.9.1-win-x64.zip)　·　[校验文件](https://github.com/Mengj1ng/PvPlayer/releases/download/v0.9.1/PvPlayer-v0.9.1-win-x64-SHA256.txt)
+**Windows x64 · 正式版 v1.0.0**　[下载安装包](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.0.0/PvPlayer-v1.0.0-win-x64-Setup.exe)　·　[下载便携版](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.0.0/PvPlayer-v1.0.0-win-x64.zip)　·　[校验文件](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.0.0/PvPlayer-v1.0.0-win-x64-SHA256.txt)
+
+[查看 v1.0.0 发行说明](https://github.com/Mengj1ng/PvPlayer/releases/tag/v1.0.0)
 
 安装版可选位置和关联格式。便携版解压后打开 **PvPlayer.exe**。两者都带 FFmpeg、ffprobe、libmpv 和监看组件，均未签名。升级前先从托盘退出播放器。
 
-## 1.0.0 开发版新增功能
+## 1.0.0 新增功能
 
-本文截图来自 `main` 分支。下面 5 项功能还未包含在 v0.9.1 下载包里。
-
-- **MOV 也能快速拖动**　符合条件的 MP4 和 MOV 短片会提前生成预览。看长片时，只缓存正在查看的片段。
+- **MOV 也能快速拖动**　符合条件的 MP4 和 MOV 短片会提前生成预览。长片暂停时，只缓存附近的片段。
 - **EXR 能看原始数值**　可以切换 ACEScg、ACES2065-1，调整曝光，读取当前图层的浮点 RGBA。
 - **亮暗区域一眼分开**　假色图把画面分成七档，用不同颜色标出暗部、中间调和高光。
 - **连续比较多个版本**　保持 A 片不动，依次换入不同的 B 片。差值图能告诉你改动有多大、涉及多少采样点。
 - **批注能直接发给同事**　导出 HTML 审片报告，用浏览器就能打开、打印或另存 PDF。
+- **更新由你决定**　默认不联网检查。可以只收新版提醒，也可以自动下载安装包，校验通过后由你手动安装。
 
 <p align="center"><img src="docs/pv-frame.png" width="65.4%" alt="第 2826 帧，粉色天空与人物面部的高光"> <img src="docs/pv-exposure.png" width="32.7%" alt="同一帧的七档假色图和各档占比"></p>
 
@@ -97,7 +98,7 @@
 
 **图像序列**　打开任意一张编号 PNG 或 EXR，在画面上方点击当前 fps 数值调整帧率。默认 24 fps。切换时重新索引，选择会保存为下次打开序列的默认值。多通道 EXR 可在同一栏切换图层。
 
-**拖动预览**　v0.9.1 支持符合条件的 MP4 短片，1.0.0 开发版扩展到单视频轨的 SDR MOV、M4V 和 QT。拖动时看到「代理预览」标记，说明当前画面仅供定位。松手后等原片恢复再检查画质。按住 Shift 拖动可绕过自动预览。[正式版双屏实测](docs/release-0.9.0.md) · [开发版预览范围](docs/release-1.0.0.md)
+**拖动预览**　支持符合条件的单视频轨 SDR MP4、MOV、M4V 和 QT。拖动时看到「代理预览」标记，说明当前画面仅供定位。松手后等原片恢复再检查画质。按住 Shift 拖动可绕过自动预览。[0.9.0 双屏实测](docs/release-0.9.0.md) · [1.0.0 预览范围](docs/release-1.0.0.md)
 
 **F5 → 基本** 可在简体中文、English、日本語、한국어 间切换。按 **Ctrl+B** 切换无边框窗口，按 **Esc** 返回。无边框窗口上沿可拖动。全屏和无边框默认静止 3 秒收起控制栏。
 

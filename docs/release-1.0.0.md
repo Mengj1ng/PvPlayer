@@ -1,12 +1,18 @@
-# PvPlayer 1.0.0 开发验收版
+# PvPlayer v1.0.0 · 快速拖动 MOV、检查 EXR、导出审片报告
 
-- **MOV 也能快速拖动**　符合条件的 MP4 和 MOV 短片会提前生成预览。看长片时，只缓存正在查看的片段。
+- **MOV 也能快速拖动**　符合条件的 MP4 和 MOV 短片会提前生成预览。长片暂停时，只缓存附近的片段。
 - **EXR 能看原始数值**　可以切换 ACEScg、ACES2065-1，调整曝光，读取当前图层的浮点 RGBA。
 - **亮暗区域一眼分开**　假色图把画面分成七档，用不同颜色标出暗部、中间调和高光。
 - **连续比较多个版本**　保持 A 片不动，依次换入不同的 B 片。差值图能告诉你改动有多大、涉及多少采样点。
 - **批注能直接发给同事**　导出 HTML 审片报告，用浏览器就能打开、打印或另存 PDF。
+- **更新由你决定**　默认不联网检查。可以只收新版提醒，也可以自动下载安装包，校验通过后由你手动安装。
+- **安装时点击更顺畅**　单击或按住左侧图形时，安装动画继续播放。
 
-Windows x64 · 以 v0.9.1 为基线 · [已发布版本](https://github.com/Mengj1ng/PvPlayer/releases)
+**Windows x64**　[下载安装包](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.0.0/PvPlayer-v1.0.0-win-x64-Setup.exe)　·　[下载便携版](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.0.0/PvPlayer-v1.0.0-win-x64.zip)　·　[校验文件](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.0.0/PvPlayer-v1.0.0-win-x64-SHA256.txt)
+
+升级前请先从托盘退出播放器。安装版和便携版都带 FFmpeg、ffprobe、libmpv 和色彩监看组件。两个包均未签名，下载后可以核对 SHA-256。
+
+[操作与限制](https://github.com/Mengj1ng/PvPlayer/blob/v1.0.0/README.md#使用指南) · [版本记录](https://github.com/Mengj1ng/PvPlayer/blob/v1.0.0/CHANGELOG.md) · [第三方声明](https://github.com/Mengj1ng/PvPlayer/blob/v1.0.0/THIRD_PARTY.md)
 
 ## 五个阶段分别解决了什么
 
