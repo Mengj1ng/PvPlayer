@@ -2280,6 +2280,34 @@ fn stress_layout(app: &mut App, folder: PathBuf) {
             c.save_frame(out);
         }
     }
+    app.v.panel = Panel::None;
+    app.v.tc_mode = 0;
+    app.v.h = 408;
+    app.v.scale = 1.;
+    draw::set_font(0);
+    let rect = |v: &View, a| v.hits.iter().find(|(_, hit)| *hit == a).map(|r| r.0);
+    for width in [640, 1100, 1440] {
+        app.v.w = width;
+        let canvas = Canvas::new(dc, (width, 408), 1.);
+        let mut previous = None;
+        for (index, secs) in [3599., 3600.].into_iter().enumerate() {
+            app.session.st.dur = 7321.;
+            app.session.st.pos = secs;
+            app.session.title = if index == 0 {
+                "v02.mov".into()
+            } else {
+                "冬季预告片_第一序列_第3章_人物合成与特效_海外版_审片_版本031_加长重新剪辑_低码率代理.mov".into()
+            };
+            app.v.paint(&canvas, &app.session, &app.displays);
+            let fixed = (rect(&app.v, Time), rect(&app.v, Review));
+            eprintln!("STABLE {width} {index} {fixed:?}");
+            if let Some(before) = previous {
+                assert_eq!(fixed, before);
+            }
+            previous = Some(fixed);
+            canvas.save_frame(folder.join(format!("shift{width}-{index}-{width}x408.bgr")));
+        }
+    }
     unsafe {
         ReleaseDC(app.win, dc);
     }

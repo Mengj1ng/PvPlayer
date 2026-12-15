@@ -165,6 +165,25 @@ pub struct View {
     pub hits: Vec<(R, Action)>,
     pub toast: Option<(String, Instant)>,
 }
+fn elapsed_clock(time: f64, duration: f64) -> String {
+    if duration < 3600. {
+        return clock(time);
+    }
+    let s = time.max(0.) as u64;
+    let digits = (duration as u64 / 3600).to_string().len();
+    format!("{:0digits$}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+#[test]
+fn elapsed_field_stays_fixed_through_hour_boundaries() {
+    assert_eq!(elapsed_clock(12., 123.), "00:12");
+    for duration in [3600., 7200., 40_000., 86_400.] {
+        for t in [0., 3599., 3600., duration] {
+            assert_eq!(elapsed_clock(t, duration).len(), clock(duration).len());
+        }
+    }
+}
+
 pub fn blend(a: u32, b: u32, t: f32) -> u32 {
     let channel = |shift: u32| {
         let start = ((a >> shift) & 255) as f32;
@@ -613,8 +632,8 @@ impl View {
             // A compact tool cluster. Keep the file name readable at small widths.
             if w >= 680 {
                 c.rect(R(pin_left - XL / 2, 23 - SM, 1, LG), c.p.track);
-                let labels = w >= 1020
-                    && c.text_width(&s.title, MONO, false) <= end - 5 * (3 * XL + XS) - 157 - SM;
+                // Geometry follows window width, never asynchronous title changes.
+                let labels = w >= 1200;
                 for (act, title, glyph, active) in [
                     (
                         Color,
@@ -1205,14 +1224,18 @@ impl View {
         } else {
             "进度"
         };
-        let label = t.label(
-            if self.drag == Seek && self.tc_mode == 0 {
-                2
-            } else {
-                self.tc_mode
-            },
-            time,
-        );
+        let label = if show_tc {
+            t.label(
+                if self.drag == Seek && self.tc_mode == 0 {
+                    2
+                } else {
+                    self.tc_mode
+                },
+                time,
+            )
+        } else {
+            elapsed_clock(t.clamp(time), t.dur)
+        };
         // Measure the actual font at this DPI. All numeric runs share a
         // typeface, size and baseline. Reserve digits so the hit box is stable.
         let tag = crate::locale::tr(tag);
@@ -1225,7 +1248,7 @@ impl View {
             fields.push((format!("#{}", tc.frame(t.clamp(time))), width, c.p.dim));
         }
         let elapsed = if show_tc {
-            format!("{} / {}", clock(time), clock(t.dur))
+            format!("{} / {}", elapsed_clock(time, t.dur), clock(t.dur))
         } else {
             format!("/ {}", clock(t.dur))
         };
