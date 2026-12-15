@@ -892,16 +892,6 @@ impl Session {
                             self.m.get(id as u64, OBS[id].0, OBS[id].1);
                         }
                     }
-                    if self.ready
-                        && let Some(pos) = self.ts_resume.take()
-                    {
-                        self.seek(pos);
-                        continue;
-                    }
-                    #[cfg(test)]
-                    {
-                        self.restarts += 1;
-                    }
                     if self.acknowledged {
                         if let Some(at) = self.seek_start.take() {
                             self.health.seeked(at.elapsed().as_millis());
@@ -963,6 +953,16 @@ impl Session {
             self.drag_job = None;
             self.acknowledged = false;
             self.seek_start = None;
+        }
+        // Restart can precede the new duration notification. Do not
+        // clamp the saved position against an intermediate zero duration.
+        if self.ready
+            && self.settled()
+            && self.st.dur > 0.
+            && !self.st.seeking
+            && let Some(pos) = self.ts_resume.take()
+        {
+            self.seek(pos);
         }
         if self.await_frame.is_none()
             && let Some(back) = self.deferred_step.take()

@@ -20,7 +20,7 @@
 2. 先对齐输入传递函数与原色。自动模式把 EXR 解释为线性 Rec.709 原色，把 PNG 解释为 sRGB。可为已烘焙显示变换的 EXR 选择 sRGB，或为存储线性数值的 PNG 选择线性。自动判断不读取 AE 工程，也不检测渲染器的 OCIO 视图。
 3. 对齐透明方式。默认 EXR 为黑底预乘，PNG 为直通。产生黑白边时先核对 AE 项目中「解释素材」的 Alpha 方式，然后核对合成空间。自动设置下，线性素材在显示转换前合成。Shift+G 切换底色，F8 → 通道与取样检查 Alpha 灰度或仅 RGB。预乘文件若已经丢失完全透明处的颜色，无法恢复。
 4. 标准对照使用 SDR sRGB 输出，关闭其他监看 LUT 和图像调节。同帧、相同尺寸、相同底色对比黑、白、中灰和半透明边缘。X 取样是预览读数，不能作 32 位浮点原始像素检查。缩略图仅作定位。
-5. 若 AE 使用 ACEScg、AgX、Filmic、自定义显示变换、其他广色域原色、特殊 ICC 校正或非黑色预乘底，先在 AE 中输出已套用一致变换的对照序列。当前版本未内置完整 OCIO 管线，也不支持深度 EXR 或自动读取 AE 工作空间。HDR 超白的浮点数据在 SDR 显示时可能裁切。不能凭扩展名保证和 AE 逐像素一致。参阅 [Adobe 色彩管理](https://helpx.adobe.com/after-effects/desktop/adjust-colors/color-management/color-management.html)和 [OCIO 与 ACES](https://helpx.adobe.com/after-effects/desktop/adjust-colors/opencolorio-and-aces-color-management/opencolorio-aces-color-management.html)。
+5. 若 AE 使用 AgX、Filmic、自定义显示变换、其他广色域原色、特殊 ICC 校正或非黑色预乘底，先在 AE 中输出已套用一致变换的对照序列。当前版本未内置完整 OCIO 项目解析，也不支持深度 EXR 或自动读取 AE 工作空间。HDR 超白的浮点数据在 SDR 显示时可能裁切。不能凭扩展名保证和 AE 逐像素一致。参阅 [Adobe 色彩管理](https://helpx.adobe.com/after-effects/desktop/adjust-colors/color-management/color-management.html)和 [OCIO 与 ACES](https://helpx.adobe.com/after-effects/desktop/adjust-colors/opencolorio-and-aces-color-management/opencolorio-aces-color-management.html)。
 
 ## 实现与速度
 
@@ -29,3 +29,18 @@
 仅图片序列启用独立的四线程解码和最多 4 帧、192 MiB 的异步视频队列。压缩输入向前预读目标为 3 秒，容量可选 96、256、512、1024 MiB，回看另给一半。上限不包括 GPU 纹理和解码器内部缓冲。长片从本地 SSD 播放，避免从网络盘或未同步的云文件测试吞吐。视频继续使用现有并行策略。
 
 本机实测范围见[验收记录](validation-0.8.md)。多通道验证见 [0.8.2 记录](validation-0.8.2.md)。生成参考图可执行 `./scripts/sequence-fixtures.ps1 -Ffmpeg <ffmpeg.exe>`。另用 `./scripts/sequence-bench.ps1 -Ffmpeg <ffmpeg.exe>` 创建 3 组各 72 帧的动态样本。生成器拒绝覆盖已有素材。运行原生隐藏窗口测试会自动检测这两个目录。
+
+## 线性原色与浮点检查
+
+F5 → 图像序列可选 Rec.709、ACEScg 或 ACES2065-1。线性合成时先转换到线性 Rec.709 并乘以 2 的 EV 次方，再叠加底色。调整原色或曝光会启用线性合成。Alpha 和原始数值不随曝光改变。该变换不含 ACES 显示渲染。暂停后按 X 查看当前图层的 EXR 浮点 RGBA，原始四通道分配超过 256 MiB 或解码不支持时仍显示标明 8 bit 的预览。
+
+### 导入其他 OCIO 视图
+
+可选辅助工具需要 Python 与 opencolorio 2.6。在另有配置的工作站上运行以下命令，随后在 F8 的监看 LUT 菜单中加载新生成的文件。
+
+~~~powershell
+python scripts/ocio-view.py review.cube
+python scripts/ocio-view.py custom.cube --config config.ocio --input "sRGB" --display "sRGB" --view "AgX"
+~~~
+
+第一行使用内置 ACES 2.0 配置。第二行的名字需要与实际配置匹配。输入必须对应 LUT 之前的编码。默认 33³，可选 17³ 或 65³。不覆盖已有文件。LUT 仅覆盖归一化 0–1 范围，不能还原已经裁切的 HDR 超白。参阅 [OpenColorIO](https://opencolorio.readthedocs.io/en/latest/guides/using_ocio/using_ocio.html)。

@@ -194,7 +194,7 @@ Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase
 <Border Width="26" Height="26" Background="#E7F0FF" CornerRadius="8"><Path Fill="#142653" Data="M 9,6.5 Q 9,5 11,6 L 20,12 Q 21.5,13 20,14 L 11,20 Q 9,21 9,19.5 Z"/></Border>
 <TextBlock FontSize="19" FontWeight="SemiBold" Margin="9,-1,0,0" VerticalAlignment="Center">PvPlayer</TextBlock></StackPanel>
 <Grid VerticalAlignment="Bottom" Margin="29,0,29,27">
-<TextBlock FontFamily="Consolas" FontSize="12" Foreground="#B9C7E0" Name="VersionLabel">v0.9.2</TextBlock>
+<TextBlock FontFamily="Consolas" FontSize="12" Foreground="#B9C7E0" Name="VersionLabel">v0.9.3</TextBlock>
 <TextBlock HorizontalAlignment="Right" FontFamily="Consolas" FontSize="12" Foreground="#9FAEC9" Name="Status">Windows  /  x64</TextBlock></Grid>
 </Grid>
 <Grid Grid.Column="1"><Grid.RowDefinitions><RowDefinition Height="76"/><RowDefinition/><RowDefinition Height="85"/></Grid.RowDefinitions>

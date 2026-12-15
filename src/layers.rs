@@ -347,6 +347,42 @@ struct LayerStream {
     frames: Arc<Frames>,
     opts: String,
 }
+pub struct FloatFrame {
+    pub width: usize,
+    pub height: usize,
+    data: Vec<u8>,
+}
+impl FloatFrame {
+    pub fn read(file: &Path, selected: Option<&Pass>) -> Option<Self> {
+        let default;
+        let pass = if let Some(p) = selected {
+            p
+        } else {
+            default = passes(&MetaData::read_from_file(file, false).ok()?.headers);
+            default.first()?
+        };
+        // Keep the inspector independent of the playback cache and cap
+        // the extra allocation for large renders.
+        if pass.bytes() > 256 * 1024 * 1024 {
+            return None;
+        }
+        Some(Self {
+            width: pass.size.x(),
+            height: pass.size.y(),
+            data: decode(file, pass).ok()?,
+        })
+    }
+    pub fn rgba(&self, x: usize, y: usize) -> [f32; 4] {
+        let at = |plane: usize| {
+            let i = ((plane * self.height + y) * self.width + x) * 4;
+            self.data
+                .get(i..i + 4)
+                .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+                .unwrap_or(1.)
+        };
+        [at(2), at(0), at(1), at(3)]
+    }
+}
 pub struct Layers {
     pub list: Vec<Pass>,
     pub selected: usize,
@@ -595,6 +631,8 @@ mod tests {
         let list = passes(&MetaData::read_from_file(&path, false).unwrap().headers);
         assert_eq!(list[0].name, "Combined");
         let data = decode(&path, &list[0]).unwrap();
+        let raw = FloatFrame::read(&path, Some(&list[0])).unwrap();
+        assert_eq!(raw.rgba(7, 9), [2.25, 0.25, -0.5, 0.5]);
         for (plane, sample) in [0.25f32, -0.5, 2.25, 0.5].iter().enumerate() {
             assert!(
                 data[plane * size.area() * 4..][..size.area() * 4]

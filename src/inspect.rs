@@ -243,10 +243,14 @@ pub fn source(path: &Path, time: f64) -> Option<Pixels> {
     m.command(91, &["screenshot-raw", "video", "rgba"]);
     Pixels::read(preview::wait(&mut m, true)?)
 }
+enum SourceSample {
+    Byte(Pixels),
+    Exr(crate::layers::FloatFrame),
+}
 pub struct Probe {
     at: f64,
-    rx: mpsc::Receiver<Option<Pixels>>,
-    source: Option<Pixels>,
+    rx: mpsc::Receiver<Option<SourceSample>>,
+    source: Option<SourceSample>,
     pub output: Option<Pixels>,
     pub id: u64,
 }
@@ -268,9 +272,22 @@ impl Probe {
                 }
             },
         );
+        let exr = s.seq.as_ref().and_then(|q| {
+            let path = q.source(at);
+            path.extension()?.eq_ignore_ascii_case("exr").then(|| {
+                (
+                    path.to_owned(),
+                    q.layers.as_ref().map(|l| l.list[l.selected].clone()),
+                )
+            })
+        });
         let (tx, rx) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
-            let _ = tx.send(source(&file, source_at));
+            let frame = exr
+                .and_then(|(file, layer)| crate::layers::FloatFrame::read(&file, layer.as_ref()))
+                .map(SourceSample::Exr)
+                .or_else(|| source(&file, source_at).map(SourceSample::Byte));
+            let _ = tx.send(frame);
             BUSY.store(false, Ordering::Release);
         });
         let id = crate::session::request_id(
@@ -304,10 +321,14 @@ impl Probe {
             (mouse.0 - area.0) as f64 / area.2 as f64,
             (mouse.1 - area.1) as f64 / area.3 as f64,
         );
+        let (width, height) = match raw {
+            SourceSample::Byte(p) => (p.w, p.h),
+            SourceSample::Exr(p) => (p.width, p.height),
+        };
         let mut ratio = if st.aspect > 0. {
             st.aspect
         } else {
-            raw.w as f64 / raw.h as f64
+            width as f64 / height as f64
         };
         if matches!(st.rotation, 90 | 270) {
             ratio = 1. / ratio;
@@ -324,13 +345,20 @@ impl Probe {
             return "黑边区域 · 移至有效画面".into();
         }
         let (x, y) = (
-            ((x * raw.w as f64) as usize).min(raw.w - 1),
-            ((y * raw.h as f64) as usize).min(raw.h - 1),
+            ((x * width as f64) as usize).min(width - 1),
+            ((y * height as f64) as usize).min(height - 1),
         );
         let out = self.output.as_ref().map_or(String::new(), |p| {
             let [r, g, b, _] = p.at((u * p.w as f64) as usize, (v * p.h as f64) as usize);
             format!("    输出 RGB  {r}  {g}  {b}")
         });
+        let raw = match raw {
+            SourceSample::Exr(p) => {
+                let [r, g, b, a] = p.rgba(x, y);
+                return format!("X {x}   Y {y}    EXR RGBA  {r:.6}  {g:.6}  {b:.6}  {a:.6}{out}");
+            }
+            SourceSample::Byte(p) => p,
+        };
         let [r, g, b, a] = raw.at(x, y);
         format!("X {x}   Y {y}     取样 RGBA  {r}  {g}  {b}  {a}  ·  8 bit{out}")
     }

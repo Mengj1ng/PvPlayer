@@ -68,7 +68,53 @@ rates! {
     "59.94" => 60000. / 1001., "60" => 60., "120" => 120.,
     "12" => 12., "15" => 15., "47.952" => 48000. / 1001., "119.88" => 120000. / 1001.,
 }
+// Columns from OCIO 2.6 cg-config-v4.0.0_aces-v2.0_ocio-v2.5.
+// Scene-linear to linear Rec.709, including the D60 to D65 adaptation.
+// No display rendering transform or clamp is involved at this stage.
+const PRIMARIES: [[f32; 9]; 3] = [
+    [1., 0., 0., 0., 1., 0., 0., 0., 1.],
+    [
+        1.705051,
+        -0.13025641,
+        -0.024003357,
+        -0.62179214,
+        1.1408048,
+        -0.12896897,
+        -0.083258875,
+        -0.010548319,
+        1.1529723,
+    ],
+    [
+        2.521686,
+        -0.2764799,
+        -0.015378065,
+        -1.134131,
+        1.372719,
+        -0.15297534,
+        -0.3875552,
+        -0.09623917,
+        1.1683534,
+    ],
+];
+const EV: [f32; 19] = [
+    -10., -8., -6., -5., -4., -3., -2., -1., -0.5, 0., 0.5, 1., 2., 3., 4., 5., 6., 8., 10.,
+];
+
+#[test]
+fn aces_neutral_axis_and_exposure() {
+    for m in PRIMARIES {
+        for i in 0..3 {
+            assert!((m[i] + m[i + 3] + m[i + 6] - 1.).abs() < 0.000002);
+        }
+    }
+    assert_eq!(EV[prefs::Prefs::default()[prefs::img_ev]], 0.);
+    for i in 0..EV.len() {
+        assert_eq!(EV[i], -EV[EV.len() - i - 1]);
+    }
+}
 pub struct Sequence {
+    prim: usize,
+    ev: f32,
     pub path: PathBuf,
     pub layers: Option<layers::Layers>,
     pub files: Vec<PathBuf>,
@@ -171,12 +217,21 @@ fn build(file: PathBuf, c: prefs::Prefs) -> Result<Sequence, String> {
         None
     };
     let handle = fs::File::create_new(&tmp).map_err(|e| e.to_string())?;
-    let linear = match c[prefs::img_blend] {
-        0 => transfer == "linear",
-        1 => true,
-        _ => false,
+    let (prim, ev) = if transfer == "linear" {
+        (c[prefs::img_prim], EV[c[prefs::img_ev]])
+    } else {
+        (0, 0.)
     };
+    let linear = prim != 0
+        || ev != 0.
+        || match c[prefs::img_blend] {
+            0 => transfer == "linear",
+            1 => true,
+            _ => false,
+        };
     let seq = Sequence {
+        prim,
+        ev,
         path: tmp,
         layers,
         files,
@@ -236,6 +291,18 @@ impl Sequence {
                         "false"
                     },
                 )
+                .replace(
+                    "PV_SCENE",
+                    &format!(
+                        "mat3({})",
+                        PRIMARIES[self.prim]
+                            .iter()
+                            .map(|n| format!("{n:.9}"))
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    ),
+                )
+                .replace("PV_GAIN", &format!("{:.9}", self.ev.exp2()))
                 .replace("PV_BACKGROUND", bg);
             fs::File::create_new(self.shader(back))?.write_all(code.as_bytes())?;
         }
@@ -280,7 +347,7 @@ impl Sequence {
             i + 1,
             self.files.len(),
             if self.transfer == "linear" {
-                "线性"
+                ["线性", "ACEScg", "ACES2065-1"][self.prim]
             } else {
                 "sRGB"
             },
