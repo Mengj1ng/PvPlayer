@@ -801,6 +801,7 @@ struct Editor {
     query: String,
     typing: bool,
     expanded: Option<usize>,
+    menu_birth: Option<Instant>,
     menu_first: usize,
     menu_cursor: Option<usize>,
     menu_rows: usize,
@@ -834,6 +835,7 @@ impl Editor {
             query: String::new(),
             typing: false,
             expanded: None,
+            menu_birth: None,
             menu_first: 0,
             menu_cursor: None,
             menu_rows: 1,
@@ -1269,33 +1271,50 @@ impl Editor {
         let top = if flip { y - XS - height } else { y + h + XS };
         let current = self.selected(i);
         self.hits.push((R(0, 0, self.w, self.h), Hit::CloseList));
-        c.round(R(x - XXS, top - XXS, w + XS, height + XS), MD, c.p.floor);
-        c.round(R(x, top, w, height), SM, c.p.bar);
-        for (n, name) in names.iter().enumerate().skip(self.menu_first).take(count) {
-            let row = R(
-                x + XS,
-                top + XS + (n - self.menu_first) as i32 * XXL,
-                w - SM,
-                XXL,
-            );
-            let selected = n == current;
-            let hover = row.hit(self.mouse) || self.menu_cursor == Some(n) && !selected;
-            if hover || selected {
-                c.round(row, SM - XXS, if selected { c.p.active } else { c.p.hot });
+        let clip = Self::choice_clip(
+            R(x - XXS, top - XXS, w + XS, height + XS),
+            flip,
+            self.menu_birth.filter(|_| self.anim).map(|t| t.elapsed()),
+        );
+        c.with_clip(clip, || {
+            c.round(R(x - XXS, top - XXS, w + XS, height + XS), MD, c.p.floor);
+            c.round(R(x, top, w, height), SM, c.p.bar);
+            for (n, name) in names.iter().enumerate().skip(self.menu_first).take(count) {
+                let row = R(
+                    x + XS,
+                    top + XS + (n - self.menu_first) as i32 * XXL,
+                    w - SM,
+                    XXL,
+                );
+                let selected = n == current;
+                let hover = row.hit(self.mouse) || self.menu_cursor == Some(n) && !selected;
+                if hover || selected {
+                    c.round(row, SM - XXS, if selected { c.p.active } else { c.p.hot });
+                }
+                let tint = if selected { c.p.accent } else { c.p.ink };
+                c.text(R(x + MD, row.1, w - 3 * LG, XXL), name, MONO, tint, false);
+                if selected {
+                    c.glyph(icons::CHECK, x + w - LG - XS, row.1 + LG, TEXT, tint);
+                }
+                self.hits.push((row, Hit::Select(i, n)));
             }
-            let tint = if selected { c.p.accent } else { c.p.ink };
-            c.text(R(x + MD, row.1, w - 3 * LG, XXL), name, MONO, tint, false);
-            if selected {
-                c.glyph(icons::CHECK, x + w - LG - XS, row.1 + LG, TEXT, tint);
+            if count < names.len() {
+                let track = height - SM;
+                let knob = (track * count as i32 / names.len() as i32).max(LG);
+                let dy = (track - knob) * self.menu_first as i32 / (names.len() - count) as i32;
+                c.pill(R(x + w - XS, top + XS + dy, XXS, knob), c.p.faint);
             }
-            self.hits.push((row, Hit::Select(i, n)));
-        }
-        if count < names.len() {
-            let track = height - SM;
-            let knob = (track * count as i32 / names.len() as i32).max(LG);
-            let dy = (track - knob) * self.menu_first as i32 / (names.len() - count) as i32;
-            c.pill(R(x + w - XS, top + XS + dy, XXS, knob), c.p.faint);
-        }
+        });
+    }
+    fn choice_clip(r: R, flip: bool, age: Option<Duration>) -> R {
+        let p = age.map_or(1., |dt| reveal::progress(dt, reveal::POPUP_MS));
+        let visible = (r.3 as f32 * (0.95 + 0.05 * p)).round() as i32;
+        R(
+            r.0,
+            if flip { r.1 + r.3 - visible } else { r.1 },
+            r.2,
+            visible,
+        )
     }
     fn paint(&mut self, c: &Canvas) {
         self.hits.clear();
@@ -1827,7 +1846,15 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                     {
                         e.indicator = None;
                     }
+                    if e.expanded.is_none()
+                        || !e.anim
+                        || e.menu_birth
+                            .is_some_and(|t| t.elapsed() >= Duration::from_millis(reveal::POPUP_MS))
+                    {
+                        e.menu_birth = None;
+                    }
                     if e.indicator.is_none()
+                        && e.menu_birth.is_none()
                         && (!e.anim || e.move_at.elapsed().as_millis() > 220)
                         && (e.target - e.offset).abs() < 0.1
                     {
@@ -1884,6 +1911,9 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                                 Some((i, e.indicator_pos(i, e.draft.0[i]), Instant::now()));
                         }
                         close = e.select(hit);
+                        e.menu_birth =
+                            (e.anim && e.expanded.is_some() && matches!(hit, Hit::Expand(_)))
+                                .then(Instant::now);
                         if hit == Hit::Apply {
                             skin::frame(win, false);
                         }
@@ -1892,6 +1922,7 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                 }
                 WM_KEYDOWN => {
                     e.indicator = None;
+                    e.menu_birth = None;
                     close = e.key(w);
                     SetTimer(win, 1, 16, None);
                 }
@@ -2087,5 +2118,20 @@ mod tests {
         assert!(e.key(27));
         e.select(Hit::Reset);
         assert_eq!(e.draft, Prefs::default());
+    }
+}
+
+#[test]
+fn dropdown_reveal_keeps_its_trigger_edge() {
+    let r = R(333, 80, 208, 200);
+    for flip in [true, false] {
+        let clip = Editor::choice_clip(r, flip, Some(Duration::ZERO));
+        assert_eq!(clip.3, 190);
+        assert_eq!(clip.1, if flip { 90 } else { 80 });
+        assert_eq!(Editor::choice_clip(r, flip, None), r);
+        assert_eq!(
+            Editor::choice_clip(r, flip, Some(Duration::from_millis(150))),
+            r
+        );
     }
 }

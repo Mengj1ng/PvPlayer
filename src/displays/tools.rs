@@ -34,6 +34,7 @@ pub(crate) struct Auxiliary {
     free: bool,
     pub(crate) view: View,
     pressed: Action,
+    fade: reveal::Fade,
 }
 impl Auxiliary {
     pub(crate) fn floating(&self) -> bool {
@@ -147,6 +148,11 @@ impl Displays {
         } else {
             None
         }
+    }
+    pub(crate) fn animate_tools(&mut self, motion: bool) -> bool {
+        let scopes = self.scopes.fade.step(self.scopes.hwnd, motion);
+        let audio = self.audio.fade.step(self.audio.hwnd, motion);
+        scopes || audio
     }
     fn tool(&mut self, kind: Tool) -> &mut Auxiliary {
         match kind {
@@ -306,6 +312,10 @@ impl App {
         }
         if a.open == open {
             return;
+        }
+        a.fade.finish(a.hwnd);
+        if open && self.pointer_tool && self.v.motion {
+            a.fade.begin(a.hwnd, reveal::TOOL_MS);
         }
         a.open = open;
         a.free = false;

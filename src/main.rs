@@ -24,6 +24,7 @@ mod library;
 mod lifecycle;
 mod locale;
 mod preview;
+mod reveal;
 mod review_tools;
 mod sequence;
 mod session;
@@ -146,6 +147,8 @@ struct App {
     tooltip_shown: bool,
     tooltip: Option<(&'static str, i32)>,
     dropping: Option<(R, bool)>,
+    drop_fade: reveal::Fade,
+    pointer_tool: bool,
     extension: i32,
     search: library::Search,
     fine: Option<(i32, f64)>,
@@ -318,6 +321,8 @@ impl App {
             tooltip_shown: false,
             tooltip: None,
             dropping: None,
+            drop_fade: reveal::Fade::default(),
+            pointer_tool: false,
             extension: 0,
             search: Default::default(),
             fine: None,
@@ -575,6 +580,7 @@ impl App {
         );
     }
     fn hide_preview(&mut self) {
+        self.drop_fade.finish(self.popup_win);
         self.preview.leave();
         self.tooltip = None;
         if self.preview_pos.take().is_some() {
@@ -915,7 +921,11 @@ impl App {
         let chart_changed = self.scopes_tick();
         self.display_tick(dirty, chart_changed);
         self.update_preview();
-        let interval = if self.popup.is_some()
+        let drop_entering = self.drop_fade.step(self.popup_win, self.v.motion);
+        let meters_entering = self.displays.animate_tools(self.v.motion);
+        let interval = if drop_entering
+            || meters_entering
+            || self.popup.is_some()
             || self.compare.is_some()
             || self.session.monitor.probing
             || anim
@@ -2239,7 +2249,9 @@ impl App {
                             SetTimer(self.win, 1, self.timer, None);
                             self.refresh();
                         }
-                        self.action(a)
+                        self.pointer_tool = matches!(a, Scopes | AudioDock);
+                        self.action(a);
+                        self.pointer_tool = false;
                     }
                 }
                 WM_LBUTTONUP => {

@@ -154,9 +154,17 @@ unsafe extern "system" fn over(p: *mut Target, _: u32, pt: POINTL, e: *mut u32) 
                 let r = R((v.2 - w) / 2, v.1 + (v.3 - 90) / 2, w, 90);
                 let state = Some((r, x >= v.2 / 2));
                 if state != a.dropping {
-                    a.hide_preview();
+                    if a.dropping.is_none() {
+                        a.hide_preview();
+                        if a.v.motion {
+                            a.drop_fade.begin(a.popup_win, reveal::POPUP_MS);
+                            a.timer = 16;
+                            SetTimer(a.win, 1, 16, None);
+                        }
+                    }
                     a.dropping = state;
                     a.show_bubble(r);
+                    InvalidateRect(a.popup_win, null(), 0);
                 }
             } else {
                 a.end_drop();
