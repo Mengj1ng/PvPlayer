@@ -325,6 +325,7 @@ pub struct Session {
     pub queue: PlayQueue,
     pub siblings: Option<std::sync::mpsc::Receiver<PlayQueue>>,
     ts_retry: bool,
+    ts_resume: Option<f64>,
     pub back: Backdrop,
     pub repeat: bool,
     pub continue_playing: bool,
@@ -384,6 +385,7 @@ impl Session {
             },
             siblings: None,
             ts_retry: false,
+            ts_resume: None,
             queue: PlayQueue::from_paths([]),
             back: Backdrop::Tiles,
             repeat: false,
@@ -635,6 +637,7 @@ impl Session {
         }
         self.scan = None;
         self.ts_retry = false;
+        self.ts_resume = None;
         self.siblings = None;
         self.clear_sequence();
         self.queue.select(index);
@@ -681,23 +684,11 @@ impl Session {
             self.scan = Some(crate::sequence::scan(path.to_owned(), self.audio_cfg));
             return;
         }
-        if self.software {
-            self.m.command(
-                101,
-                &[
-                    "loadfile",
-                    &path.to_string_lossy(),
-                    "replace",
-                    "-1",
-                    "hwdec=no",
-                ],
-            );
-        } else {
-            engine::load(&self.m, path, 101);
-        }
+        engine::load_video(&self.m, path, 101, self.software);
     }
     pub fn stop(&mut self) {
         self.ts_retry = false;
+        self.ts_resume = None;
         self.siblings = None;
         self.clear_sequence();
         self.scan = None;
@@ -736,12 +727,44 @@ impl Session {
         }
     }
     pub fn retry_ts(&mut self) {
+        if self.loading {
+            return;
+        }
         if let Some(p) = self.queue.current().filter(|p| engine::transport(p)) {
+            let mut opts = String::from(
+                "hwdec=no,demuxer=lavf,demuxer-lavf-format=mpegts,demuxer-lavf-probesize=33554432,demuxer-lavf-analyzeduration=20,demuxer-lavf-o=scan_all_pmts=yes",
+            );
+            // Only a manual rescan of a loaded, seekable clip has a reliable
+            // position and program. A failing open always gets a fresh probe.
+            if self.ready {
+                if self.st.dur.is_finite() && self.st.pos > 0. && self.st.pos < self.st.dur {
+                    self.ts_resume = Some(self.st.pos);
+                }
+                if self.st.editions.len() > 1 && self.st.edition < self.st.editions.len() {
+                    opts.push_str(&format!(",edition={}", self.st.edition));
+                }
+            }
             self.ts_retry = true;
             self.loading = true;
             self.ready = false;
             self.notice = Some("TS 兼容模式 · 软件解码并重新扫描节目".into());
-            self.m.command(101,&["loadfile",&p.to_string_lossy(),"replace","-1","hwdec=no,demuxer=lavf,demuxer-lavf-format=mpegts,demuxer-lavf-probesize=33554432,demuxer-lavf-analyzeduration=20,demuxer-lavf-o=scan_all_pmts=yes"]);
+            self.m.command(
+                101,
+                &["loadfile", &p.to_string_lossy(), "replace", "-1", &opts],
+            );
+        }
+    }
+    fn load_error(&mut self, error: String) {
+        self.loading = false;
+        self.ready = false;
+        if !self.ts_retry
+            && self.pending.is_none()
+            && self.queue.current().is_some_and(engine::transport)
+        {
+            self.retry_ts();
+        } else {
+            self.pending_sub.clear();
+            self.error = error;
         }
     }
     pub fn poll(&mut self) -> bool {
@@ -838,6 +861,14 @@ impl Session {
                     }
                     let alpha = self.st.has_alpha();
                     self.st.update(id, value);
+                    if id == 11 {
+                        // MPEG-4 ASP with reordered B pictures may require an
+                        // earlier I-frame than the indexed seek point.
+                        self.m.set(
+                            "hr-seek-demuxer-offset",
+                            &Value::Double(if self.st.codec == "mpeg4" { 0.5 } else { 0. }),
+                        );
+                    }
 
                     if self.ready && alpha != self.st.has_alpha() {
                         self.apply_background();
@@ -856,6 +887,17 @@ impl Session {
                     }
                 }
                 Event::PlaybackRestart => {
+                    if self.queue.current().is_some_and(engine::transport) {
+                        for id in [14usize, 18, 46, 47] {
+                            self.m.get(id as u64, OBS[id].0, OBS[id].1);
+                        }
+                    }
+                    if self.ready
+                        && let Some(pos) = self.ts_resume.take()
+                    {
+                        self.seek(pos);
+                        continue;
+                    }
                     #[cfg(test)]
                     {
                         self.restarts += 1;
@@ -870,7 +912,7 @@ impl Session {
                 }
                 Event::FileLoaded if self.loading => {
                     // A consecutive clip can have exactly the same timecode tag.
-                    for i in [14, 30] {
+                    for i in [14, 18, 30] {
                         let (name, kind) = OBS[i];
                         self.m.get(i as u64, name, kind);
                     }
@@ -890,24 +932,14 @@ impl Session {
                     error,
                     ..
                 } => {
-                    self.loading = false;
-                    self.ready = false;
-                    self.pending_sub.clear();
-                    if !self.ts_retry && self.queue.current().is_some_and(engine::transport) {
-                        self.retry_ts();
-                    } else {
-                        self.error = format!("无法播放 · {}", error.unwrap_or_default());
-                    }
+                    self.load_error(format!("无法播放 · {}", error.unwrap_or_default()));
                 }
                 Event::CommandReply {
                     id: 101,
                     error: Some(e),
                     ..
                 } => {
-                    self.loading = false;
-                    self.ready = false;
-                    self.pending_sub.clear();
-                    self.error = format!("无法打开 · {e}");
+                    self.load_error(format!("无法打开 · {e}"));
                 }
                 Event::CommandReply { error: Some(e), .. } => {
                     self.notice = Some(format!("操作失败 · {e}"))

@@ -57,9 +57,9 @@ pub fn ffmpeg() -> Option<PathBuf> {
     .find(|p| p.is_file())
 }
 pub fn command(file: &Path) -> io::Result<Command> {
-    decoder(file, "2")
+    decoder(file, "2", 0.)
 }
-fn decoder(file: &Path, threads: &str) -> io::Result<Command> {
+fn decoder(file: &Path, threads: &str, start: f64) -> io::Result<Command> {
     let mut c = Command::new(ffmpeg().ok_or_else(|| io::Error::other("找不到 ffmpeg.exe"))?);
     c.creation_flags(0x08004000)
         .stdin(Stdio::null())
@@ -76,9 +76,11 @@ fn decoder(file: &Path, threads: &str) -> io::Result<Command> {
             "1",
             "-protocol_whitelist",
             "file,pipe",
-            "-i",
-        ])
-        .arg(file);
+        ]);
+    if start > 0. {
+        c.args(["-ss", &format!("{start:.9}")]);
+    }
+    c.arg("-i").arg(file);
     Ok(c)
 }
 fn analyze_samples(samples: &[u8]) -> (Audio, [u8; 10]) {

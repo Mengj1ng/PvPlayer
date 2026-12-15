@@ -116,11 +116,37 @@ pub fn transport(path: &Path) -> bool {
     })
 }
 pub fn load(m: &Mpv, path: &Path, id: u64) {
-    if transport(path) {
-        m.command(id,&["loadfile",&path.to_string_lossy(),"replace","-1","demuxer-lavf-probesize=16777216,demuxer-lavf-analyzeduration=10,demuxer-lavf-o=scan_all_pmts=yes"]);
-        return;
+    load_video(m, path, id, false);
+}
+
+pub fn load_video(m: &Mpv, path: &Path, id: u64, software: bool) {
+    // Explicit software decoding must retain program discovery and the
+    // longer probe window. Keep all overrides local to this one file.
+    let mut opts = Vec::new();
+    if software {
+        opts.push("hwdec=no");
     }
-    m.command(id, &["loadfile", &path.to_string_lossy(), "replace"]);
+    if transport(path) {
+        opts.extend([
+            "demuxer-lavf-probesize=16777216",
+            "demuxer-lavf-analyzeduration=10",
+            "demuxer-lavf-o=scan_all_pmts=yes",
+        ]);
+    }
+    if opts.is_empty() {
+        m.command(id, &["loadfile", &path.to_string_lossy(), "replace"]);
+    } else {
+        m.command(
+            id,
+            &[
+                "loadfile",
+                &path.to_string_lossy(),
+                "replace",
+                "-1",
+                &opts.join(","),
+            ],
+        );
+    }
 }
 pub fn alpha_format(pix: &str) -> bool {
     let p = pix.to_ascii_lowercase();

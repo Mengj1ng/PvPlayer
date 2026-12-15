@@ -1,8 +1,9 @@
-//! Short SDR clips only. A partial index must never substitute the last frame
+//! SDR review clips. A partial index must never substitute the last frame
 //! written for a later timestamp. Publish complete JPEGs individually.
 use super::{Process, decoder};
 use crate::{Session, prefs};
 use std::{
+    collections::VecDeque,
     io::{self, BufRead, BufReader},
     path::Path,
     sync::{
@@ -15,7 +16,69 @@ use std::{
 const REST: Duration = Duration::from_millis(90);
 type Slot = OnceLock<Box<[u8]>>;
 
+const PAGES: usize = 4;
+const STILL: Duration = Duration::from_millis(140);
+
+// A memory budget is per decoder (including both active and retained pages).
+// Never run a whole second pass over a long clip or a 4K camera original.
+#[derive(Clone, Copy, PartialEq)]
+struct Plan {
+    fps: f64,
+    frames: usize,
+    paged: bool,
+    quality: usize,
+}
+impl Plan {
+    fn for_file(file: &Path, s: &crate::session::Status, quality: usize) -> Option<Self> {
+        let ext = file.extension()?.to_str()?;
+        if !["mp4", "mov", "m4v", "qt"]
+            .iter()
+            .any(|e| ext.eq_ignore_ascii_case(e))
+            || !(1.0..=86_400.).contains(&s.dur)
+            || !(1.0..=120.).contains(&s.fps)
+            || !(1..=8192).contains(&s.w)
+            || !(1..=8192).contains(&s.h)
+            || s.pix.is_empty()
+            || s.has_alpha()
+            || s.rotation != 0
+            || s.hdr() != "SDR"
+            || s.tracks
+                .iter()
+                .filter(|t| t.get("type").and_then(crate::Value::string) == Some("video"))
+                .count()
+                != 1
+        {
+            return None;
+        }
+        let frames = (s.dur * s.fps).round() as usize;
+        let paged =
+            s.dur > 300. || frames > 18_000 || s.w * s.h > 2560 * 1440 || s.bytes > 1_073_741_824;
+        Some(Self {
+            fps: s.fps,
+            frames,
+            paged,
+            quality,
+        })
+    }
+    fn range(self, t: f64) -> std::ops::Range<usize> {
+        if !self.paged {
+            return 0..self.frames;
+        }
+        let focus = ((t * self.fps).round() as usize).min(self.frames - 1);
+        let len = ((self.fps * 4.).round() as usize)
+            .clamp(1, 180)
+            .min(self.frames);
+        let start = focus.saturating_sub(len / 2).min(self.frames - len);
+        start..start + len
+    }
+    fn budget(self) -> usize {
+        [160, 256, 384][self.quality] * 1024 * 1024 / if self.paged { PAGES } else { 1 }
+    }
+}
+
 struct Buffer {
+    start: usize,
+    overflow: AtomicBool,
     fps: f64,
     slots: Box<[Slot]>,
     pause: AtomicBool,
@@ -25,6 +88,8 @@ impl Buffer {
     fn new(fps: f64, count: usize) -> Self {
         Self {
             fps,
+            start: 0,
+            overflow: AtomicBool::new(false),
             slots: (0..count).map(|_| Slot::new()).collect(),
             pause: AtomicBool::new(false),
             stop: AtomicBool::new(false),
@@ -35,9 +100,23 @@ impl Buffer {
         if !i.is_finite() || t < 0. {
             return None;
         }
-        self.slots.get(i as usize)?.get().map(Box::as_ref)
+        self.slots
+            .get((i as usize).checked_sub(self.start)?)?
+            .get()
+            .map(Box::as_ref)
     }
-    fn build(&self, file: &Path, quality: usize) -> io::Result<()> {
+    fn build(&self, file: &Path, plan: Plan) -> io::Result<()> {
+        let quality = plan.quality;
+        if self.stop.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        // Input seek uses integer microseconds. Stay just before the selected
+        // CFR frame so rounding cannot discard it for rates such as 24000/1001.
+        let cut = (self.start as f64 - 0.25).max(0.) / self.fps;
+        // Seek before the page for reordered GOPs. Trim on timestamps
+        // before rebasing, so missing preroll cannot shift slot zero.
+        let start = (cut - 1.).max(0.);
+        let trim = cut - start;
         // Rebase timestamps, then sample on the same grid as Status::snap.
         // For VFR this is a time preview, never the source of a release seek.
         // Size long clips for the fixed byte budget. Never drop alternate frames.
@@ -54,11 +133,11 @@ impl Buffer {
         ][quality][tier];
         let width = height * 16 / 9;
         let filter = format!(
-            "setpts=PTS-STARTPTS,fps={:.8}:start_time=0:round=near,scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic",
+            "trim=start={trim:.9},setpts=PTS-STARTPTS,fps={:.8}:start_time=0:round=near,scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic",
             self.fps
         );
         let mut p = Process(
-            decoder(file, "4")?
+            decoder(file, if plan.paged { "2" } else { "4" }, start)?
                 .args([
                     "-map",
                     "0:V:0",
@@ -66,6 +145,8 @@ impl Buffer {
                     "-sn",
                     "-vf",
                     &filter,
+                    "-frames:v",
+                    &self.slots.len().to_string(),
                     "-c:v",
                     "mjpeg",
                     "-q:v",
@@ -79,7 +160,7 @@ impl Buffer {
                 .spawn()?,
         );
         let mut input = BufReader::with_capacity(65536, p.0.stdout.take().unwrap());
-        let mut left = [160, 256, 384][quality] * 1024 * 1024;
+        let mut left = plan.budget();
         for slot in &self.slots {
             while self.pause.load(Ordering::Relaxed) && !self.stop.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(32));
@@ -89,7 +170,11 @@ impl Buffer {
             }
             let mut bytes = Vec::new();
             loop {
-                if input.read_until(0xd9, &mut bytes)? == 0 || bytes.len() > left.min(4_000_000) {
+                if input.read_until(0xd9, &mut bytes)? == 0 {
+                    return Ok(());
+                }
+                if bytes.len() > left.min(4_000_000) {
+                    self.overflow.store(true, Ordering::Release);
                     return Ok(());
                 }
                 if bytes.ends_with(&[0xff, 0xd9]) {
@@ -145,6 +230,12 @@ impl Handoff {
 #[derive(Default)]
 pub struct Quick {
     buffer: Option<Arc<Buffer>>,
+    recent: VecDeque<Arc<Buffer>>,
+    plan: Option<Plan>,
+    focus: Option<(usize, Instant)>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    exhausted: bool,
+    failed: bool,
     pointer: Option<(f64, Instant)>,
     shown: Option<f64>,
     handoff: Handoff,
@@ -158,7 +249,78 @@ impl Drop for Quick {
 }
 impl Quick {
     pub fn at(&self, t: f64) -> Option<&[u8]> {
-        self.buffer.as_ref()?.get(t)
+        if self.failed {
+            return None;
+        }
+        self.buffer
+            .as_ref()?
+            .get(t)
+            .or_else(|| self.recent.iter().find_map(|b| b.get(t)))
+    }
+    fn fill(&mut self, path: &Path, plan: Plan, at: f64, paused: bool, available: bool) {
+        // Reads are lock-free. Only the UI rotates complete windows, and
+        // never while either side of a paired seek still needs its image.
+        if let Some(b) = &self.buffer {
+            if plan.paged && !paused && self.worker.as_ref().is_some_and(|w| !w.is_finished()) {
+                b.stop.store(true, Ordering::Release);
+            }
+            b.pause.store(!available, Ordering::Relaxed);
+            if !plan.paged {
+                return;
+            }
+        }
+        if !available || self.failed || self.visible() || (plan.paged && !paused) {
+            self.focus = None;
+            return;
+        }
+        if plan.paged {
+            let pos = (at * plan.fps).round() as usize;
+            let now = Instant::now();
+            if self.focus.is_none_or(|(last, _)| last != pos) {
+                self.focus = Some((pos, now));
+                return;
+            }
+            if self
+                .focus
+                .is_some_and(|(_, since)| now.duration_since(since) < STILL)
+                || self.worker.as_ref().is_some_and(|w| !w.is_finished())
+                || self.at(at).is_some()
+            {
+                return;
+            }
+        }
+        let range = plan.range(at);
+        // A decoder failure or a short audio tail must not trigger a process
+        // loop. Interrupted jobs are eligible again at the next stable pause.
+        if self
+            .buffer
+            .as_ref()
+            .is_some_and(|b| b.start == range.start && !b.stop.load(Ordering::Acquire))
+        {
+            return;
+        }
+        if let Some(old) = self.buffer.take()
+            && old.start != range.start
+        {
+            if self.recent.len() >= PAGES - 1 {
+                self.recent.pop_front();
+            }
+            self.recent.push_back(old);
+        }
+        let mut page = Buffer::new(plan.fps, range.len());
+        page.start = range.start;
+        let b = Arc::new(page);
+        self.buffer = Some(b.clone());
+        let file = path.to_owned();
+        self.worker = std::thread::Builder::new()
+            .name("timeline-preview".into())
+            .spawn(move || {
+                if file.is_file() {
+                    let _ = b.build(&file, plan);
+                }
+            })
+            .ok();
+        self.failed = self.worker.is_none();
     }
     pub fn active(&self) -> bool {
         self.buffer.is_some()
@@ -168,10 +330,11 @@ impl Quick {
     }
     pub fn frame(&self) -> Option<(f64, &[u8])> {
         let t = self.shown?;
-        Some((t, self.buffer.as_ref()?.get(t)?))
+        Some((t, self.at(t)?))
     }
     pub fn discard_frame(&mut self) {
         // Do not restart a failing decoder on every paint.
+        self.failed = true;
         if let Some(b) = &self.buffer {
             b.stop.store(true, Ordering::Relaxed);
         }
@@ -193,9 +356,9 @@ impl Quick {
     // Once the pointer rests, keep the preview in place until the exact
     // source request completes. An exact request is never satisfied by JPEG.
     pub fn follow(&mut self, t: f64, now: Instant) -> bool {
-        let Some(b) = &self.buffer else {
+        if self.buffer.is_none() {
             return false;
-        };
+        }
         if self.pointer.is_none_or(|(last, _)| last != t) {
             self.handoff = Handoff::default();
             self.pointer = Some((t, now));
@@ -207,7 +370,7 @@ impl Quick {
         {
             return false;
         }
-        if b.stop.load(Ordering::Relaxed) || b.get(t).is_none() {
+        if self.at(t).is_none() {
             return false;
         }
         self.shown = Some(t);
@@ -217,7 +380,7 @@ impl Quick {
 impl Session {
     pub fn quick_tick(&mut self, c: prefs::Prefs, enabled: bool, secondary_ready: bool) {
         let st = &self.st;
-        let file = self.queue.current().filter(|file| {
+        let file = self.queue.current().filter(|_| {
             enabled
                 && self.ready
                 && self.seq.is_none()
@@ -227,76 +390,61 @@ impl Session {
                 && !c.flag(prefs::rotate)
                 && !c.flag(prefs::video_zoom)
                 && !c.flag(prefs::pan_fit)
-                && file
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))
-                && (4.0..=300.).contains(&st.dur)
-                && (1.0..=120.).contains(&st.fps)
-                && st.dur * st.fps <= 18000.
-                && st.w > 0
-                && st.h > 0
-                && st.w.max(st.h) <= 4096
-                && st.hdr() == "SDR"
-                && !st.has_alpha()
-                && st.rotation == 0
-                && st
-                    .tracks
-                    .iter()
-                    .filter(|t| t.get("type").and_then(crate::Value::string) == Some("video"))
-                    .count()
-                    == 1
         });
-        let Some(path) = file else {
-            if self.quick.active() {
+        let Some((path, mut plan)) =
+            file.and_then(|p| Plan::for_file(p, st, c[prefs::fast_quality]).map(|plan| (p, plan)))
+        else {
+            if self.quick.plan.is_some() {
                 self.quick = Quick::default();
             }
             return;
         };
-        if self
-            .quick
-            .buffer
-            .as_ref()
-            .is_some_and(|b| b.fps != st.fps || b.slots.len() != (st.dur * st.fps).round() as usize)
+        let ready = self.settled() && !st.seeking && !self.limit_preview();
+        // Switch to bounded on-demand windows when an unusually complex
+        // short clip exhausts its byte budget. Never evict a visible frame.
+        if !plan.paged
+            && !self.quick.exhausted
+            && st.pause
+            && ready
+            && !self.scrubbing
+            && !self.quick.visible()
+            && self
+                .quick
+                .buffer
+                .as_ref()
+                .is_some_and(|b| b.overflow.load(Ordering::Acquire) && b.get(st.time()).is_none())
         {
-            self.quick = Quick::default();
+            self.quick.exhausted = true;
         }
-        if let Some(b) = &self.quick.buffer {
-            b.pause.store(self.limit_preview(), Ordering::Relaxed);
-            if let Some(t) = self.quick.shown {
-                if !self.settled()
-                    || !secondary_ready
-                    || st.seeking
-                    || (self.scrubbing && self.drag_target() != Some(t))
+        plan.paged |= self.quick.exhausted;
+        if self.quick.plan != Some(plan) {
+            let exhausted = self.quick.exhausted;
+            self.quick = Quick::default();
+            self.quick.plan = Some(plan);
+            self.quick.exhausted = exhausted;
+        }
+        self.quick
+            .fill(path, plan, st.time(), st.pause, ready && !self.scrubbing);
+        if let Some(t) = self.quick.shown {
+            if !self.settled()
+                || !secondary_ready
+                || st.seeking
+                || (self.scrubbing && self.drag_target() != Some(t))
+            {
+                self.quick.handoff = Handoff::default();
+            } else {
+                let delta = st.time() - t;
+                let at_target = st.eof
+                    || delta.abs() * st.fps < 0.55
+                    || !st.pause && (0.0..0.25).contains(&delta);
+                if self
+                    .quick
+                    .handoff
+                    .complete(Instant::now(), at_target, refresh())
                 {
-                    self.quick.handoff = Handoff::default();
-                } else {
-                    let delta = st.time() - t;
-                    let at_target = st.eof
-                        || delta.abs() * st.fps < 0.55
-                        || !st.pause && (0.0..0.25).contains(&delta);
-                    if self
-                        .quick
-                        .handoff
-                        .complete(Instant::now(), at_target, refresh())
-                    {
-                        self.quick.shown = None;
-                    }
+                    self.quick.shown = None;
                 }
             }
-        } else if self.settled() && !self.limit_preview() {
-            let buffer = Arc::new(Buffer::new(st.fps, (st.dur * st.fps).round() as usize));
-            let file = path.to_owned();
-            let quality = c[prefs::fast_quality];
-            self.quick.buffer = Some(buffer.clone());
-            // Missing or incompatible FFmpeg leaves empty slots. The normal
-            // player handles every miss without waiting for the worker.
-            let _ = std::thread::Builder::new()
-                .name("mp4-preview".into())
-                .spawn(move || {
-                    if file.is_file() {
-                        let _ = buffer.build(&file, quality);
-                    }
-                });
         }
     }
 }
@@ -306,7 +454,66 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
+    #[test]
+    fn eligibility_keeps_alpha_hdr_and_ambiguous_tracks_on_the_original() {
+        use crate::Value;
+        let video = Value::Map(vec![("type".into(), Value::Str("video".into()))]);
+        let mut s = crate::session::Status {
+            w: 1920,
+            h: 1080,
+            dur: 16.,
+            fps: 60.,
+            pix: "yuv420p".into(),
+            gamma: "bt.1886".into(),
+            tracks: vec![video.clone()],
+            ..Default::default()
+        };
+        let eligible =
+            |name: &str, s: &crate::session::Status| Plan::for_file(Path::new(name), s, 1);
+        for name in ["a.MOV", "a.mov", "a.m4v", "a.mp4", "a.Qt"] {
+            assert!(!eligible(name, &s).unwrap().paged);
+        }
+        assert!(eligible("a.ts", &s).is_none());
+        s.dur = 321.;
+        assert!(eligible("a.mp4", &s).unwrap().paged);
+        s.dur = 16.;
+        s.w = 3840;
+        s.h = 2160;
+        assert!(eligible("a.MOV", &s).unwrap().paged);
+        for gamma in ["pq", "hlg", ""] {
+            s.gamma = gamma.into();
+            assert!(eligible("a.mp4", &s).is_none());
+        }
+        s.gamma = "bt.1886".into();
+        s.pix = "yuva444p12le".into();
+        assert!(eligible("a.mov", &s).is_none());
+        s.pix = "yuv420p".into();
+        s.tracks.push(video);
+        assert!(eligible("a.mov", &s).is_none());
+    }
+
     proptest! {
+        #[test]
+        fn window_is_bounded_and_never_maps_a_neighbour(
+            samples in 1usize..10_368_001,
+            focus in 0usize..10_368_001,
+            fps in prop::sample::select(vec![1.,24.,24000./1001.,60.,60000./1001.,120.]),
+            quality in 0usize..3
+        ){
+            let plan=Plan{fps,frames:samples,paged:true,quality};
+            let i=focus%samples;
+            let span=plan.range(i as f64/fps);
+            prop_assert!(span.contains(&i) && span.len()<=180 && span.end<=samples);
+            prop_assert_eq!(PAGES*plan.budget(),[160usize,256,384][quality]*1024*1024);
+            let mut page=Buffer::new(fps,span.len());
+            page.start=span.start;
+            page.slots[i-span.start].set(vec![5].into_boxed_slice()).unwrap();
+            prop_assert_eq!(page.get(i as f64/fps),Some(&[5u8][..]));
+            for j in [i as f64-1.,i as f64+1.,span.start as f64-1.,span.end as f64] {
+                prop_assert!(page.get(j/fps).is_none());
+            }
+        }
+
         #[test]
         fn partial_cache_never_substitutes_an_adjacent_frame(
             fps in prop::sample::select(vec![24., 24000./1001., 60., 60000./1001., 120.]),

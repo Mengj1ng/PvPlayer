@@ -708,7 +708,7 @@ RGB 分量	RGB parade	RGB パレード	RGB 퍼레이드
 测试片目录	chart folder	テストフォルダー	테스트 폴더
 独立	Float	分離	분리
 监看窗口创建失败	Couldn’t open monitor window	モニターウィンドウを開けません	모니터 창을 열 수 없습니다
-MP4 快速拖动	Fast MP4 scrubbing	MP4 高速スクラブ	MP4 빠른 탐색
+MP4 / MOV 快速拖动	Fast MP4 / MOV scrubbing	MP4 / MOV 高速スクラブ	MP4 / MOV 빠른 탐색
 短片预览最多使用 160 MB，需 FFmpeg	Short clips · up to 160 MB · FFmpeg	短い動画向け・最大 160 MB・要 FFmpeg	짧은 영상 · 최대 160 MB · FFmpeg 필요
 同目录视频	Nearby videos	同じフォルダーの動画	같은 폴더 동영상
 单独打开时按文件名及版本号归组	Group versions when opening one file	単体で開く際に同名と版をまとめる	한 파일을 열 때 버전별로 묶기
@@ -737,7 +737,7 @@ MP4 快速拖动	Fast MP4 scrubbing	MP4 高速スクラブ	MP4 빠른 탐색
 仅在本机保存最近文件的进度	Store recent positions locally	最近の再生位置をローカル保存	최근 위치를 로컬에 저장
 跟随重新渲染	Watch for renders	再レンダリングを検知	재렌더링 감지
 检测到当前素材更新时恢复到同一位置	Reload changed files at the same time	更新後に同じ位置から再開	변경 후 같은 위치에서 다시 열기
-短片后台逐帧生成，松手精确回到原片	Short clips · exact seek on release	短い動画 · 離すと元映像へ	짧은 영상 · 놓으면 원본 복원
+长片和超高清暂停后缓存局部，松手回到原片	Long or UHD clips cache locally on pause · release for original	長尺・UHD は一時停止時に周辺をキャッシュ、離すと元映像へ	긴 영상과 UHD는 일시 정지 시 주변 캐시 · 놓으면 원본 복원
 从 GitHub 公开发行页读取版本信息	Check public GitHub releases	GitHub の公開リリースを確認	GitHub 공개 릴리스 확인
 替换播放	Replace	再生を切り替え	재생 교체
 将文件作为主画面 A	Open as the main clip	メイン映像 A として開く	메인 영상 A로 열기

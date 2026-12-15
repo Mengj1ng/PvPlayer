@@ -48,14 +48,18 @@ fn wait_for(app: &mut App, done: impl Fn(&App) -> bool) {
         }
         assert!(
             start.elapsed().as_secs() < 6,
-            "timeout: {} {} ready {} pause {} time {} eof {} alpha {}",
+            "timeout: {} {} ready {} pause {} time {} eof {} alpha {} hz {} edition {} seeking {} settled {}",
             app.session.title,
             app.session.error,
             app.session.ready,
             app.session.st.pause,
             app.session.st.pos,
             app.session.st.eof,
-            app.session.st.pix
+            app.session.st.pix,
+            app.session.st.hz,
+            app.session.st.edition,
+            app.session.st.seeking,
+            app.session.settled()
         );
         std::thread::sleep(Duration::from_millis(interval));
     }
@@ -1003,7 +1007,125 @@ fn drag_bench(app: &mut App, file: &str) {
     }
 }
 
+// Exercise the same UI event path with a real multi-program TS, then a
+// 23.976 fps clip whose grey level encodes its frame number modulo 16.
+fn check_rescan(app: &mut App) {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("samples/extra");
+    let file = dir.join("programs.ts");
+    if !file.is_file() {
+        return;
+    }
+    let software = app.session.software;
+    let pause = app.session.pause_on_start;
+    app.session.software = true;
+    app.session.pause_on_start = true;
+    app.session.open(vec![file]);
+    wait_for(app, |a| {
+        a.session.ready
+            && a.session.settled()
+            && a.session.st.editions.len() == 2
+            && a.session.st.pause
+    });
+    eprintln!(
+        "TS start hz={} codec={}",
+        app.session.st.hz, app.session.st.audio
+    );
+    app.action(Program(1));
+    wait_for(app, |a| a.session.st.edition == 1 && !a.session.st.seeking);
+    app.session.seek(1.2);
+    wait_for(app, |a| {
+        a.session.settled() && (a.session.st.time() - 1.2).abs() < 0.05
+    });
+    let t = app.session.st.time();
+    eprintln!(
+        "TS switched hz={} codec={}",
+        app.session.st.hz, app.session.st.audio
+    );
+    app.action(TsRetry);
+    assert!(!app.session.ready);
+    wait_for(app, |a| {
+        a.session.ready
+            && a.session.settled()
+            && !a.session.st.seeking
+            && a.session.st.hz == 48000
+            && (a.session.st.time() - t).abs() < 0.05
+            && a.session.st.w > 0
+    });
+    let st = &app.session.st;
+    eprintln!(
+        "TS rescan t={t:.4} after={:.4} edition={} pause={} audio={}",
+        st.time(),
+        st.edition,
+        st.pause,
+        st.hz
+    );
+    assert!(st.pause && st.edition == 1 && (st.time() - t).abs() < 0.05);
+    app.session.stop();
+    app.session.software = software;
+    app.session.pause_on_start = pause;
+}
+
+fn check_local_cache(app: &mut App, file: PathBuf) {
+    use zune_jpeg::{JpegDecoder, zune_core::bytestream::ZCursor};
+    app.session.pause_on_start = false;
+    app.session.open(vec![file]);
+    wait_for(app, |a| {
+        a.session.settled() && a.session.st.time() > 0.25 && a.session.st.dur > 300.
+    });
+    assert!(!app.session.quick.active());
+    app.action(Play);
+    wait_for(app, |a| a.session.st.pause);
+    let fps = app.session.st.fps;
+    eprintln!("CACHE codec={}", app.session.st.codec);
+    let mut checked = 0;
+    for n in [0usize, 5000, 303, 7000, 2500, 5011, 7666] {
+        let t = n as f64 / fps;
+        app.session.seek(t);
+        wait_for(app, |a| {
+            a.session.settled()
+                && (a.session.st.time() - t).abs() * fps < 0.5
+                && a.session.quick.at(t).is_some()
+        });
+        let next = (n + 5) as f64 / fps;
+        wait_for(app, |a| a.session.quick.at(next).is_some());
+        for j in n..=n + 5 {
+            let jpeg = app.session.quick.at(j as f64 / fps).unwrap();
+            let image = JpegDecoder::new(ZCursor::new(jpeg)).decode().unwrap();
+            let expected = ((j % 16) * 14 * 255 / 219) as i32;
+            assert!(
+                (i32::from(image[0]) - expected).abs() <= 4,
+                "frame {j}, got {}, expected {expected}",
+                image[0]
+            );
+            checked += 1;
+        }
+        app.session.begin_drag();
+        app.session.scrub(next, false);
+        assert!(app.session.quick.visible());
+        eprintln!(
+            "LONG n={n} pts={} fps={fps} next={next}",
+            app.session.st.time()
+        );
+        app.session.finish_drag(Some(next));
+        wait_for(app, |a| {
+            a.session.settled()
+                && (a.session.st.time() - next).abs() * fps < 0.5
+                && !a.session.quick.visible()
+        });
+    }
+    assert!(app.session.quick.at(0.).is_none());
+    app.session.stop();
+    assert!(!app.session.quick.active());
+    eprintln!(
+        "LONG verified {checked} individual input frame IDs, eviction and seven exact releases"
+    );
+}
+
 fn motion_bench(app: &mut App) {
+    if let Some(file) = std::env::var_os("PV_LONG_SCRUB") {
+        check_rescan(app);
+        return check_local_cache(app, PathBuf::from(file));
+    }
     if let Ok(file) = std::env::var("PV_DRAG_TEST") {
         return drag_bench(app, &file);
     }
@@ -1831,6 +1953,7 @@ fn run_hidden(reference: Option<PathBuf>) {
         ReleaseDC(hwnd, dc);
         app.hide_preview();
         if std::env::var_os("MPLAYER_EXTRA").is_some() {
+            check_rescan(&mut app);
             app.session.open(vec![dir.join("extra/prores422.mov")]);
             wait_for(&mut app, |a| {
                 a.session.ready

@@ -180,7 +180,7 @@ settings! {
     remember_layout,0,"记住工作区","恢复窗口位置及监看、响度面板",&[],1;
     resume_file,2,"记住播放位置","仅在本机保存最近文件的进度",&[],0;
     follow_file,10,"跟随重新渲染","检测到当前素材更新时恢复到同一位置",&[],0;
-    quick_mp4,3,"MP4 快速拖动","短片后台逐帧生成，松手精确回到原片",&[],1;
+    quick_mp4,3,"MP4 / MOV 快速拖动","长片和超高清暂停后缓存局部，松手回到原片",&[],1;
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Prefs([usize; FIELDS.len()], u64, [u8; 12], i32);
