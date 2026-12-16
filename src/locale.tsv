@@ -749,7 +749,6 @@ MP4 / MOV 快速拖动	Fast MP4 / MOV scrubbing	MP4 / MOV 高速スクラブ	MP4
 兼容模式	Compatibility	互換モード	호환 모드
 重新扫描	Rescan	再スキャン	다시 검색
 从播放列表选 B	Choose B from playlist	プレイリストから B を選択	재생 목록에서 B 선택
-扫描黑帧、闪帧与定格	Scan for black, flash and frozen frames	黒・フラッシュ・静止を検出	검정·섬광·정지 프레임 검색
 素材质检	Quality check	素材チェック	소재 검사
 停止扫描	Stop scanning	スキャン停止	검사 중지
 画面缩放与平移	Zoom and pan	拡大と移動	확대 및 이동
@@ -760,7 +759,6 @@ MP4 / MOV 快速拖动	Fast MP4 / MOV scrubbing	MP4 / MOV 高速スクラブ	MP4
 测量最近音峰与当前帧的间隔	Measure offset to local peak	近くのピークとの間隔を測定	주변 피크와 시간차 측정
 复制当前画面	Copy frame	フレームをコピー	프레임 복사
 搜索名称	Search by name	名前で検索	이름 검색
-疑似定格	Possible freeze	静止の候補	정지 의심
 疑似单帧闪变	Possible flash	フラッシュの候補	섬광 의심
 黑帧开始	Black frames	黒フレーム開始	검정 프레임 시작
 线性输入原色	Linear primaries	リニア入力の原色	선형 입력 원색
@@ -804,7 +802,7 @@ MP4 / MOV 快速拖动	Fast MP4 / MOV scrubbing	MP4 / MOV 高速スクラブ	MP4
 暂停 / 继续	Pause / resume	一時停止 / 再開	일시 중지 / 계속
 取消扫描	Cancel scan	スキャン中止	검사 취소
 选择素材或扫描整个播放列表	Scan a clip or the whole playlist	素材かプレイリストをチェック	소재 또는 재생 목록 선택
-黑帧、闪帧和定格检测	Black, flash and freeze detection	黒・フラッシュ・静止の検出	검은 프레임, 섬광, 정지 검사
+黑帧与单帧闪变检测	Black frames and single-frame flashes	黒フレームと単一フレームの点滅	검은 프레임 및 단일 프레임 섬광
 已复核	Reviewed	確認済み	확인됨
 已核	Done	済み	완료
 复核	Check	確認	확인
@@ -817,7 +815,6 @@ MP4 / MOV 快速拖动	Fast MP4 / MOV scrubbing	MP4 / MOV 高速スクラブ	MP4
 解码失败	Decode error	デコード失敗	디코딩 실패
 优先播放	Yielding	再生優先	재생 우선
 跳过 · 非视频	Skipped	対象外	건너뜀
-疑似定格 ≥ 0.5 s	Freeze ≥ 0.5 s	静止 ≥ 0.5 秒	정지 ≥ 0.5초
 Esc 键行为	Esc action	Esc キーの動作	Esc 키 동작
 智能关闭会先收起面板、退出对比或全屏	Close panels and exit comparison or fullscreen first	パネル、比較、全画面から順に戻る	패널, 비교, 전체 화면부터 닫기
 智能关闭	Smart close	スマート終了	스마트 닫기
@@ -835,3 +832,24 @@ Esc 键行为	Esc action	Esc キーの動作	Esc 키 동작
 上一个待复核点	Previous unchecked	前の未確認箇所	이전 미확인 지점
 下一个待复核点	Next unchecked	次の未確認箇所	다음 미확인 지점
 没有待复核的候选	No pending issues	未確認の候補なし	미확인 후보 없음
+标记区间	Range	区間指定	구간 표시
+待处理	Open	未対応	대기 중
+已解决	Resolved	解決済み	해결됨
+全部	All	すべて	전체
+结束	End	終了	종료
+编辑	Edit	編集	편집
+循环	Loop	ループ	반복
+停止	Stop	停止	정지
+本地保存	Save locally	端末に保存	로컬 저장
+全部已解决	All resolved	すべて解決済み	모두 해결됨
+按 N 批注 · Ctrl 拖框标记	N to comment · Ctrl+drag to mark	N で注釈 · Ctrl で範囲選択	N 메모 · Ctrl 드래그로 표시
+区域	Region	領域	영역
+区域批注	Area note	領域注釈	영역 메모
+结束时码	End TC	終了時刻	종료 시간
+处理状态	Status	状態	상태
+批注面板	Review notes	注釈パネル	검토 메모
+结束区间并批注	End range and comment	区間終了・注釈	구간 종료 및 메모
+标记区间起点	Mark start of range	区間開始	구간 시작
+移至结束帧再按	Move to the last frame and press	終了フレームで押す	끝 프레임에서 누르기
+起点	Start	開始	시작
+区间	Range	区間	구간

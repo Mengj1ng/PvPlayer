@@ -96,6 +96,14 @@ fn fit(R(x, y, w, h): R, t: &session::Status) -> R {
     R(x + (w - rw) / 2, y + (h - rh) / 2, rw, rh)
 }
 fn guides(R(x, y, w, h): R, style: usize) -> Vec<R> {
+    if style == 8 {
+        return vec![
+            R(x, y, w, 2),
+            R(x, y + h - 2, w, 2),
+            R(x, y, 2, h),
+            R(x + w - 2, y, 2, h),
+        ];
+    }
     let mut list = Vec::new();
     if style & 1 != 0 {
         for d in [20, 10] {
@@ -204,6 +212,7 @@ impl App {
     }
     pub fn display_tick(&mut self, dirty: bool, chart_changed: bool) {
         let new_diff = self.delta();
+        let annotation = self.note_box();
         let d = &mut self.displays;
         if dirty || chart_changed {
             d.scopes.redraw();
@@ -222,6 +231,8 @@ impl App {
         let diff = !d.diff.is_empty() && !s.scrubbing;
         let style = if diff || preview {
             4
+        } else if annotation.is_some() {
+            8
         } else if self.compare.is_none() {
             self.prefs[prefs::guides]
         } else {
@@ -238,7 +249,7 @@ impl App {
         let R(x, y, w, h) = self.v.viewport();
         let px = |v| (v as f32 * self.v.scale).round() as i32;
         let area = R(px(x), px(y), px(w), px(h));
-        let bounds = fit(R(0, 0, area.2, area.3), &s.st);
+        let bounds = annotation.unwrap_or_else(|| fit(R(0, 0, area.2, area.3), &s.st));
         let key = (area, style, bounds);
         unsafe {
             if d.plane.is_null() {
@@ -296,7 +307,7 @@ impl App {
             return false;
         };
         if style != 4 {
-            c.rect(area, 0xbfc6cf);
+            c.rect(area, if style == 8 { 0x67d7ef } else { 0xbfc6cf });
             return true;
         }
         if let Some((t, jpeg)) = s.quick.frame() {

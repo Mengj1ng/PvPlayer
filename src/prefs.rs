@@ -479,6 +479,15 @@ impl App {
             }
         }
     }
+    pub fn persist_notes_choice(&mut self) {
+        if !cfg!(test) {
+            let mut saved = Prefs::read();
+            saved[remember] = self.prefs[remember];
+            if let Err(e) = saved.save() {
+                self.session.notice = Some(format!("保存失败 {e}"));
+            }
+        }
+    }
     pub fn apply_prefs(&mut self, cfg: Prefs, first: bool) {
         let old = self.prefs;
         locale::select(cfg[language]);

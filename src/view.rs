@@ -42,6 +42,14 @@ pub enum Action {
     Zoom(usize),
     CopyFrame,
     QualityPanel,
+    NotesPanel,
+    NoteRange,
+    EditNote(u64),
+    ToggleNote(u64),
+    LoopNote(u64),
+    StepNote(bool),
+    FilterNotes,
+    RememberNotes,
     BatchQc,
     PauseQc,
     CancelQc,
@@ -125,6 +133,7 @@ pub enum Panel {
     Queue,
     Media,
     Quality,
+    Notes,
 }
 #[derive(Default)]
 pub struct View {
@@ -167,6 +176,8 @@ pub struct View {
     pub maximized: bool,
     pub panel: Panel,
     pub offset: usize,
+    pub note_offset: usize,
+    pub pending_only: bool,
     pub mouse: (i32, i32),
     pub drag: Action,
     pub seek: f64,
@@ -219,7 +230,7 @@ impl View {
     pub fn side(&self) -> i32 {
         match self.panel {
             Panel::None => 0,
-            Panel::Queue | Panel::Media | Panel::Quality => {
+            Panel::Queue | Panel::Media | Panel::Quality | Panel::Notes => {
                 if self.panel_width > 0 {
                     self.panel_width.min(self.w / 2)
                 } else {
@@ -734,13 +745,17 @@ impl View {
                 vh
             };
             c.rect(R(vw, top, sw, vh), c.p.floor);
-            let tw = (sw - 62) / 3;
+            let tw = (sw - 62) / 4;
             let selected = match self.panel {
+                Panel::Notes => 3,
                 Panel::Quality => 2,
                 Panel::Media => 1,
                 _ => 0,
             };
-            for (i, act) in [List, Info, QualityPanel].into_iter().enumerate() {
+            for (i, act) in [List, Info, QualityPanel, NotesPanel]
+                .into_iter()
+                .enumerate()
+            {
                 let r = R(vw + 10 + tw * i as i32, top + 4, tw, 40);
                 self.hits.push((r, act));
                 let sel = i as i32 == selected;
@@ -751,6 +766,7 @@ impl View {
                         (0, true) => "列表".into(),
                         (1, false) => "媒体信息".into(),
                         (1, true) => "信息".into(),
+                        (3, _) => "批注".into(),
                         (_, false) => "素材质检".into(),
                         _ => "质检".into(),
                     },
@@ -875,6 +891,8 @@ impl View {
                         / (count - visible) as i64) as i32;
                     c.pill(R(w - 6, top + 87 + offset, 3, grip), c.p.faint);
                 }
+            } else if self.panel == Panel::Notes {
+                self.review_panel(c, s, R(vw, top + 54, sw, vh - 54));
             } else if self.panel == Panel::Quality {
                 qc.paint(self, c, R(vw, top + 54, sw, vh - 54));
             } else {
@@ -1170,7 +1188,13 @@ impl View {
         {
             for note in &s.notes.items {
                 let x = pad + (tc.seconds(note.frame) / t.dur * len as f64).round() as i32;
-                c.round(R(x - 3, y + 7, 6, 10), 3, c.p.mint);
+                let color = if note.done { c.p.faint } else { c.p.mint };
+                if note.end > note.frame {
+                    let end =
+                        pad + (tc.seconds(note.end).min(t.dur) / t.dur * len as f64).round() as i32;
+                    c.rect(R(x, y + 10, (end - x).max(1), 2), color);
+                }
+                c.round(R(x - 3, y + 7, 6, 10), 3, color);
                 let r = R(x - 6, y + 5, 12, 15);
                 self.hits.push((r, NoteAt(note.frame)));
                 if r.hit(self.mouse) {
@@ -1545,4 +1569,141 @@ fn neighbouring_hints_and_idle_repaint_are_bounded() {
     assert!(view.animate());
     assert!(!view.animate());
     assert!(theme::feedback_exit(0.5) > 0.90);
+}
+
+impl View {
+    fn review_panel(&mut self, c: &Canvas, s: &Session, R(x, y, w, h): R) {
+        let book = &s.notes;
+        let count = book.items.len();
+        let pending = book.filtered(true).count();
+        let visible = if self.pending_only { pending } else { count };
+        let span = book
+            .start
+            .map_or_else(|| "标记区间".to_string(), |f| format!("结束 #{f}"));
+        let cells = [
+            (AddNote, "帧批注", false),
+            (NoteRange, &span, book.start.is_some()),
+            (
+                FilterNotes,
+                if self.pending_only {
+                    "待处理"
+                } else {
+                    "全部"
+                },
+                self.pending_only,
+            ),
+        ];
+        let bw = (w - 24) / 3;
+        for (i, (action, title, active)) in cells.into_iter().enumerate() {
+            let r = R(x + 8 + i as i32 * (bw + 4), y, bw, 28);
+            c.round(r, 5, c.p.layer);
+            let col = if s.ready {
+                self.button(c, r, action, active)
+            } else {
+                c.p.faint
+            };
+            c.text(r, title, 12, col, true);
+        }
+        if h < 72 {
+            return;
+        }
+        let stats = format!("待处理 {pending}   ·   已解决 {}", count - pending);
+        c.text(R(x + 12, y + 34, w - 90, 24), &stats, 12, c.p.dim, false);
+        for (i, next) in [false, true].into_iter().enumerate() {
+            let r = R(x + w - 74 + i as i32 * 34, y + 34, 30, 24);
+            let col = if visible > 0 {
+                self.button(c, r, StepNote(next), false)
+            } else {
+                c.p.faint
+            };
+            c.text(r, if next { "↓" } else { "↑" }, 14, col, true);
+        }
+        let rows = ((h - 108) / 64).max(0) as usize;
+        self.note_offset = self.note_offset.min(visible.saturating_sub(rows));
+        let Some(tc) = s.st.timeline().filter(|_| s.ready) else {
+            return;
+        };
+        let frame = tc.frame(s.st.time());
+        if visible == 0 && rows > 0 {
+            c.text(
+                R(x + 8, y + 74, w - 16, 28),
+                if count == 0 {
+                    "按 N 批注 · Ctrl 拖框标记"
+                } else {
+                    "全部已解决"
+                },
+                14,
+                c.p.dim,
+                true,
+            );
+        }
+        for (i, n) in book
+            .filtered(self.pending_only)
+            .skip(self.note_offset)
+            .take(rows)
+            .enumerate()
+        {
+            let r = R(x + 8, y + 64 + i as i32 * 64, w - 16, 60);
+            let current = (n.frame..=n.end).contains(&frame);
+            c.round(r, 6, if current { c.p.active } else { c.p.layer });
+            let left = R(r.0, r.1, r.2 - 78, r.3);
+            let col = self.button(c, left, NoteAt(n.frame), current);
+            let stamp = |f| tc.relative().format(tc.seconds(f));
+            let time = if n.frame == n.end {
+                format!("{}   #{}", stamp(n.frame), n.frame)
+            } else if w < 290 {
+                format!("#{} – #{}", n.frame, n.end)
+            } else {
+                format!("{} – {}", stamp(n.frame), stamp(n.end))
+            };
+            c.mono(
+                R(left.0 + 9, left.1 + 5, left.2 - 14, 20),
+                &time,
+                12,
+                if n.done { c.p.dim } else { c.p.mint },
+                false,
+            );
+            c.raw_text(
+                R(left.0 + 9, left.1 + 26, left.2 - 14, 27),
+                &n.text,
+                13,
+                col,
+                false,
+            );
+            let r = R(r.0 + r.2 - 75, r.1 + 4, 70, 24);
+            let ink = self.button(c, r, ToggleNote(n.frame), n.done);
+            c.text(r, n.status(), 12, ink, true);
+            let range = n.end > n.frame;
+            let edit = R(r.0, r.1 + 26, if range { 34 } else { 70 }, 24);
+            let ink = self.button(c, edit, EditNote(n.frame), false);
+            c.text(edit, "编辑", 11, ink, true);
+            if range {
+                let r = R(edit.0 + 36, edit.1, 34, 24);
+                let looping = s.st.a.zip(s.st.b).is_some_and(|(a, b)| {
+                    tc.frame(a) == n.frame && tc.frame(b) == n.end.saturating_add(1)
+                });
+                let col = self.button(c, r, LoopNote(n.frame), looping);
+                c.text(r, if looping { "停止" } else { "循环" }, 11, col, true);
+            }
+        }
+        if h >= 108 {
+            for (i, (a, t)) in [
+                (SaveNotes, "CSV"),
+                (SaveReport, "HTML"),
+                (RememberNotes, "本地保存"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let r = R(x + 8 + i as i32 * (bw + 4), y + h - 36, bw, 28);
+                c.round(r, 5, c.p.layer);
+                let ink = if count > 0 || a == RememberNotes {
+                    self.button(c, r, a, a == RememberNotes && book.remember)
+                } else {
+                    c.p.faint
+                };
+                c.text(r, t, 12, ink, true);
+            }
+        }
+    }
 }

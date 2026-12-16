@@ -8,7 +8,7 @@ use std::{
     path::Path,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -57,7 +57,7 @@ fn throttle(
     dragging: bool,
 ) -> (bool, bool) {
     let light = mode == 1 || mode == 0 && low;
-    let hold = critical || mode == 0 && constrained || light && (!paused || dragging);
+    let hold = critical || mode == 0 && constrained && !paused || light && (!paused || dragging);
     (light, hold)
 }
 #[test]
@@ -67,7 +67,7 @@ fn scheduler_prioritizes_playback() {
     }
     assert_eq!(throttle(0, true, false, false, false, false), (true, true));
     assert_eq!(throttle(0, true, false, false, true, false), (true, false));
-    assert_eq!(throttle(0, false, false, true, true, true), (false, true));
+    assert_eq!(throttle(0, false, false, true, true, true), (false, false));
     assert_eq!(
         throttle(2, true, false, false, false, false),
         (false, false)
@@ -140,6 +140,15 @@ impl Plan {
         }
         ready && (!self.paged || paused)
     }
+    fn lanes(self, cores: usize, dual: bool) -> usize {
+        // Reserve cores for playback, audio, analysis and the compositor.
+        if self.paged || self.frames < 1800 {
+            return 1;
+        }
+        (cores / if dual { 16 } else { 8 })
+            .clamp(1, if dual { 2 } else { 4 })
+            .min(self.frames / 900)
+    }
     fn budget(self) -> usize {
         [160, 256, 384][self.quality] * 1024 * 1024 / if self.paged { PAGES } else { 1 }
     }
@@ -174,14 +183,42 @@ impl Buffer {
             .get()
             .map(Box::as_ref)
     }
-    fn build(&self, file: &Path, plan: Plan) -> io::Result<()> {
+    fn build(&self, file: &Path, plan: Plan, dual: bool) {
+        let lanes = plan.lanes(
+            std::thread::available_parallelism().map_or(1, usize::from),
+            dual,
+        );
+        let remaining = AtomicUsize::new(plan.budget());
+        std::thread::scope(|scope| {
+            let mut parts = self.slots.chunks(self.slots.len().div_ceil(lanes));
+            let first = parts.next().unwrap();
+            for (i, part) in parts.enumerate() {
+                let offset = (i + 1) * first.len();
+                let budget = &remaining;
+                let _ = std::thread::Builder::new()
+                    .name("preview-part".into())
+                    .spawn_scoped(scope, move || {
+                        let _ = self.build_range(file, plan, offset, part, budget);
+                    });
+            }
+            let _ = self.build_range(file, plan, 0, first, &remaining);
+        });
+    }
+    fn build_range(
+        &self,
+        file: &Path,
+        plan: Plan,
+        offset: usize,
+        slots: &[Slot],
+        remaining: &AtomicUsize,
+    ) -> io::Result<()> {
         let quality = plan.quality;
         if self.stop.load(Ordering::Acquire) {
             return Ok(());
         }
         // Input seek uses integer microseconds. Stay just before the selected
         // CFR frame so rounding cannot discard it for rates such as 24000/1001.
-        let cut = (self.start as f64 - 0.25).max(0.) / self.fps;
+        let cut = ((self.start + offset) as f64 - 0.25).max(0.) / self.fps;
         // Seek before the page for reordered GOPs. Trim on timestamps
         // before rebasing, so missing preroll cannot shift slot zero.
         let start = (cut - 1.).max(0.);
@@ -225,7 +262,7 @@ impl Buffer {
                 "-vf",
                 &filter,
                 "-frames:v",
-                &self.slots.len().to_string(),
+                &slots.len().to_string(),
                 "-c:v",
                 "mjpeg",
                 "-q:v",
@@ -239,8 +276,7 @@ impl Buffer {
             .spawn()?,
         );
         let mut input = BufReader::with_capacity(65536, p.0.stdout.take().unwrap());
-        let mut left = plan.budget();
-        for slot in &self.slots {
+        for slot in slots {
             while self.pause.load(Ordering::Relaxed) && !self.stop.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(32));
             }
@@ -252,7 +288,7 @@ impl Buffer {
                 if input.read_until(0xd9, &mut bytes)? == 0 {
                     return Ok(());
                 }
-                if bytes.len() > left.min(4_000_000) {
+                if bytes.len() > remaining.load(Ordering::Relaxed).min(4_000_000) {
                     self.overflow.store(true, Ordering::Release);
                     return Ok(());
                 }
@@ -263,7 +299,17 @@ impl Buffer {
             if !bytes.starts_with(&[0xff, 0xd8]) {
                 break;
             }
-            left -= bytes.len();
+            // Keep compatibility with Rust 1.88 (renamed in 1.95).
+            #[allow(deprecated)]
+            if remaining
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                    left.checked_sub(bytes.len())
+                })
+                .is_err()
+            {
+                self.overflow.store(true, Ordering::Release);
+                return Ok(());
+            }
             let _ = slot.set(bytes.into_boxed_slice());
         }
         Ok(())
@@ -317,6 +363,7 @@ pub struct Quick {
     light: Option<bool>,
     pub throttled: bool,
     failed: bool,
+    suspended: bool,
     pointer: Option<(f64, Instant)>,
     shown: Option<f64>,
     handoff: Handoff,
@@ -330,7 +377,7 @@ impl Drop for Quick {
 }
 impl Quick {
     pub fn at(&self, t: f64) -> Option<&[u8]> {
-        if self.failed {
+        if self.failed || self.suspended {
             return None;
         }
         self.buffer
@@ -338,7 +385,15 @@ impl Quick {
             .get(t)
             .or_else(|| self.recent.iter().find_map(|b| b.get(t)))
     }
-    fn fill(&mut self, path: &Path, plan: Plan, at: f64, paused: bool, available: bool) {
+    fn fill(
+        &mut self,
+        path: &Path,
+        plan: Plan,
+        at: f64,
+        paused: bool,
+        available: bool,
+        dual: bool,
+    ) {
         // Reads are lock-free. Only the UI rotates complete windows, and
         // never while either side of a paired seek still needs its image.
         if let Some(b) = &self.buffer {
@@ -397,7 +452,7 @@ impl Quick {
             .name("timeline-preview".into())
             .spawn(move || {
                 if file.is_file() {
-                    let _ = b.build(&file, plan);
+                    b.build(&file, plan, dual);
                 }
             })
             .ok();
@@ -465,6 +520,7 @@ impl Session {
         enabled: bool,
         secondary_ready: bool,
         dragging: bool,
+        dual: bool,
     ) {
         let st = &self.st;
         let file = self.queue.current().filter(|_| {
@@ -475,7 +531,6 @@ impl Session {
                 && c.flag(prefs::live)
                 && !c.flag(prefs::proxy)
                 && !c.flag(prefs::rotate)
-                && !c.flag(prefs::video_zoom)
                 && !c.flag(prefs::pan_fit)
         });
         let Some((path, mut plan)) =
@@ -486,6 +541,16 @@ impl Session {
             }
             return;
         };
+        // Geometry changes suspend compositing, not the index. Resetting
+        // zoom should not make a fully indexed clip cold again.
+        self.quick.suspended = c.flag(prefs::video_zoom);
+        if self.quick.suspended {
+            self.quick.clear();
+            if let Some(b) = &self.quick.buffer {
+                b.pause.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
         let (low, critical) = pressure(Instant::now());
         let mode = c[prefs::scrub_load];
         let (light, hold) = throttle(
@@ -532,7 +597,8 @@ impl Session {
         self.quick.light = Some(light);
         self.quick.throttled = hold || light;
         let can_fill = !hold && plan.can_fill(st.pause, ready, dragging);
-        self.quick.fill(path, plan, st.time(), st.pause, can_fill);
+        self.quick
+            .fill(path, plan, st.time(), st.pause, can_fill, dual);
         if let Some(t) = self.quick.shown {
             if !self.settled()
                 || !secondary_ready
@@ -709,5 +775,85 @@ mod tests {
         assert!(q.follow(0., Instant::now()));
         q.discard_frame();
         assert!(q.active() && !q.follow(0., Instant::now()) && !q.visible());
+    }
+}
+
+#[cfg(test)]
+mod checks {
+    use super::*;
+    use proptest::prelude::*;
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(4096))]
+        #[test]
+        fn fuzz_preview_partition(frames in 1usize..18001,cores in 1usize..257,paged in any::<bool>(),dual in any::<bool>(),quality in 0usize..3) {
+            let p=Plan{frames,fps:60.,quality,paged};
+            let n=p.lanes(cores,dual);
+            prop_assert!((1..=if dual{2}else{4}).contains(&n),"decoder count");
+            if paged||cores<16||frames<1800{prop_assert_eq!(n,1);}
+            let size=frames.div_ceil(n);
+            let mut total=0;
+            for i in 0..n {
+                prop_assert_eq!(total,i*size);
+                total=(total+size).min(frames);
+            }
+            prop_assert_eq!(total,frames);
+            prop_assert!(p.budget()*(if paged{PAGES}else{1})<=384<<20,"memory bound");
+        }
+    }
+    #[test]
+    #[ignore = "requires packaged FFmpeg"]
+    fn decoded_segment_boundaries() {
+        use std::process::Command;
+        use zune_jpeg::{JpegDecoder, zune_core::bytestream::ZCursor};
+        let path = std::env::temp_dir().join(format!("pv-split-{}.mp4", std::process::id()));
+        // A temporal luminance code catches a one-frame shift even at a GOP boundary.
+        let ok = Command::new(super::super::ffmpeg().unwrap())
+            .args([
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "nullsrc=s=160x90:r=60000/1001,geq=lum='16+mod(N*47,210)':cb=128:cr=128",
+                "-frames:v",
+                "3604",
+                "-c:v",
+                "libx264",
+                "-crf",
+                "12",
+                "-g",
+                "120",
+                "-sc_threshold",
+                "0",
+            ])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let plan = Plan {
+            frames: 3604,
+            fps: 60000. / 1001.,
+            quality: 0,
+            paged: false,
+        };
+        let b = Buffer::new(plan.fps, plan.frames);
+        b.build(&path, plan, false);
+        std::fs::remove_file(path).unwrap();
+        for i in [
+            0, 1, 899, 900, 901, 902, 1800, 1801, 1802, 1803, 2701, 2702, 2703, 2704, 3602, 3603,
+        ] {
+            let jpeg = b
+                .get(i as f64 / plan.fps)
+                .unwrap_or_else(|| panic!("missing {i}"));
+            let pixels = JpegDecoder::new(ZCursor::new(jpeg)).decode().unwrap();
+            let expected = ((i * 47 % 210) as f64 * 255. / 219.).round() as u8;
+            assert!(
+                pixels[0].abs_diff(expected) <= 4,
+                "frame {i}: {} != {expected}",
+                pixels[0]
+            );
+        }
     }
 }

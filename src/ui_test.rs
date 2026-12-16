@@ -149,6 +149,89 @@ fn review_tools(app: &mut App, dir: &std::path::Path) {
     }
     app.end_input(true);
     assert_eq!(app.session.notes.items[0].text, "透明边缘复核");
+    // Drive actual Win32 screen/client coordinates without moving the user's cursor.
+    render(app, "pan-before");
+    let R(x, y, w, h) = app.v.viewport();
+    let px = |n: i32| (n as f32 * app.v.scale).round() as i32;
+    let mut cursor = POINT {
+        x: px(x + w * 3 / 4),
+        y: px(y + h / 2),
+    };
+    let pack = |x: i32, y: i32| ((y as u16 as isize) << 16) | (x as u16 as isize);
+    let start = pack(cursor.x, cursor.y);
+    let moved = pack(cursor.x - px(28), cursor.y + px(7));
+    unsafe {
+        ClientToScreen(app.win, &mut cursor);
+    }
+    let wheel = pack(cursor.x, cursor.y);
+    app.v.mouse = (0, 0);
+    for _ in 0..2 {
+        app.event(WM_MOUSEWHEEL, (60 << 16) | 8, wheel);
+    }
+    assert_eq!(app.prefs[prefs::video_zoom], 1);
+    let anchor = app.pan.xy;
+    assert!(anchor[0] < 0. && anchor[1].abs() < 0.005, "{anchor:?}");
+    app.event(WM_LBUTTONDOWN, 1, start);
+    app.event(WM_MOUSEMOVE, 1, moved);
+    app.event(WM_LBUTTONUP, 0, moved);
+    assert!(app.pan.xy[0] < anchor[0] && app.pan.xy[1] > anchor[1]);
+    assert!(app.session.st.pause);
+    app.shortcut(48, false, true, false, false);
+    assert_eq!(app.pan.xy, [0.; 2]);
+    assert_eq!(app.prefs[prefs::video_zoom], 0);
+    app.event(WM_LBUTTONDOWN, 9, start);
+    app.event(WM_MOUSEMOVE, 9, moved);
+    assert!(app.note_box().is_some());
+    app.event(WM_LBUTTONUP, 8, moved);
+    let input = app.input.as_ref().expect("rectangle comment");
+    unsafe {
+        SetWindowTextW(input.hwnd, wide("框选边缘").as_ptr());
+    }
+    app.end_input(true);
+    assert!(app.session.notes.items[0].region.is_some());
+    app.shortcut(78, false, true, false, false);
+    assert!(app.note_box().is_some());
+    assert!(app.v.panel == Panel::Notes);
+    app.action(NoteRange);
+    app.session.seek(1.);
+    wait_for(app, |a| {
+        a.session.settled() && (a.session.st.pos - 1.).abs() < 0.03
+    });
+    app.action(NoteRange);
+    unsafe {
+        SetWindowTextW(
+            app.input.as_ref().unwrap().hwnd,
+            wide("修正边缘溢色").as_ptr(),
+        );
+    }
+    app.end_input(true);
+    let n = app.session.notes.items[0].clone();
+    assert!(n.end > n.frame && n.text == "修正边缘溢色");
+    render(app, "review-notes");
+    assert!(app.v.hits.iter().any(|(_, a)| *a == LoopNote(n.frame)));
+    app.action(LoopNote(n.frame));
+    wait_for(app, |a| {
+        a.session.st.a.is_some() && a.session.st.b.is_some() && !a.session.st.pause
+    });
+    app.action(LoopNote(n.frame));
+    wait_for(app, |a| {
+        a.session.st.a.is_none() && a.session.st.b.is_none()
+    });
+    app.action(ToggleNote(n.frame));
+    app.action(FilterNotes);
+    render(app, "review-pending");
+    assert!(!app.v.hits.iter().any(|(_, a)| *a == LoopNote(n.frame)));
+    app.action(FilterNotes);
+    app.action(NotesPanel);
+    app.action(NoteAt(n.frame));
+    wait_for(app, |a| {
+        a.session.settled() && (a.session.st.pos - 0.5).abs() < 0.03
+    });
+    app.session
+        .notes
+        .range(n.frame, n.frame, "透明边缘复核")
+        .unwrap();
+
     app.action(ColorStrip);
     app.last_move = Instant::now() - Duration::from_secs(1);
     wait_for(app, |a| {

@@ -309,6 +309,15 @@ pub fn review(app: &App) -> Vec<Item> {
     }
     qc.push(cmd("测量最近音峰与当前帧的间隔", SyncPeak));
     let mut notes = vec![
+        cmd("批注面板\tCtrl+N", NotesPanel).mark(app.v.panel == Panel::Notes),
+        cmd(
+            if s.notes.start.is_some() {
+                "结束区间并批注…\tShift+N"
+            } else {
+                "标记区间起点\tShift+N"
+            },
+            NoteRange,
+        ),
         cmd("复制当前画面\tCtrl+Shift+C", CopyFrame),
         cmd("添加或编辑当前帧…\tN", AddNote),
         cmd("导出原片帧 · 时码与批注 PNG…", ExportFrame),
@@ -320,7 +329,7 @@ pub fn review(app: &App) -> Vec<Item> {
             cmd("清除该片批注…", DeleteNotes),
             sep(),
         ]);
-        for n in &s.notes.items {
+        for n in s.notes.items.iter().take(10) {
             notes.push(cmd(format!("#{}    {}", n.frame, n.text), NoteAt(n.frame)));
         }
     }
@@ -334,11 +343,18 @@ pub fn review(app: &App) -> Vec<Item> {
         group("素材质检", qc).icon(icons::LINE_CHART),
         group(
             "画面缩放与平移",
-            ["100%  ·  复位", "125%", "150%", "200%", "400%", "800%"]
-                .iter()
-                .enumerate()
-                .map(|(i, label)| cmd(*label, Zoom(i)).mark(app.prefs[prefs::video_zoom] == i))
-                .collect(),
+            [
+                "100%  ·  复位\tCtrl+0",
+                "125%",
+                "150%",
+                "200%",
+                "400%",
+                "800%",
+            ]
+            .iter()
+            .enumerate()
+            .map(|(i, label)| cmd(*label, Zoom(i)).mark(app.prefs[prefs::video_zoom] == i))
+            .collect(),
         ),
         group("双片对比", cmp).icon(icons::COLUMN_WIDTH),
         group("通道与取样", channel_tools(s)).icon(icons::GATEWAY),

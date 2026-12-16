@@ -6,6 +6,8 @@ use windows_sys::Win32::UI::Input::Ime::{
 };
 pub enum Field {
     Note(u64),
+    Range(u64, u64),
+    Boxed(u64, notes::Region),
     Offset,
     Search,
 }
@@ -75,7 +77,7 @@ impl App {
         }
         self.v.hidden = false;
         let (text, caption) = match field {
-            Field::Note(frame) => (
+            Field::Note(frame) | Field::Range(frame, _) | Field::Boxed(frame, _) => (
                 self.session
                     .notes
                     .items
@@ -83,7 +85,13 @@ impl App {
                     .find(|n| n.frame == frame)
                     .map(|n| n.text.clone())
                     .unwrap_or_default(),
-                format!("帧 #{frame} 批注    Enter 保存    Esc 取消    清空后保存可删除"),
+                if let Field::Boxed(_, _) = field {
+                    format!("区域批注 #{frame}    Enter 保存    Esc 取消")
+                } else if let Field::Range(_, end) = field {
+                    format!("区间 #{frame} – #{end}    Enter 保存    Esc 取消")
+                } else {
+                    format!("帧 #{frame} 批注    Enter 保存    Esc 取消    清空后保存可删除")
+                },
             ),
             Field::Search => (
                 self.v.query.clone(),
@@ -175,12 +183,21 @@ impl App {
                     self.filter_queue(text);
                     "已更新列表筛选".into()
                 }
-                Field::Note(frame) => match self.session.notes.update(frame, &text) {
-                    Err(e) => format!("批注仅保留在内存 · {e}"),
-                    Ok(()) if text.trim().is_empty() => "已删除该帧批注".into(),
-                    Ok(()) if !self.session.notes.remember => "本次审片已标记 · 可导出 CSV".into(),
-                    Ok(()) => "批注已保存".into(),
-                },
+                Field::Note(frame) | Field::Range(frame, _) | Field::Boxed(frame, _) => {
+                    let result = match input.field {
+                        Field::Boxed(_, region) => self.session.notes.mark(frame, region, &text),
+                        Field::Range(_, end) => self.session.notes.range(frame, end, &text),
+                        _ => self.session.notes.update(frame, &text),
+                    };
+                    match result {
+                        Err(e) => format!("批注仅保留在内存 · {e}"),
+                        Ok(()) if text.trim().is_empty() => "已删除该帧批注".into(),
+                        Ok(()) if !self.session.notes.remember => {
+                            "本次审片已标记 · 可导出 CSV".into()
+                        }
+                        Ok(()) => "批注已保存".into(),
+                    }
+                }
                 Field::Offset => {
                     if let Some(b) = &mut self.compare
                         && let Ok(n) = text.trim().parse::<i32>()

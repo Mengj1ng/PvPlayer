@@ -8,7 +8,7 @@
 |---|---|---|
 | 排期、模块分工、变更 | src/main.rs、src/session.rs | [项目看板](project.md) · [变更记录](../CHANGELOG.md) |
 | 播放、拖动、A/B | src/quick.rs、src/compare.rs、src/preview.rs | [回归条件](regression.md) · [格式记录](formats-0.9.0.md) |
-| 审片、批注、质检 | src/notes.rs、src/review_tools.rs、src/input.rs | [审片](studio.md) · [工具窗口](tools.md) |
+| 审片、批注、质检 | src/notes.rs、src/review_tools.rs、src/input.rs | [审片](studio.md) · [1.2 实测与复现](release-1.2.0.md) · [工具窗口](tools.md) |
 | 序列、监看、色彩 | src/layers.rs、src/scopes.rs、native/ | [序列](sequences.md) · [监看](scopes.md) |
 | 布局、图标、动效 | src/view.rs、src/draw.rs、src/prefs.rs | [设计规范](identity.md) · [动效审核](motion-audit.md) |
 | 构建、安装、分发 | scripts/build.ps1、Setup.cs、msi.ps1 | [发布流程](publishing.md) · [启动修复](release-1.1.1.md) · [依赖声明](../THIRD_PARTY.md) |

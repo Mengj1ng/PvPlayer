@@ -303,7 +303,13 @@ impl Probe {
             id,
         })
     }
-    fn label(&mut self, area: R, mouse: (i32, i32), st: &session::Status) -> String {
+    fn label(
+        &mut self,
+        area: R,
+        mouse: (i32, i32),
+        st: &session::Status,
+        (span, pan): ([f64; 2], [f64; 2]),
+    ) -> String {
         if self.source.is_none() {
             match self.rx.try_recv() {
                 Ok(v) => self.source = v,
@@ -325,16 +331,8 @@ impl Probe {
             SourceSample::Byte(p) => (p.w, p.h),
             SourceSample::Exr(p) => (p.width, p.height),
         };
-        let mut ratio = if st.aspect > 0. {
-            st.aspect
-        } else {
-            width as f64 / height as f64
-        };
-        if matches!(st.rotation, 90 | 270) {
-            ratio = 1. / ratio;
-        }
-        let fit = area.2 as f64 / area.3 as f64 / ratio;
-        let (x, y) = ((u - 0.5) * fit.max(1.) + 0.5, (v - 0.5) / fit.min(1.) + 0.5);
+        let x = (u - 0.5) * area.2 as f64 / span[0] + 0.5 - pan[0];
+        let y = (v - 0.5) * area.3 as f64 / span[1] + 0.5 - pan[1];
         let (x, y) = match st.rotation {
             90 => (y, 1. - x),
             180 => (1. - x, 1. - y),
@@ -367,6 +365,7 @@ static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0)
 impl App {
     pub fn inspect_tick(&mut self) {
         self.v.sample = None;
+        let transform = self.image_transform();
         let s = &mut self.session;
         if self.compare.is_some() || !s.ready || !s.st.pause {
             s.monitor.probe = None;
@@ -414,7 +413,7 @@ impl App {
                 return;
             };
             self.v.sample = Some(
-                p.label(self.v.viewport(), self.v.mouse, &s.st)
+                p.label(self.v.viewport(), self.v.mouse, &s.st, transform)
                     + "     "
                     + s.monitor.interpretation.label(&s.st.alpha),
             );

@@ -770,14 +770,19 @@ impl App {
             .is_none_or(|b| b.mode == compare::Mode::Side);
         let dragging = self.session.scrubbing;
         if let Some(b) = &mut self.compare {
-            b.b.quick_tick(self.prefs, paired, true, dragging);
+            b.b.quick_tick(self.prefs, paired, true, dragging, true);
         }
         let secondary_ready = self
             .compare
             .as_ref()
             .is_none_or(|b| !b.overlap || b.b.settled() && !b.b.st.seeking);
-        self.session
-            .quick_tick(self.prefs, paired, secondary_ready, dragging);
+        self.session.quick_tick(
+            self.prefs,
+            paired,
+            secondary_ready,
+            dragging,
+            self.compare.is_some(),
+        );
         if self.v.drag == Seek && (self.prefs.flag(prefs::live) || self.session.use_proxy) {
             self.scrub_pair();
         }
@@ -1337,6 +1342,70 @@ impl App {
                     self.begin_input(input::Field::Offset);
                 }
             }
+            NoteRange => {
+                if s.ready
+                    && let Some(tc) = s.st.timeline()
+                {
+                    let f = tc.frame(s.st.clamp(s.st.time()));
+                    if let Some(a) = s.notes.start.take() {
+                        self.begin_input(input::Field::Range(a.min(f), a.max(f)));
+                    } else {
+                        s.notes.start = Some(f);
+                        s.notice = Some(format!("起点 #{f}   ·   移至结束帧再按 Shift+N"));
+                    }
+                }
+            }
+            EditNote(frame) => self.begin_input(input::Field::Note(frame)),
+            ToggleNote(f) => {
+                if let Err(e) = s.notes.toggle(f) {
+                    s.notice = Some(format!("批注仅保留在内存 · {e}"));
+                }
+            }
+            RememberNotes => {
+                let mut cfg = self.prefs;
+                cfg[prefs::remember] = usize::from(!s.notes.remember);
+                self.apply_prefs(cfg, false);
+                self.persist_notes_choice();
+                if self.session.notes.remember
+                    && let Err(e) = self.session.notes.save()
+                {
+                    self.session.notice = Some(format!("批注仅保留在内存 · {e}"));
+                }
+            }
+            FilterNotes => {
+                self.v.pending_only = !self.v.pending_only;
+                self.v.note_offset = 0;
+            }
+            StepNote(next) => {
+                if let Some(tc) = s.st.timeline()
+                    && let Some((i, frame)) =
+                        s.notes
+                            .step(tc.frame(s.st.time()), self.v.pending_only, next)
+                {
+                    self.v.note_offset = i.saturating_sub(1);
+                    self.action(NoteAt(frame));
+                }
+            }
+            LoopNote(f) => {
+                if let Some(tc) = s.st.timeline()
+                    && let Some(n) = s.notes.items.iter().find(|n| n.frame == f)
+                {
+                    let end = n.end.saturating_add(1);
+                    if s.st
+                        .a
+                        .zip(s.st.b)
+                        .is_some_and(|(a, b)| tc.frame(a) == f && tc.frame(b) == end)
+                    {
+                        self.action(Point(2));
+                    } else {
+                        let start = tc.seconds(f);
+                        s.m.set("ab-loop-a", &Value::Double(start));
+                        s.m.set("ab-loop-b", &Value::Double(tc.seconds(end)));
+                        s.seek(start);
+                        s.m.set("pause", &Value::Flag(false));
+                    }
+                }
+            }
             AddNote => {
                 if s.ready
                     && let Some(tc) = s.st.timeline()
@@ -1575,10 +1644,11 @@ impl App {
             Pick(n) => s.start(n),
             FloatScope => self.toggle_attached(Tool::Scopes),
             Scopes => self.show_tool(Tool::Scopes, !self.displays.scopes.open),
-            List | Info | QualityPanel | Hide => {
+            List | Info | QualityPanel | NotesPanel | Hide => {
                 let panel = match a {
                     List => Panel::Queue,
                     Info => Panel::Media,
+                    NotesPanel => Panel::Notes,
                     QualityPanel => Panel::Quality,
                     _ => Panel::None,
                 };
@@ -1808,6 +1878,9 @@ impl App {
             79 if alt => Open,
             69 if ctrl && alt => Capture(true),
             _ if alt => return,
+            78 if ctrl => NotesPanel,
+            38 | 40 if ctrl && !shift && self.v.panel == Panel::Notes => StepNote(key == 40),
+            48 if ctrl && !shift => Zoom(0),
             38 | 40 if ctrl && !shift && self.v.panel == Panel::Quality => StepQc(key == 40),
             33 | 34 if ctrl && !shift && self.compare.is_some() => CompareStep(key == 34),
             33 | 34 if shift && !ctrl => {
@@ -1856,6 +1929,7 @@ impl App {
             75 if shift => ColorStrip,
             72 if shift => Color,
             82 if shift => Repeat,
+            78 if shift => NoteRange,
             78 => AddNote,
             119 if shift => QualityPanel,
             119 => Review,
@@ -2159,7 +2233,19 @@ impl App {
                     SetCursor(if self.v.hidden {
                         null_mut()
                     } else {
-                        LoadCursorW(null_mut(), if hand { IDC_HAND } else { IDC_ARROW })
+                        LoadCursorW(
+                            null_mut(),
+                            if hand {
+                                IDC_HAND
+                            } else if self.v.hit() == Screen
+                                && self.prefs.flag(prefs::video_zoom)
+                                && self.compare.is_none()
+                            {
+                                IDC_SIZEALL
+                            } else {
+                                IDC_ARROW
+                            },
+                        )
                     });
                     return Some(1);
                 }
@@ -2306,6 +2392,14 @@ impl App {
                         self.refresh()
                     } else if self.v.hit() == Seek {
                         self.action(if d > 0 { ForwardFrame } else { BackFrame })
+                    } else if self.v.panel == Panel::Notes
+                        && self.v.mouse.0 >= self.v.w - self.v.side()
+                    {
+                        self.v.note_offset = self
+                            .v
+                            .note_offset
+                            .saturating_add_signed(-2 * d.signum() as isize);
+                        self.refresh()
                     } else if self.v.panel == Panel::Quality
                         && self.v.mouse.0 >= self.v.w - self.v.side()
                     {

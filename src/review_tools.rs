@@ -253,8 +253,52 @@ fn probe(file: &std::path::Path) -> Option<(f64, Option<f64>)> {
 }
 #[derive(Default)]
 pub struct Pan {
-    xy: [f64; 2],
+    pub(super) xy: [f64; 2],
     last: Option<(i32, i32)>,
+    left: bool,
+    click: bool,
+    wheel: i32,
+    mark: Option<(u64, u64, [u16; 2], Option<notes::Region>)>,
+}
+const ZOOMS: [f64; 6] = [1., 1.25, 1.5, 2., 4., 8.];
+fn bounded(value: f64, z: f64) -> f64 {
+    let edge = (1. - z.recip()) * 0.5;
+    value.clamp(-edge, edge)
+}
+// offset is measured in units of the currently scaled image (mpv video-pan).
+fn zoom_axis(pan: f64, offset: f64, old: f64, new: f64) -> f64 {
+    bounded(pan + offset * (old / new - 1.), new)
+}
+#[derive(Default)]
+struct Detector {
+    black: bool,
+    prev: Option<f64>,
+    older: Option<f64>,
+}
+impl Detector {
+    fn push(&mut self, frame: &[u8; 2304], index: u64, fps: f64) -> Option<Issue> {
+        let mut sum = 0u32;
+        let mut dark = 0usize;
+        for &p in frame {
+            sum += u32::from(p);
+            dark += usize::from(p <= 12);
+        }
+        let y = sum as f64 / frame.len() as f64;
+        let black = dark * 100 >= frame.len() * 98;
+        let event = if black && !self.black {
+            Some((index as f64 / fps, "黑帧开始"))
+        } else if let (Some(a), Some(b)) = (self.older, self.prev)
+            && (a - b).abs() > 50.
+            && (y - a).abs() < 12.
+        {
+            Some((index.saturating_sub(1) as f64 / fps, "疑似单帧闪变"))
+        } else {
+            None
+        };
+        self.older = self.prev.replace(y);
+        self.black = black;
+        event
+    }
 }
 fn scan(
     path: PathBuf,
@@ -277,10 +321,8 @@ fn scan(
         ])
         .spawn()?;
     let mut stream = child.stdout.take().unwrap();
-    let mut prev = [0u8; 2304];
-    let mut frame = prev;
-    let (mut y1, mut y2, mut still, mut black) = (0f64, 0f64, 0u32, false);
-    let limit = (fps * 0.5).ceil() as u32;
+    let mut frame = [0u8; 2304];
+    let mut detector = Detector::default();
     let mut i = 0;
     let mut last = Instant::now();
     while gate.wait() && stream.read_exact(&mut frame).is_ok() {
@@ -294,37 +336,12 @@ fn scan(
             }
             last = Instant::now();
         }
-        let y = frame.iter().map(|v| *v as u32).sum::<u32>() as f64 / frame.len() as f64;
-        let new_black = frame.iter().filter(|&&p| p <= 12).count() * 100 >= frame.len() * 98;
-        let delta = prev
-            .iter()
-            .zip(frame.iter())
-            .map(|(a, b)| a.abs_diff(*b) as u32)
-            .sum::<u32>();
-        still = if i > 0 && !new_black && delta < 1152 {
-            still + 1
-        } else {
-            0
-        };
-        let issue = if new_black && !black {
-            Some((t, "黑帧开始"))
-        } else if i >= 2 && (y1 - y2).abs() > 50. && (y - y2).abs() < 12. {
-            Some((t - 1. / fps, "疑似单帧闪变"))
-        } else if still == limit {
-            Some((t - limit as f64 / fps, "疑似定格 ≥ 0.5 s"))
-        } else {
-            None
-        };
-        if let Some(v) = issue
+        if let Some(v) = detector.push(&frame, i, fps)
             && tx.send(Event::Found(v)).is_err()
         {
             break;
         }
-        y2 = y1;
-        y1 = y;
-        black = new_black;
         i += 1;
-        std::mem::swap(&mut prev, &mut frame);
     }
     if gate.stop.load(Ordering::Relaxed) {
         let _ = child.kill();
@@ -371,7 +388,7 @@ impl Quality {
         if self.files.is_empty() {
             c.text(
                 R(x + 8, y + 42, w - 16, 26),
-                "黑帧、闪帧和定格检测",
+                "黑帧与单帧闪变检测",
                 13,
                 c.p.dim,
                 true,
@@ -662,76 +679,266 @@ impl App {
         }
         dirty && self.v.panel == Panel::Quality
     }
-    pub fn reset_pan(&mut self) {
-        self.pan = Default::default();
-        for p in ["video-pan-x", "video-pan-y"] {
-            self.session.m.set(p, &Value::Double(0.));
+    fn position_video(&mut self, xy: [f64; 2]) {
+        for (key, x) in ["video-pan-x", "video-pan-y"].into_iter().zip(xy) {
+            self.session.m.set(key, &Value::Double(x));
+        }
+        self.pan.xy = xy;
+        // The window sample was taken with a different transform.
+        if let Some(p) = self.session.monitor.probe.as_mut() {
+            p.output = None;
         }
     }
+    pub fn reset_pan(&mut self) {
+        self.pan = Default::default();
+        self.position_video([0.; 2]);
+    }
+    pub fn image_transform(&self) -> ([f64; 2], [f64; 2]) {
+        let st = &self.session.st;
+        let ratio = if st.aspect > 0. {
+            st.aspect
+        } else {
+            st.w.max(1) as f64 / st.h.max(1) as f64
+        };
+        let ratio = if matches!(st.rotation, 90 | 270) {
+            1. / ratio
+        } else {
+            ratio
+        };
+        let R(_, _, w, h) = self.v.viewport();
+        let height = h.max(1) as f64;
+        let fit = w.max(1) as f64 / ratio;
+        let span = if self.prefs.flag(prefs::pan_fit) {
+            height.max(fit)
+        } else {
+            height.min(fit)
+        };
+        let z = ZOOMS[self.prefs[prefs::video_zoom]];
+        ([span * ratio * z, span * z], self.pan.xy)
+    }
+    fn normalized_point(&self, p: (i32, i32)) -> [u16; 2] {
+        let R(x, y, w, h) = self.v.viewport();
+        let (span, pan) = self.image_transform();
+        let point = [p.0, p.1];
+        let center = [x as f64 + w as f64 / 2., y as f64 + h as f64 / 2.];
+        std::array::from_fn(|i| {
+            let v = point[i] as f64 / self.v.scale as f64;
+            ((0.5 - pan[i] + (v - center[i]) / span[i]).clamp(0., 1.) * 10000.).round() as u16
+        })
+    }
+    pub fn note_box(&self) -> Option<R> {
+        let s = &self.session;
+        if self.compare.is_some() || !s.ready || s.scrubbing {
+            return None;
+        }
+        let notes::Region(region) = if let Some((generation, _, _, area)) = self.pan.mark {
+            if generation != s.generation {
+                return None;
+            }
+            area?
+        } else if let Some(input) = &self.input
+            && let input::Field::Boxed(_, area) = input.field
+        {
+            if input.generation != s.generation {
+                return None;
+            }
+            area
+        } else {
+            if self.v.panel != Panel::Notes || s.notes.items.is_empty() {
+                return None;
+            }
+            let frame = s.st.timeline()?.frame(s.st.time());
+            s.notes
+                .filtered(self.v.pending_only)
+                .rev()
+                .find(|n| n.region.is_some() && (n.frame..=n.end).contains(&frame))?
+                .region?
+        };
+        let R(_, _, w, h) = self.v.viewport();
+        let (span, pan) = self.image_transform();
+        let coord = |i: usize| {
+            let axis = i % 2;
+            let center = [w, h][axis] as f64 / 2.;
+            ((center + span[axis] * (pan[axis] + region[i] as f64 / 10000. - 0.5))
+                * self.v.scale as f64)
+                .round() as i32
+        };
+        Some(R(
+            coord(0),
+            coord(1),
+            coord(2) - coord(0),
+            coord(3) - coord(1),
+        ))
+    }
     pub fn pan_event(&mut self, msg: u32, w: usize, l: isize) -> bool {
-        let zoom = self.prefs[prefs::video_zoom];
-        if matches!(msg, WM_CAPTURECHANGED | WM_CANCELMODE) {
+        if matches!(msg, WM_CANCELMODE | WM_CAPTURECHANGED) {
             self.pan.last = None;
+            self.pan.mark = None;
             return false;
         }
-        if matches!(msg, WM_MBUTTONUP | WM_LBUTTONUP) && self.pan.last.take().is_some() {
+        if !matches!(
+            msg,
+            WM_MOUSEMOVE
+                | WM_LBUTTONDOWN
+                | WM_LBUTTONUP
+                | WM_MBUTTONDOWN
+                | WM_MBUTTONUP
+                | WM_MBUTTONDBLCLK
+                | WM_MOUSEWHEEL
+        ) {
+            return false;
+        }
+        if let Some((generation, frame, [x, y], _)) = self.pan.mark {
+            if matches!(msg, WM_MOUSEMOVE | WM_LBUTTONUP) {
+                let [a, b] = self.normalized_point(xy(l));
+                let region = (x.abs_diff(a) > 10 && y.abs_diff(b) > 10).then_some(notes::Region([
+                    x.min(a),
+                    y.min(b),
+                    x.max(a),
+                    y.max(b),
+                ]));
+                if msg == WM_LBUTTONUP {
+                    self.pan.mark = None;
+                    unsafe {
+                        ReleaseCapture();
+                    }
+                    if self.session.generation == generation
+                        && let Some(area) = region
+                    {
+                        self.begin_input(input::Field::Boxed(frame, area));
+                    }
+                } else {
+                    self.pan.mark = Some((generation, frame, [x, y], region));
+                    self.display_tick(false, false);
+                }
+            }
+            return true;
+        }
+        if matches!(msg, WM_MBUTTONUP | WM_LBUTTONUP)
+            && self.pan.last.is_some()
+            && (msg == WM_LBUTTONUP) == self.pan.left
+        {
+            self.pan.last = None;
+            let click = self.pan.click;
             unsafe {
                 ReleaseCapture();
             }
+            if click && self.session.ready {
+                self.before_click = Some(self.session.st.pause);
+                self.action(Screen);
+            }
             return true;
         }
-        if !self.session.ready || self.compare.is_some() {
-            return false;
-        }
-        if msg == WM_MOUSEWHEEL && w & 8 != 0 && self.v.hit() == Screen {
-            let i = if (w >> 16) as i16 > 0 {
-                (zoom + 1).min(5)
-            } else {
-                zoom.saturating_sub(1)
-            };
-            self.action(Zoom(i));
-            return true;
-        }
-        if zoom == 0 {
-            return false;
-        }
-        let p = xy(l);
-        if msg == WM_MOUSEMOVE
-            && let Some(old) = self.pan.last
+        if !self.session.ready
+            || self.compare.is_some()
+            || self.v.drag != Blank
+            || self.input.is_some()
+            || self.popup.is_some()
         {
-            self.pan.last = Some(p);
-            let r = self.v.viewport();
-            let z = [1., 1.25, 1.5, 2., 4., 8.][zoom];
-            for (i, (d, span, prop)) in [
-                (p.0 - old.0, r.2, "video-pan-x"),
-                (p.1 - old.1, r.3, "video-pan-y"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let x = &mut self.pan.xy[i];
-                let limit = (1. - 1. / z) / 2.;
-                *x = (*x + d as f64 / (span.max(1) as f64 * z * self.v.scale as f64))
-                    .clamp(-limit, limit);
-                self.session.m.set(prop, &Value::Double(*x));
-            }
-            return true;
-        }
-        if self.v.hit() != Screen {
             return false;
         }
-        if msg == WM_MBUTTONDBLCLK {
-            self.action(Zoom(0));
-            return true;
-        }
-        if msg == WM_MBUTTONDOWN || msg == WM_LBUTTONDOWN && unsafe { GetKeyState(32) < 0 } {
-            self.pan.last = Some(p);
-            unsafe {
-                SetCapture(self.win);
+        let level = self.prefs[prefs::video_zoom];
+        let mut pos = xy(l);
+        let scale = self.v.scale as f64;
+        if msg == WM_MOUSEMOVE {
+            let Some(old) = self.pan.last else {
+                return false;
+            };
+            let delta = [
+                (pos.0 - old.0) as f64 / scale,
+                (pos.1 - old.1) as f64 / scale,
+            ];
+            if self.pan.click && delta[0].hypot(delta[1]) < 4. {
+                return true;
             }
+            self.pan.click = false;
+            self.pan.last = Some(pos);
+            self.before_click = None;
+            self.last_move = Instant::now();
+            let (span, pan) = self.image_transform();
+            self.position_video(std::array::from_fn(|i| {
+                bounded(pan[i] + delta[i] / span[i], ZOOMS[level])
+            }));
             return true;
         }
-        false
+        if msg == WM_MOUSEWHEEL {
+            if w & 8 == 0 {
+                return false;
+            }
+            let mut point = POINT { x: pos.0, y: pos.1 };
+            if unsafe { ScreenToClient(self.win, &mut point) } == 0 {
+                return false;
+            }
+            pos = (point.x, point.y);
+        } else if (level == 0 && !(msg == WM_LBUTTONDOWN && w & 8 != 0))
+            || !matches!(msg, WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_MBUTTONDBLCLK)
+        {
+            return false;
+        }
+        let (x, y) = (pos.0 as f64 / scale, pos.1 as f64 / scale);
+        let mouse = (x as i32, y as i32);
+        if self
+            .v
+            .hits
+            .iter()
+            .rev()
+            .find(|(r, _)| r.hit(mouse))
+            .is_none_or(|(_, a)| *a != Screen)
+        {
+            return false;
+        }
+        self.v.mouse = mouse;
+        self.last_move = Instant::now();
+        match msg {
+            WM_LBUTTONDOWN if w & 8 != 0 => {
+                if let Some(tc) = self.session.st.timeline() {
+                    let frame = tc.frame(self.session.st.time());
+                    self.session.m.set("pause", &Value::Flag(true));
+                    self.pan.mark = Some((
+                        self.session.generation,
+                        frame,
+                        self.normalized_point(pos),
+                        None,
+                    ));
+                    unsafe {
+                        SetCapture(self.win);
+                        SetCursor(LoadCursorW(null_mut(), IDC_CROSS));
+                    }
+                }
+            }
+            WM_MOUSEWHEEL => {
+                self.pan.wheel += (w >> 16) as i16 as i32;
+                let next = (level as i32 + self.pan.wheel / 120).clamp(0, 5) as usize;
+                self.pan.wheel %= 120;
+                if level != next {
+                    let R(a, b, w, h) = self.v.viewport();
+                    let delta = [x - a as f64 - w as f64 * 0.5, y - b as f64 - h as f64 * 0.5];
+                    let (span, pan) = self.image_transform();
+                    let xy = std::array::from_fn(|i| {
+                        zoom_axis(pan[i], delta[i] / span[i], ZOOMS[level], ZOOMS[next])
+                    });
+                    self.prefs[prefs::video_zoom] = next;
+                    self.session.quick.clear();
+                    self.session
+                        .m
+                        .set("video-zoom", &Value::Double(ZOOMS[next].log2()));
+                    self.position_video(xy);
+                    self.refresh();
+                }
+            }
+            WM_MBUTTONDBLCLK => self.action(Zoom(0)),
+            _ => {
+                self.pan.left = msg == WM_LBUTTONDOWN;
+                self.pan.click = self.pan.left && unsafe { GetKeyState(32) >= 0 };
+                self.pan.last = Some(pos);
+                unsafe {
+                    SetFocus(self.win);
+                    SetCapture(self.win);
+                    SetCursor(LoadCursorW(null_mut(), IDC_SIZEALL));
+                }
+            }
+        }
+        true
     }
 }
 fn copy(win: HWND, img: inspect::Pixels) -> bool {
@@ -876,5 +1083,38 @@ mod tests {
         std::fs::remove_file(bad).unwrap();
         std::fs::remove_file(black).unwrap();
         std::fs::remove_dir(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+    proptest! {
+      #![proptest_config(ProptestConfig::with_cases(4096))]
+      #[test]
+      fn fuzz_zoom_roundtrip(level in 0usize..5, jump in 1usize..6, offset in -0.5f64..0.5, frac in -1f64..1., drag in -8f64..8.) {
+        let old=ZOOMS[level];
+        let new=ZOOMS[(level+jump).min(5)];
+        let pan=frac*bounded(1.,old);
+        let next=zoom_axis(pan,offset/old,old,new);
+        let drift=(offset/old-pan)-(offset/new-next);
+        prop_assert!(drift.abs()<1e-12);
+        prop_assert!((zoom_axis(next,offset/new,new,old)-pan).abs()<1e-12);
+        let shifted=bounded(next+drag,new);
+        prop_assert!(shifted.abs()<=bounded(1.,new));
+        prop_assert_eq!(bounded(shifted,1.),0.);
+      }
+      #[test]
+      fn fuzz_qc_static_and_flash(base in 13u8..195,fps in 1.0..121., length in 4u64..9000) {
+        let mut d=Detector::default();
+        for i in [0,1,2,length]{
+            prop_assert!(d.push(&[base;2304],i,fps).is_none());
+        }
+        prop_assert!(d.push(&[255;2304],length+1,fps).is_none());
+        prop_assert_eq!(d.push(&[base;2304],length+2,fps),Some(((length+1) as f64/fps,"疑似单帧闪变")));
+        prop_assert_eq!(d.push(&[0;2304],length+3,fps),Some(((length+3) as f64/fps,"黑帧开始")));
+        prop_assert!(d.push(&[0;2304],length+4,fps).is_none());
+      }
     }
 }
