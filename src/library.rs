@@ -63,17 +63,138 @@ fn group(p: &Path) -> String {
     }
     base.into()
 }
+
+// Only discard bounded delivery markers. Keep episode, scene and shot numbers.
+fn title(path: &Path) -> String {
+    let raw = path
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+    let name: String = raw
+        .chars()
+        .map(|c| {
+            if ('！'..='～').contains(&c) {
+                char::from_u32(c as u32 - 0xfee0).unwrap()
+            } else {
+                c
+            }
+        })
+        .collect();
+    let mut words = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>();
+    let delivery = |s: &str| {
+        matches!(
+            s,
+            "final"
+                | "master"
+                | "preview"
+                | "终版"
+                | "最终版"
+                | "修改版"
+                | "预览版"
+                | "无水印"
+                | "有字幕"
+                | "无字幕"
+                | "字幕版"
+                | "中字"
+                | "中配"
+                | "英配"
+                | "日配"
+                | "中文"
+                | "英文"
+                | "日文"
+                | "简中"
+                | "繁中"
+                | "zh"
+                | "jp"
+                | "en"
+                | "1080p"
+                | "720p"
+                | "2160p"
+                | "1440p"
+                | "4k"
+                | "8k"
+                | "hdr"
+                | "sdr"
+                | "h264"
+                | "h265"
+                | "hevc"
+                | "prores"
+        ) || ["v", "rev", "ver"].iter().any(|prefix| {
+            s.strip_prefix(prefix)
+                .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+        })
+    };
+    while words.len() > 1 && delivery(words.last().unwrap()) {
+        words.pop();
+    }
+    let mut key = words.concat();
+    if let Some((base, n)) = key.rsplit_once('v')
+        && base.chars().count() >= 3
+        && !n.is_empty()
+        && n.chars().all(|c| c.is_ascii_digit())
+    {
+        key.truncate(base.len());
+    }
+    if key.is_empty() {
+        return raw;
+    }
+    key
+}
+fn similar(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let x: Vec<_> = a.chars().collect();
+    let y: Vec<_> = b.chars().collect();
+    let short = x.len().min(y.len());
+    let budget = (short / 6).min(4);
+    if budget == 0
+        || x.len().abs_diff(y.len()) > budget
+        || x.len().max(y.len()) > 256
+        || x.iter()
+            .filter(|c| c.is_numeric())
+            .ne(y.iter().filter(|c| c.is_numeric()))
+        || (x[..3] != y[..3] && x[x.len() - 3..] != y[y.len() - 3..])
+    {
+        return false;
+    }
+    let mut d: Vec<_> = (0..=y.len()).collect();
+    for (i, &c) in x.iter().enumerate() {
+        let mut prev = d[0];
+        d[0] = i + 1;
+        for (j, &other) in y.iter().enumerate() {
+            let next = (d[j] + 1)
+                .min(d[j + 1] + 1)
+                .min(prev + usize::from(c != other));
+            prev = d[j + 1];
+            d[j + 1] = next;
+        }
+        if d.iter().all(|&v| v > budget) {
+            return false;
+        }
+    }
+    d[y.len()] <= budget
+}
 pub fn siblings(file: PathBuf, mode: usize) -> Receiver<PlayQueue> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let key = group(&file);
+        let smart = title(&file);
         let q = file
             .parent()
             .into_iter()
             .flat_map(|dir| std::fs::read_dir(dir).into_iter().flatten())
             .flatten()
             .map(|e| e.path())
-            .filter(|p| video(p) && (mode == 2 || group(p) == key) && p.is_file());
+            .filter(|p| {
+                video(p)
+                    && (mode == 2 || group(p) == key || mode == 1 && similar(&smart, &title(p)))
+                    && p.is_file()
+            });
         let mut q = PlayQueue::from_paths(q);
         if let Some(i) = q.items().iter().position(|p| p == &file) {
             q.select(i);
@@ -183,6 +304,18 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn smart_titles_preserve_identity() {
+        let pair = |a: &str, b: &str| similar(&title(Path::new(a)), &title(Path::new(b)));
+        assert!(pair(
+            "星之眼的注视_日配_v2.mp4",
+            "星之眼的注视【中文】_4K.mov"
+        ));
+        assert!(pair("项目角色演示夏季片.mp4", "项目角色演示春季片.mov"));
+        assert!(!pair("项目角色演示第01集.mp4", "项目角色演示第02集.mp4"));
+        assert!(!pair("短片A.mp4", "短片B.mov"));
+        assert!(pair("角色预告Ｖ０２.mp4", "角色预告_v3.mp4"));
+    }
     #[test]
     fn versions_only() {
         for f in [

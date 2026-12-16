@@ -13,6 +13,66 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Read memory pressure on a slow clock. No WMI queries or hardware enumeration
+// in the mouse path. The quality chosen at open stays stable for this clip.
+#[repr(C)]
+#[derive(Default)]
+struct Memory {
+    length: u32,
+    load: u32,
+    total: u64,
+    available: u64,
+    rest: [u64; 5],
+}
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GlobalMemoryStatusEx(info: *mut Memory) -> i32;
+}
+fn pressure(now: Instant) -> (bool, bool) {
+    thread_local! {static LAST:std::cell::Cell<Option<(Instant,bool,bool)>>=const{std::cell::Cell::new(None)};}
+    LAST.with(|last| {
+        if let Some((stamp, low, critical)) = last.get()
+            && now.duration_since(stamp) < Duration::from_secs(1)
+        {
+            return (low, critical);
+        }
+        let mut info = Memory {
+            length: std::mem::size_of::<Memory>() as u32,
+            ..Memory::default()
+        };
+        let ok = unsafe { GlobalMemoryStatusEx(&mut info) } != 0;
+        let low = std::thread::available_parallelism().is_ok_and(|n| n.get() <= 4)
+            || ok && (info.total <= 8 << 30 || info.available < 2 << 30);
+        let critical = ok && (info.available < 768 << 20 || info.load >= 95);
+        last.set(Some((now, low, critical)));
+        (low, critical)
+    })
+}
+fn throttle(
+    mode: usize,
+    low: bool,
+    critical: bool,
+    constrained: bool,
+    paused: bool,
+    dragging: bool,
+) -> (bool, bool) {
+    let light = mode == 1 || mode == 0 && low;
+    let hold = critical || mode == 0 && constrained || light && (!paused || dragging);
+    (light, hold)
+}
+#[test]
+fn scheduler_prioritizes_playback() {
+    for mode in 0..3 {
+        assert!(throttle(mode, false, true, false, true, false).1);
+    }
+    assert_eq!(throttle(0, true, false, false, false, false), (true, true));
+    assert_eq!(throttle(0, true, false, false, true, false), (true, false));
+    assert_eq!(throttle(0, false, false, true, true, true), (false, true));
+    assert_eq!(
+        throttle(2, true, false, false, false, false),
+        (false, false)
+    );
+}
 const REST: Duration = Duration::from_millis(90);
 type Slot = OnceLock<Box<[u8]>>;
 
@@ -146,27 +206,37 @@ impl Buffer {
             self.fps
         );
         let mut p = Process(
-            decoder(file, if plan.paged { "2" } else { "4" }, start)?
-                .args([
-                    "-map",
-                    "0:V:0",
-                    "-an",
-                    "-sn",
-                    "-vf",
-                    &filter,
-                    "-frames:v",
-                    &self.slots.len().to_string(),
-                    "-c:v",
-                    "mjpeg",
-                    "-q:v",
-                    "5",
-                    "-threads",
-                    "2",
-                    "-f",
-                    "image2pipe",
-                    "pipe:1",
-                ])
-                .spawn()?,
+            decoder(
+                file,
+                if plan.paged && quality == 0 {
+                    "1"
+                } else if plan.paged {
+                    "2"
+                } else {
+                    "4"
+                },
+                start,
+            )?
+            .args([
+                "-map",
+                "0:V:0",
+                "-an",
+                "-sn",
+                "-vf",
+                &filter,
+                "-frames:v",
+                &self.slots.len().to_string(),
+                "-c:v",
+                "mjpeg",
+                "-q:v",
+                "5",
+                "-threads",
+                if quality == 0 { "1" } else { "2" },
+                "-f",
+                "image2pipe",
+                "pipe:1",
+            ])
+            .spawn()?,
         );
         let mut input = BufReader::with_capacity(65536, p.0.stdout.take().unwrap());
         let mut left = plan.budget();
@@ -244,6 +314,8 @@ pub struct Quick {
     focus: Option<(usize, Instant)>,
     worker: Option<std::thread::JoinHandle<()>>,
     exhausted: bool,
+    light: Option<bool>,
+    pub throttled: bool,
     failed: bool,
     pointer: Option<(f64, Instant)>,
     shown: Option<f64>,
@@ -414,6 +486,25 @@ impl Session {
             }
             return;
         };
+        let (low, critical) = pressure(Instant::now());
+        let mode = c[prefs::scrub_load];
+        let (light, hold) = throttle(
+            mode,
+            low,
+            critical,
+            self.health.constrained(),
+            st.pause,
+            dragging,
+        );
+        let light = if mode == 0 {
+            *self.quick.light.get_or_insert(light)
+        } else {
+            light
+        };
+        if light {
+            plan.quality = 0;
+            plan.paged = true;
+        }
         let ready = self.settled() && !st.seeking && !self.limit_preview();
         // Switch to bounded on-demand windows when an unusually complex
         // short clip exhausts its byte budget. Never evict a visible frame.
@@ -438,7 +529,9 @@ impl Session {
             self.quick.plan = Some(plan);
             self.quick.exhausted = exhausted;
         }
-        let can_fill = plan.can_fill(st.pause, ready, dragging);
+        self.quick.light = Some(light);
+        self.quick.throttled = hold || light;
+        let can_fill = !hold && plan.can_fill(st.pause, ready, dragging);
         self.quick.fill(path, plan, st.time(), st.pause, can_fill);
         if let Some(t) = self.quick.shown {
             if !self.settled()

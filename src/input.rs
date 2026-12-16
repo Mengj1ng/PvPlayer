@@ -196,6 +196,41 @@ impl App {
         self.refresh();
     }
 }
+
+// Only the playback surface owns shortcut keys. Native EDIT windows keep
+// their default input context and must finish composition before Enter/Esc.
+#[link(name = "imm32.dll",kind="raw-dylib")]
+unsafe extern "system" {
+    fn ImmAssociateContextEx(hwnd: HWND, ctx: isize, flags: u32) -> i32;
+    fn ImmGetContext(hwnd: HWND) -> isize;
+    fn ImmReleaseContext(hwnd: HWND, ctx: isize) -> i32;
+    fn ImmGetCompositionStringW(ctx: isize, index: u32, buf: *mut u8, size: u32) -> i32;
+    fn ImmGetVirtualKey(hwnd: HWND) -> u32;
+}
+pub fn playback_keys(hwnd: HWND) {
+    unsafe {
+        ImmAssociateContextEx(hwnd, 0, 0);
+    }
+}
+pub fn translate_playback(msg: &mut MSG, hwnd: HWND) {
+    if msg.hwnd == hwnd && msg.message == WM_KEYDOWN && msg.wParam == 0xe5 {
+        let vk = unsafe { ImmGetVirtualKey(hwnd) };
+        if (1..=254).contains(&vk) {
+            msg.wParam = vk as usize;
+        }
+    }
+}
+fn composing(hwnd: HWND) -> bool {
+    unsafe {
+        let ctx = ImmGetContext(hwnd);
+        if ctx == 0 {
+            return false;
+        }
+        let active = ImmGetCompositionStringW(ctx, 8, std::ptr::null_mut(), 0) > 0;
+        ImmReleaseContext(hwnd, ctx);
+        active
+    }
+}
 pub fn key(msg: &MSG) -> bool {
     if msg.message != WM_KEYDOWN || !matches!(msg.wParam, 13 | 27) {
         return false;
@@ -204,6 +239,7 @@ pub fn key(msg: &MSG) -> bool {
         let mut app = cell.borrow_mut();
         if let Some(a) = app.as_mut()
             && a.input.as_ref().is_some_and(|x| x.hwnd == msg.hwnd)
+            && !composing(msg.hwnd)
         {
             a.end_input(msg.wParam == 13);
             true

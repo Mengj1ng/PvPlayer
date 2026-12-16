@@ -18,6 +18,7 @@ pub struct Health {
     previous: (i64, i64),
     hold_until: Instant,
     low: u8,
+    slow_seeks: u8,
 }
 impl Default for Health {
     fn default() -> Self {
@@ -30,11 +31,20 @@ impl Default for Health {
             previous: (0, 0),
             hold_until: now,
             low: 0,
+            slow_seeks: 0,
         }
     }
 }
 impl Health {
     pub fn seeked(&mut self, ms: u128) {
+        self.slow_seeks = if ms >= 145 {
+            self.slow_seeks.saturating_add(1)
+        } else {
+            0
+        };
+        if self.slow_seeks >= 2 {
+            self.hold_until = Instant::now() + Duration::from_secs(3);
+        }
         self.latest = Some(ms);
         self.history[9].seek_ms = Some(ms);
     }

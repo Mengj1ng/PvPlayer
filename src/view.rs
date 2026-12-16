@@ -939,7 +939,9 @@ impl View {
                         ("定位耗时", seek),
                         (
                             "预览调度",
-                            if !s.adaptive {
+                            if s.quick.throttled {
+                                "低负载 · 优先播放"
+                            } else if !s.adaptive {
                                 "手动常开"
                             } else if s.health.constrained() && !t.pause {
                                 "降载 · 仅缓存"

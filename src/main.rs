@@ -1927,6 +1927,9 @@ impl App {
             191 => SubShift(0),
             33 => Prev,
             34 => Next,
+            27 if self.prefs[prefs::esc_behavior] == 1 => Close,
+            27 if self.prefs[prefs::esc_behavior] == 2 => Stop,
+            27 if self.prefs[prefs::esc_behavior] == 3 => Min,
             27 if self.v.panel != Panel::None => Hide,
             27 if self.displays.scopes.open || self.displays.audio.open => {
                 self.displays.last_action()
@@ -1934,6 +1937,7 @@ impl App {
             27 if self.compare.is_some() => CompareEnd,
             27 if self.v.full => Full,
             27 if self.v.frameless => Frameless,
+            27 if self.prefs[prefs::esc_behavior] == 0 => Close,
             37 => Step(-1),
             39 => Step(1),
             38 => Gain(1),
@@ -2460,6 +2464,7 @@ fn run() -> Result<(), String> {
         if win.is_null() {
             return Err(std::io::Error::last_os_error().to_string());
         }
+        input::playback_keys(win);
         let mut a = App::create(win, files.is_empty())?;
         let target = drop_zone::register(win);
         a.session.open(files);
@@ -2481,6 +2486,7 @@ fn run() -> Result<(), String> {
         UpdateWindow(win);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            input::translate_playback(&mut msg, win);
             if input::key(&msg) {
                 continue;
             }
