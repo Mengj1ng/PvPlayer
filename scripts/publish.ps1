@@ -28,7 +28,7 @@ try{
     $stem="PvPlayer-$tag-win-x64"
     $dir=(Resolve-Path -LiteralPath $Artifacts).Path
     $manifest="$dir/$stem-SHA256.txt"
-    $assets=@("$dir/$stem.zip","$dir/$stem-Setup.exe")
+    $assets=@("$dir/$stem.zip","$dir/$stem-Setup.exe","$dir/$stem.msi")
     $sums=Get-Content -LiteralPath $manifest
     foreach ($asset in $assets){
         $entry=(Get-FileHash -LiteralPath $asset).Hash+'  '+(Split-Path -Leaf $asset)

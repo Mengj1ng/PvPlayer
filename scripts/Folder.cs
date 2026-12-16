@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The Explorer-style picker is available even on the Windows PowerShell 5.1 host.
+// Explorer-style Windows shell folder picker.
 using System;
 using System.IO;
 using System.Runtime.InteropServices;

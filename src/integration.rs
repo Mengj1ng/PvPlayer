@@ -25,14 +25,12 @@ fn manage() -> String {
     let Ok(p) = std::env::current_exe() else {
         return "找不到程序".into();
     };
-    let script = p.with_file_name("PvIntegration.ps1");
+    let script = p.with_file_name("PvIntegration.exe");
     if !script.exists() {
         return "请使用完整发布包".into();
     }
-    if std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-STA", "-File"])
-        .arg(script)
-        .arg("Manage")
+    if std::process::Command::new(script)
+        .arg("formats")
         .creation_flags(0x08000000)
         .spawn()
         .is_err()
@@ -141,18 +139,18 @@ pub fn update_status() -> Option<String> {
     STATE.lock().ok()?.clone()
 }
 fn run_updater(options: &str) -> Option<String> {
-    let exe = PathBuf::from(std::env::var_os("SystemRoot")?)
-        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let script = format!(
-        "& {{\n{}\n}} -Current '{}' {}",
-        include_str!("../scripts/update.ps1"),
-        env!("CARGO_PKG_VERSION"),
-        options
-    );
-    // Windows PowerShell 5 must discover its own modules even if a parent uses pwsh 7.
-    let result = std::process::Command::new(&exe)
-        .env("PSModulePath", exe.parent()?.join("Modules"))
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+    let exe = std::env::current_exe()
+        .ok()?
+        .with_file_name("PvIntegration.exe");
+    let result = std::process::Command::new(exe)
+        .args([
+            if options == "-Download" {
+                "download"
+            } else {
+                "check"
+            },
+            env!("CARGO_PKG_VERSION"),
+        ])
         .creation_flags(0x08000000)
         .output()
         .ok()?;
@@ -216,8 +214,9 @@ pub fn updates(download: bool, manual: bool) -> Option<String> {
     show.then_some(status)
 }
 #[test]
-fn offline_update_fixtures() {
-    assert_eq!(run_updater("-SelfTest").as_deref(), Some("PASS"));
+fn release_response() {
+    assert!(version("v1.1.0") > version("1.0.0"));
+    assert!(version("1.1.0.4").is_none());
 }
 #[test]
 fn numeric_version() {

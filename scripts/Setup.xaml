@@ -1,0 +1,86 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="PvPlayer" WindowStartupLocation="CenterScreen" WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="True" Background="Transparent" Width="834" Height="528" FontFamily="Microsoft YaHei UI, Segoe UI" Foreground="#F3F5FA" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType">
+<Window.Resources>
+<Style TargetType="Button"><Setter Property="Cursor" Value="Hand"/><Setter Property="Height" Value="38"/><Setter Property="Padding" Value="17,0"/><Setter Property="Margin" Value="6,0,0,0"/><Setter Property="FontSize" Value="14"/><Setter Property="Background" Value="#22252C"/><Setter Property="Foreground" Value="#DAE0EA"/>
+<Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+<Grid RenderTransformOrigin=".5,.5"><Grid.RenderTransform><ScaleTransform/></Grid.RenderTransform>
+<Border Name="Face" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" CornerRadius="5"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+<Border Name="Sheen" Background="White" CornerRadius="5" Opacity="0" IsHitTestVisible="False"/></Grid>
+<ControlTemplate.Triggers>
+<Trigger Property="IsMouseOver" Value="True"><Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Sheen" Storyboard.TargetProperty="Opacity" To=".09" Duration="0:0:0.1"/></Storyboard></BeginStoryboard></Trigger.EnterActions><Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Sheen" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.14"/></Storyboard></BeginStoryboard></Trigger.ExitActions></Trigger>
+<Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="#A5C8FF"/><Setter TargetName="Face" Property="BorderThickness" Value="1"/></Trigger>
+<Trigger Property="IsPressed" Value="True"><Setter TargetName="Face" Property="Opacity" Value=".74"/></Trigger></ControlTemplate.Triggers>
+</ControlTemplate></Setter.Value></Setter></Style>
+<Style TargetType="CheckBox"><Setter Property="Foreground" Value="#E4E7EF"/><Setter Property="FontSize" Value="14"/><Setter Property="Cursor" Value="Hand"/>
+<Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
+<Border Name="Tile" Background="Transparent" Padding="0,9" BorderBrush="#272A31" BorderThickness="0,0,0,1"><DockPanel>
+<Border Name="Box" DockPanel.Dock="Left" Width="17" Height="17" Background="#2C3039" CornerRadius="3" Margin="0,0,13,0"><Path Name="Tick" Stroke="#10223D" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Data="M 4,9 L 7,12 L 13,5" Visibility="Hidden"/></Border>
+<ContentPresenter VerticalAlignment="Center"/></DockPanel></Border>
+<ControlTemplate.Triggers><Trigger Property="IsChecked" Value="True"><Setter TargetName="Box" Property="Background" Value="#92BCFF"/><Setter TargetName="Tick" Property="Visibility" Value="Visible"/></Trigger>
+<Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tile" Property="Background" Value="#171B22"/></Trigger>
+<Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#D0E4FF"/><Setter TargetName="Box" Property="BorderThickness" Value="1"/></Trigger>
+</ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>
+<Style TargetType="TextBlock" x:Key="Small" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"><Setter Property="FontSize" Value="12"/><Setter Property="Foreground" Value="#909AAB"/><Setter Property="VerticalAlignment" Value="Center"/><Setter Property="HorizontalAlignment" Value="Right"/></Style>
+</Window.Resources>
+<Viewbox StretchDirection="DownOnly">
+<Border Background="#121419" Width="810" Height="504" CornerRadius="13" Margin="12">
+<Border.Effect><DropShadowEffect BlurRadius="15" ShadowDepth="3" Opacity=".45"/></Border.Effect>
+<Grid Name="Frame"><Grid.ColumnDefinitions><ColumnDefinition Width="324"/><ColumnDefinition/></Grid.ColumnDefinitions>
+<Grid Name="Brand" ClipToBounds="True">
+<Grid.Clip><RectangleGeometry Rect="0,0,337,504" RadiusX="13" RadiusY="13"/></Grid.Clip>
+<Grid.Background><LinearGradientBrush StartPoint=".1,0" EndPoint=".75,1"><GradientStop Color="#101B34"/><GradientStop Color="#081227" Offset=".42"/><GradientStop Color="#10132C" Offset=".78"/><GradientStop Color="#0C1020" Offset="1"/></LinearGradientBrush></Grid.Background>
+<Canvas Width="324" Height="504" ClipToBounds="True">
+<Ellipse Width="550" Height="535" Canvas.Left="-185" Canvas.Top="-44"><Ellipse.Fill><RadialGradientBrush><GradientStop Color="#913344BD"/><GradientStop Color="#002A3DB5" Offset="1"/></RadialGradientBrush></Ellipse.Fill></Ellipse>
+<Ellipse Width="370" Height="338" Canvas.Left="35" Canvas.Top="112"><Ellipse.Fill><RadialGradientBrush><GradientStop Color="#75336DDB"/><GradientStop Color="#00083EAE" Offset="1"/></RadialGradientBrush></Ellipse.Fill></Ellipse>
+<Canvas Name="GridLines" Opacity=".20"/>
+<Canvas Name="Signal" Width="324" Height="504" RenderTransformOrigin=".5,.5" IsHitTestVisible="False"></Canvas>
+<Path Stroke="#8EBDD9FF" StrokeThickness="1" Data="M29,134 L29,123 L40,123 M284,123 L295,123 L295,134 M29,370 L29,381 L40,381 M284,381 L295,381 L295,370"/>
+</Canvas>
+<StackPanel Orientation="Horizontal" VerticalAlignment="Top" Margin="28,26,0,0">
+<Border Width="26" Height="26" Background="#E7F0FF" CornerRadius="8"><Path Fill="#142653" Data="M 9,6.5 Q 9,5 11,6 L 20,12 Q 21.5,13 20,14 L 11,20 Q 9,21 9,19.5 Z"/></Border>
+<TextBlock FontSize="19" FontWeight="SemiBold" Margin="9,-1,0,0" VerticalAlignment="Center">PvPlayer</TextBlock></StackPanel>
+<Grid VerticalAlignment="Bottom" Margin="29,0,29,27">
+<TextBlock FontFamily="Consolas" FontSize="12" Foreground="#B9C7E0" Name="VersionLabel"></TextBlock>
+<TextBlock HorizontalAlignment="Right" FontFamily="Consolas" FontSize="12" Foreground="#9FAEC9" Name="Status">Windows  /  x64</TextBlock></Grid>
+</Grid>
+<Grid Grid.Column="1"><Grid.RowDefinitions><RowDefinition Height="76"/><RowDefinition/><RowDefinition Height="85"/></Grid.RowDefinitions>
+<Grid Name="Header" Background="Transparent">
+<StackPanel Margin="42,4,0,0" Orientation="Horizontal" VerticalAlignment="Center">
+<Border Background="#29313E" Width="42" Height="3" CornerRadius="1"><Border Name="RailOne" Background="#8DBAFF" CornerRadius="1"/></Border>
+<Border Background="#29313E" Width="42" Height="3" CornerRadius="1" Margin="5,0,0,0"><Border Name="RailTwo" Background="#8DBAFF" CornerRadius="1" RenderTransformOrigin="0,.5"><Border.RenderTransform><ScaleTransform ScaleX="0"/></Border.RenderTransform></Border></Border>
+<TextBlock Name="Step" FontSize="13" Margin="13,0,0,0" FontWeight="Medium" Foreground="#9BA7BE"/></StackPanel>
+<Button Name="Cancel" Background="Transparent" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,12,12,0" Width="34" Height="34" Padding="0" IsCancel="True" ToolTip="关闭"><Path Stroke="#CED3DF" StrokeThickness="1.35" Data="M 0,0 L 11,11 M 11,0 L 0,11"/></Button>
+</Grid>
+<Grid Grid.Row="1" Margin="42,0" ClipToBounds="True">
+<StackPanel Name="Page" Margin="0,2,0,0">
+<TextBlock Name="Heading" FontFamily="Microsoft YaHei UI" FontSize="27" Margin="0,0,0,9" FontWeight="Bold"/>
+<TextBlock Name="Body" Foreground="#B3BDCE" FontSize="14" LineHeight="22" TextWrapping="Wrap" Margin="0,0,0,22"/>
+<StackPanel Name="Location">
+<TextBlock FontSize="13" FontWeight="SemiBold" Foreground="#E6E8F0" Margin="0,0,0,9">安装位置</TextBlock>
+<Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="80"/></Grid.ColumnDefinitions>
+<Border CornerRadius="5"><Border.Style><Style TargetType="Border"><Setter Property="Background" Value="#1E2128"/><Style.Triggers>
+<Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="Background" Value="#1E304A"/></Trigger>
+<Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#243044"/></Trigger>
+</Style.Triggers></Style></Border.Style><DockPanel>
+<Path Margin="13,0,0,0" VerticalAlignment="Center" Stroke="#A9BCD8" StrokeThickness="1.35" StrokeLineJoin="Round" Data="M0,2 Q0,0 2,0 L6,0 L8,2 L15,2 Q17,2 17,4 L17,12 Q17,14 15,14 L2,14 Q0,14 0,12 Z M0,5 L17,5"/>
+<TextBox Name="PathBox" FontFamily="Segoe UI, Microsoft YaHei UI" Background="Transparent" Foreground="#E0E7F1" BorderThickness="0" VerticalAlignment="Center" Margin="8,0" FontSize="13" CaretBrush="White"/></DockPanel></Border>
+<Button Grid.Column="1" Name="Browse" Content="浏览"/></Grid></StackPanel>
+<StackPanel Name="Includes" Margin="0,26,0,0">
+<TextBlock FontSize="12" Foreground="#8992A4" Margin="0,0,0,9">随附组件</TextBlock>
+<Grid Height="31"><Path HorizontalAlignment="Left" VerticalAlignment="Center" Data="M1,1 H17 V13 H1 Z M7,4 L12,7 L7,10 Z" Stroke="#8AB4F8" StrokeThickness="1.25" StrokeLineJoin="Round"/><TextBlock VerticalAlignment="Center" Margin="32,0" FontSize="13">视频播放</TextBlock><TextBlock Style="{StaticResource Small}">libmpv</TextBlock></Grid>
+<Grid Height="31"><Path HorizontalAlignment="Left" VerticalAlignment="Center" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M1,11 V6 M5,14 V1 M9,12 V4 M13,15 V0 M17,11 V6" Stroke="#8AB4F8" StrokeThickness="1.6"/><TextBlock VerticalAlignment="Center" Margin="32,0" FontSize="13">音频分析与媒体探测</TextBlock><TextBlock Style="{StaticResource Small}">FFmpeg  /  ffprobe</TextBlock></Grid>
+<Grid Height="31"><Path HorizontalAlignment="Left" VerticalAlignment="Center" Data="M1,0 V14 H18 M3,10 L7,5 L11,8 L17,1" Stroke="#8AB4F8" StrokeThickness="1.4" StrokeLineJoin="Round"/><TextBlock VerticalAlignment="Center" Margin="32,0" FontSize="13">色彩监看</TextBlock><TextBlock Style="{StaticResource Small}">HDRScopes</TextBlock></Grid>
+</StackPanel>
+<StackPanel Name="Options">
+<CheckBox Name="Video"><Grid><TextBlock>视频文件</TextBlock><TextBlock Style="{StaticResource Small}">MP4   MOV   MKV   WebM   MXF</TextBlock></Grid></CheckBox>
+<CheckBox Name="Audio"><Grid><TextBlock>音频文件</TextBlock><TextBlock Style="{StaticResource Small}">WAV   FLAC   AAC   MP3</TextBlock></Grid></CheckBox>
+<CheckBox Name="Transport"><Grid><TextBlock>传输流</TextBlock><TextBlock Style="{StaticResource Small}">TS   M2TS   MTS</TextBlock></Grid></CheckBox>
+<CheckBox Name="Png" Content="PNG  ·  单张和序列"/><CheckBox Name="Exr" Content="OpenEXR  ·  单张和序列"/>
+</StackPanel>
+<CheckBox Name="KeepBox" IsChecked="True" Content="保留偏好设置、进度和工作区"/>
+<ProgressBar Name="Busy" Height="4" Margin="0,26" Foreground="#90BFFF" Background="#29384B" BorderThickness="0"/>
+</StackPanel><Image Name="Previous" IsHitTestVisible="False" Stretch="None" VerticalAlignment="Top" HorizontalAlignment="Left" Margin="0,2,0,0" Opacity="0"/>
+</Grid>
+<Grid Grid.Row="2" Margin="42,0,42,8"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+<Button Name="Back" Margin="-10,0,0,0" Padding="10,0" Background="Transparent" Foreground="#BAC3D3" HorizontalAlignment="Left" Content="返回"/>
+<Button Grid.Column="1" Name="Next" IsDefault="True" Background="#9FC4FF" Foreground="#0E203A" FontSize="14" FontWeight="SemiBold" MinWidth="116"/>
+</Grid></Grid></Grid></Border></Viewbox></Window>

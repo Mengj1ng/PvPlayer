@@ -1,12 +1,13 @@
-param([Parameter(Mandatory)][string]$Target)
+param([string]$Target,[string]$Version,[string]$Msi,[string]$Setup,[string[]]$Formats)
 $ErrorActionPreference='Stop'
 $fx="$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319"
-$dll=Join-Path $Target 'PvFlow.dll'
-& "$fx\csc.exe" /nologo /target:library /optimize+ "/out:$dll" "/r:$fx\WPF\WindowsBase.dll" "/r:$fx\WPF\PresentationCore.dll" "/r:$fx\WPF\PresentationFramework.dll" "/r:$fx\System.Xaml.dll" "$PSScriptRoot\Flow.cs" "$PSScriptRoot\Folder.cs"
-if($LASTEXITCODE){throw 'Motion renderer build failed'}
-# Load from memory to avoid locking the installation or creating a second temporary DLL.
-$bytes=[Convert]::ToBase64String([IO.File]::ReadAllBytes($dll))
-$script=[IO.File]::ReadAllText("$PSScriptRoot\Install.ps1")
-if(!$script.Contains('# EMBED_PV_FLOW')){throw 'Missing installation artwork marker'}
-$body=$script.Replace('# EMBED_PV_FLOW',"[void][Reflection.Assembly]::Load([Convert]::FromBase64String('$bytes'))")
-[IO.File]::WriteAllText("$Target/InstallerUI.ps1",$body,[Text.UTF8Encoding]::new($true))
+if($Version -notmatch '^\d+\.\d+\.\d+$' -or ($Formats|Where-Object {$_ -notmatch '^[a-z0-9]{1,5}$'})){throw 'Invalid version or file type'}
+$hash=(Get-FileHash -LiteralPath $Msi).Hash
+[IO.File]::WriteAllText("$Target\PvPayload.cs",@"
+[assembly:System.Reflection.AssemblyVersion("$Version.0")]
+static class Payload {
+    public const string Version="$Version", Sha="$hash", Formats="$($Formats -join ',')";
+}
+"@)
+& "$fx\csc.exe" /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ "/out:$Setup" "/r:$fx\WPF\WindowsBase.dll" "/r:$fx\WPF\PresentationCore.dll" "/r:$fx\WPF\PresentationFramework.dll" "/r:$fx\System.Xaml.dll" "/win32icon:$PSScriptRoot\..\assets\PvPlayer.ico" "/resource:$Msi,PvPlayer.msi" "/resource:$PSScriptRoot\Setup.xaml,Setup.xaml" "$PSScriptRoot\Flow.cs" "$PSScriptRoot\Folder.cs" "$PSScriptRoot\Setup.cs" "$Target\PvPayload.cs"
+if($LASTEXITCODE){throw 'Setup compiler failed'}
