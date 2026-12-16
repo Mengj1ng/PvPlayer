@@ -35,7 +35,8 @@ pub struct Note {
     pub frame: u64,
     pub end: u64,
     pub text: String,
-    pub done: bool,
+    // Round-trip the fourth legacy field without exposing task states.
+    legacy_done: bool,
     pub marks: Vec<Mark>,
     pub replies: Vec<String>,
 }
@@ -45,7 +46,7 @@ impl Note {
             frame,
             end: frame,
             text: String::new(),
-            done: false,
+            legacy_done: false,
             marks: vec![],
             replies: vec![],
         }
@@ -65,9 +66,6 @@ impl Note {
     pub fn region(&self) -> Option<Region> {
         self.marks.iter().find_map(Mark::region)
     }
-    pub fn status(&self) -> &'static str {
-        if self.done { "已解决" } else { "待处理" }
-    }
     fn parse(line: &str) -> Option<Self> {
         let mut fields = line.split('\t');
         let frame = fields.next()?.parse().ok()?;
@@ -78,7 +76,7 @@ impl Note {
             .and_then(|v| v.parse().ok())
             .unwrap_or(frame)
             .max(frame);
-        note.done = fields.next() == Some("1");
+        note.legacy_done = fields.next() == Some("1");
         let legacy = fields.next().and_then(Region::decode);
         for f in fields {
             if let Some(reply) = f.strip_prefix("R:") {
@@ -103,7 +101,7 @@ impl Note {
             self.frame,
             self.text,
             self.end,
-            u8::from(self.done),
+            u8::from(self.legacy_done),
             self.region().map(Region::code).unwrap_or_default()
         );
         for m in &self.marks {
@@ -278,7 +276,6 @@ impl Notebook {
         } else {
             let n = self.note_mut(frame);
             if n.text != text || n.end != end {
-                n.done = false;
                 n.text = text;
                 n.end = end;
             }
@@ -299,7 +296,6 @@ impl Notebook {
             n.text = body;
         }
         n.marks.push(m);
-        n.done = false;
         self.save()
     }
     pub fn reply(&mut self, frame: u64, text: &str) -> io::Result<()> {
@@ -308,7 +304,6 @@ impl Notebook {
             && !body.is_empty()
         {
             n.replies.push(body);
-            n.done = false;
             self.save()?;
         }
         Ok(())
@@ -320,7 +315,6 @@ impl Notebook {
             {
                 let n = self.note_mut(frame);
                 n.marks.push(m);
-                n.done = false;
             } else {
                 return Ok(());
             }
@@ -331,37 +325,23 @@ impl Notebook {
                 self.redo.clear();
             }
             self.redo.push((frame, m));
-            n.done = false;
             self.items.retain(|n| !n.empty());
         } else {
             return Ok(());
         }
         self.save()
     }
-    pub fn toggle(&mut self, frame: u64) -> io::Result<()> {
-        if let Some(n) = self.items.iter_mut().find(|n| n.frame == frame) {
-            n.done = !n.done;
+    pub fn step(&self, frame: u64, next: bool) -> Option<(usize, u64)> {
+        let count = self.items.len();
+        if count == 0 {
+            return None;
         }
-        self.save()
-    }
-    pub fn filtered(&self, pending: bool) -> impl DoubleEndedIterator<Item = &Note> + Clone {
-        self.items.iter().filter(move |n| !pending || !n.done)
-    }
-    pub fn step(&self, frame: u64, pending: bool, next: bool) -> Option<(usize, u64)> {
-        let mut iter = self
-            .filtered(pending)
-            .enumerate()
-            .map(|(i, n)| (i, n.frame));
-        if next {
-            iter.clone()
-                .find(|&(_, f)| f > frame)
-                .or_else(|| iter.next())
+        let i = if next {
+            self.items.partition_point(|n| n.frame <= frame) % count
         } else {
-            iter.clone()
-                .filter(|&(_, f)| f < frame)
-                .last()
-                .or_else(|| iter.last())
-        }
+            (self.items.partition_point(|n| n.frame < frame) + count - 1) % count
+        };
+        Some((i, self.items[i].frame))
     }
     pub fn save(&self) -> io::Result<()> {
         if self.remember {
@@ -397,7 +377,7 @@ impl Notebook {
             format!("\"{guard}{}\"", s.replace('"', "\"\""))
         }
         let mut out =
-            "\u{feff}文件名,源时码,片内时码,零基帧号,帧率,批注,结束帧,结束时码,处理状态,区域百分比,画面标注,跟进记录\r\n"
+            "\u{feff}文件名,源时码,片内时码,零基帧号,帧率,批注,结束帧,结束时码,区域百分比,画面标注,跟进记录\r\n"
                 .to_string();
         if let Some(tc) = s.timeline() {
             for n in &self.items {
@@ -409,7 +389,7 @@ impl Notebook {
                 };
                 let _ = write!(
                     out,
-                    "{},{},{},{},{:.6},{},{},{},{},{},{},{}\r\n",
+                    "{},{},{},{},{:.6},{},{},{},{},{},{}\r\n",
                     quote(name),
                     source,
                     tc.relative().format(t),
@@ -418,7 +398,6 @@ impl Notebook {
                     quote(&n.text),
                     n.end,
                     tc.relative().format(tc.seconds(n.end)),
-                    n.status(),
                     n.region().map(Region::label).unwrap_or_default(),
                     quote(
                         &n.marks
@@ -465,11 +444,14 @@ fn moved_media_and_csv() {
         html.contains("00:01:00;02")
             && html.contains("&amp; &lt;b&gt;")
             && !html.contains("<script>")
+            && !html.contains("待处理")
+            && !html.contains("已解决")
     );
     b.update(1824, "").unwrap();
     let data = b.csv("视频.mov", &st);
     assert!(
-        data.contains("00:01:00;02")
+        !data.contains("处理状态")
+            && data.contains("00:01:00;02")
             && data.contains("'=a, ")
             && data.contains("\u{22}\u{22}复核\u{22}\u{22}")
     );
@@ -488,7 +470,7 @@ mod properties {
             let mut book=Notebook::default();
             for (a,b,action) in ops{
                 match action {
-                    0=>book.toggle(a).unwrap(),
+                    0=>book.reply(a,"复查").unwrap(),
                     1=>book.update(a,"").unwrap(),
                     _=> book.range(a,b," 甲\t乙\n💡 ").unwrap(),
                 }
@@ -498,13 +480,13 @@ mod properties {
                 prop_assert!(n.end>=n.frame);
                 prop_assert_eq!(Note::parse(&n.row()),Some(n.clone()));
             }
-            let pending:Vec<_>=book.items.iter().filter(|n|!n.done).map(|n|n.frame).collect();
-            let choice=book.step(f,true,next);
-            prop_assert_eq!(choice.is_none(),pending.is_empty());
+            let frames:Vec<_>=book.items.iter().map(|n|n.frame).collect();
+            let choice=book.step(f,next);
+            prop_assert_eq!(choice.is_none(),frames.is_empty());
             if let Some((i,at))=choice{
-                prop_assert_eq!(pending[i],at);
-                let j=if next{pending.partition_point(|&x|x<=f)}else{pending.partition_point(|&x|x<f)+pending.len()-1};
-                prop_assert_eq!(j%pending.len(),i);
+                prop_assert_eq!(frames[i],at);
+                let j=if next{frames.partition_point(|&x|x<=f)}else{frames.partition_point(|&x|x<f)+frames.len()-1};
+                prop_assert_eq!(j%frames.len(),i);
             }
         }
         #[test]
@@ -512,25 +494,25 @@ mod properties {
             let area=Region([a,b,x.max(a+1),y.max(b+1)]);
             let mut book=Notebook::default();
             book.mark(17,area,"alpha").unwrap();
-            book.toggle(17).unwrap();
+            book.reply(17,"第二遍").unwrap();
             book.range(17,31,"modified").unwrap();
             let note=Note::parse(&book.items[0].row()).unwrap();
             prop_assert_eq!(note.region(),Some(area));
             prop_assert_eq!(note.end,31);
-            prop_assert!(!note.done);
+            prop_assert_eq!(&note.replies, &["第二遍"]);
             prop_assert!(Region::decode("0,0,11000,17").is_none());
         }
         #[test]
         fn fuzz_legacy_notes(text in ".{1,80}",frame in 0u64..5_000_000) {
             let mut b=Notebook::default();
             let legacy=Note::parse(&format!("{frame}\told")).unwrap();
-            prop_assert_eq!((legacy.frame,legacy.end,legacy.done),(frame,frame,false));
+            prop_assert_eq!((legacy.frame,legacy.end,legacy.legacy_done),(frame,frame,false));
             b.items.push(legacy);
-            b.toggle(frame).unwrap();
+            b.reply(frame,"复查").unwrap();
             let s=format!("+{text}</script>");
             b.range(frame,frame+9,&s).unwrap();
             let n=&b.items[0];
-            prop_assert!(!n.done);
+            prop_assert_eq!(&n.replies, &["复查"]);
             prop_assert_eq!(Note::parse(&n.row()),Some(n.clone()));
             let status=Status{fps:60.,..Default::default()};
             prop_assert!(b.csv("=file",&status).contains("\"'+"));
@@ -564,7 +546,7 @@ fn reopen_rename_move_replace_and_restore() {
     arrow.extend([7, 2000]);
     a.annotate(33, arrow, "").unwrap();
     a.reply(33, "已复查").unwrap();
-    a.toggle(33).unwrap();
+    a.reply(33, "再核一次").unwrap();
     a.portable(&original, &backup, true).unwrap();
     assert_eq!(open(&original).items, a.items);
     fs::rename(&original, &renamed).unwrap();

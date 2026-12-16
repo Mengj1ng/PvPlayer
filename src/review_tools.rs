@@ -761,7 +761,8 @@ impl App {
             };
             for n in s
                 .notes
-                .filtered(self.v.pending_only)
+                .items
+                .iter()
                 .filter(|n| (n.frame..=n.end).contains(&at))
             {
                 marks.extend_from_slice(&n.marks)

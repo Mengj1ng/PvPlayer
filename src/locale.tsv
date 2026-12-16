@@ -833,15 +833,12 @@ Esc 键行为	Esc action	Esc キーの動作	Esc 키 동작
 下一个待复核点	Next unchecked	次の未確認箇所	다음 미확인 지점
 没有待复核的候选	No pending issues	未確認の候補なし	미확인 후보 없음
 标记区间	Range	区間指定	구간 표시
-待处理	Open	未対応	대기 중
-已解决	Resolved	解決済み	해결됨
 全部	All	すべて	전체
 结束	End	終了	종료
 编辑	Edit	編集	편집
 循环	Loop	ループ	반복
 停止	Stop	停止	정지
 本地保存	Save locally	端末に保存	로컬 저장
-全部已解决	All resolved	すべて解決済み	모두 해결됨
 按 N 批注 · Ctrl 拖框标记	N to comment · Ctrl+drag to mark	N で注釈 · Ctrl で範囲選択	N 메모 · Ctrl 드래그로 표시
 区域	Region	領域	영역
 区域批注	Area note	領域注釈	영역 메모
@@ -877,7 +874,6 @@ Esc 键行为	Esc action	Esc キーの動作	Esc 키 동작
 张截图提取失败	missing screenshots	枚の取得に失敗	이미지 추출 실패
 此帧提取失败，保留批注	Frame unavailable. Notes preserved.	画像を取得できません。注釈は保持されています。	프레임 추출 실패. 주석은 유지됩니다.
 截图帧	Frame	キャプチャフレーム	캡처 프레임
-只看待处理	Open only	未対応のみ	미해결만
 隐藏标记	Hide marks	マークを隠す	표시 숨기기
 打印全部或另存为 PDF	Print all or save PDF	すべて印刷または PDF 保存	전체 인쇄 또는 PDF 저장
 区间显示起始帧 · 截图仅供定位	Range start shown · Images for reference only	区間は開始フレームを表示 · 画像は参照用	구간의 첫 프레임 표시 · 참조용 이미지
@@ -891,3 +887,6 @@ Esc 键行为	Esc action	Esc キーの動作	Esc 키 동작
 请选择 .pvreview 文件	Choose a .pvreview file	.pvreview ファイルを選択	.pvreview 파일 선택
 批注备份超过 32 MiB	Review backup exceeds 32 MiB	バックアップが 32 MiB を超えています	주석 백업이 32 MiB를 초과함
 批注记录无效	Invalid review entry	無効な注釈	잘못된 주석
+放大截图	Enlarge image	画像を拡大	이미지 확대
+关闭预览	Close preview	プレビューを閉じる	미리보기 닫기
+单击截图放大	Click an image to enlarge	画像をクリックして拡大	이미지를 클릭하여 확대

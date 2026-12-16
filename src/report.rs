@@ -2,7 +2,7 @@
 //! report references the source path, remote resources, or executable scripts.
 use crate::{
     App, R, Session,
-    ink::{COLORS, Geometry},
+    ink::{self, COLORS, Geometry},
     locale::tr,
     notes::{self, Note},
     studio,
@@ -56,28 +56,33 @@ struct Still {
 impl Still {
     fn render(&self, out: &mut impl Write, note: &Note) -> io::Result<()> {
         let (w, h) = (self.w, self.h);
+        let id = note.frame;
         write!(
             out,
-            r##"<figure><svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="#{}" viewBox="0 0 {w} {h}"><image width="{w}" height="{h}" href="data:image/jpeg;base64,{}"/><g class="ink">"##,
-            note.frame,
+            r##"<figure><button class="thumb" type="button" popovertarget="zoom-{id}" aria-label="{} #{id}"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" aria-hidden="true"><image id="pic-{id}" width="{w}" height="{h}" href="data:image/jpeg;base64,{}"/><g id="marks-{id}" class="ink">"##,
+            tr("放大截图"),
             base64(&self.bytes)
         )?;
-        let unit = (w.min(h) as f64 / 180.).clamp(2., 10.);
+        let unit = ink::weight(R(0, 0, w, h));
         for m in &note.marks {
             let color = COLORS[m.ink];
             match m.geometry(R(0, 0, w, h), unit) {
-                Geometry::Lines(lines) => {
-                    for (width, ink) in [(unit + 2., 0x141921), (unit, color)] {
-                        for line in &lines {
-                            write!(
-                                out,
-                                r##"<polyline fill="none" stroke="#{ink:06x}" stroke-width="{width:.2}" stroke-linejoin="round" stroke-linecap="round" points=""##
-                            )?;
-                            for (x, y) in line {
-                                write!(out, "{x},{y} ")?
-                            }
-                            write!(out, "\"/>")?;
-                        }
+                Geometry::Lines { line, head } => {
+                    let width = unit;
+                    write!(
+                        out,
+                        r##"<polyline fill="none" stroke="#{color:06x}" stroke-width="{width:.2}" stroke-linejoin="round" stroke-linecap="round" points=""##
+                    )?;
+                    for (x, y) in &line {
+                        write!(out, "{x},{y} ")?;
+                    }
+                    write!(out, "\"/>")?;
+                    if let Some([(a, b), (c, d), (e, f)]) = head {
+                        write!(
+                            out,
+                            r##"<polygon points="{a},{b} {c},{d} {e},{f}" fill="#{color:06x}" stroke="#{color:06x}" stroke-width="{:.2}" stroke-linejoin="round"/>"##,
+                            ink::head_width(unit)
+                        )?;
                     }
                 }
                 Geometry::Text {
@@ -85,16 +90,22 @@ impl Still {
                     lines,
                     size,
                 } => {
+                    let bg = ink::LABEL;
+                    let fg = ink::LABEL_TEXT;
                     write!(
                         out,
-                        r##"<rect x="{x}" y="{y}" width="{width}" height="{height}" rx="5" fill="#101923"/><rect x="{x}" y="{}" width="3" height="{}" fill="#{color:06x}"/>"##,
-                        y + 4,
-                        height - 8
+                        r##"<rect x="{x}" y="{y}" width="{width}" height="{height}" rx="{}" fill="#{bg:06x}"/><rect x="{}" y="{}" width="{}" height="{}" rx="{}" fill="#{color:06x}"/>"##,
+                        (size / 3).max(4),
+                        x + size / 5,
+                        y + size / 4,
+                        (size / 7).max(2),
+                        height - size / 2,
+                        size / 12
                     )?;
                     for (i, line) in lines.iter().enumerate() {
                         write!(
                             out,
-                            r##"<text x="{}" y="{}" fill="#{color:06x}" font-size="{size}" font-weight="600">{}</text>"##,
+                            r##"<text x="{}" y="{}" fill="#{fg:06x}" font-size="{size}" font-weight="600">{}</text>"##,
                             x + size / 2,
                             y + size + 3 + i as i32 * (size + 4),
                             escape(line)
@@ -103,7 +114,12 @@ impl Still {
                 }
             }
         }
-        write!(out, "</g></svg></figure>")
+        write!(
+            out,
+            r##"</g></svg></button><div popover="auto" id="zoom-{id}"><button type="button" popovertarget="zoom-{id}" popovertargetaction="hide" aria-label="{}"><svg viewBox="0 0 {w} {h}" aria-hidden="true"><use href="#pic-{id}"/><use class="ink" href="#marks-{id}"/></svg><span>#{id} &nbsp; · &nbsp; {} &nbsp; Esc</span></button></div></figure>"##,
+            tr("关闭预览"),
+            tr("关闭")
+        )
     }
 }
 #[derive(Clone)]
@@ -370,7 +386,6 @@ impl Report {
         cancel: &AtomicBool,
     ) -> io::Result<usize> {
         let tc = self.tc;
-        let pending = self.items.iter().filter(|n| !n.done).count();
         let total = self.items.len();
         let mut missing = 0;
         let lang = ["zh-CN", "en", "ja", "ko"][crate::locale::language()];
@@ -379,19 +394,15 @@ impl Report {
             out,
             r##"<!doctype html><html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"><title>{title} · PvPlayer</title><style>{}</style></head><body>
 <header><div><svg viewBox="0 0 32 32"><rect width="32" height="32" rx="10" fill="#113e76"/><path d="M12 8L24 16L12 24Z" fill="white" stroke="white" stroke-linejoin="round" stroke-width="2"/></svg><b>PvPlayer</b><small>{}</small></div>
-<h1>{title}</h1><div><span>{:.3} fps</span><span>{} {total}</span><span>{} {pending}</span><span>{} {}</span></div></header>
-<nav><label><input id="pending" type="checkbox">{}</label><label><input id="raw" type="checkbox">{}</label><span>Ctrl + P &nbsp;·&nbsp; {}</span></nav><p id="empty">{}</p>"##,
+<h1>{title}</h1><div class="meta"><span>{:.3} fps</span><span>{} {total}</span></div></header>
+<nav><label><input id="raw" type="checkbox">{}</label><span>{}</span><span>Ctrl + P &nbsp;·&nbsp; {}</span></nav><main>"##,
             include_str!("review.css"),
             tr("审片报告"),
             self.fps,
             tr("批注"),
-            tr("待处理"),
-            tr("已解决"),
-            total - pending,
-            tr("只看待处理"),
             tr("隐藏标记"),
-            tr("打印全部或另存为 PDF"),
-            tr("全部已解决")
+            tr("单击截图放大"),
+            tr("打印全部或另存为 PDF")
         )?;
         for (i, n) in self.items.iter().enumerate() {
             if cancel.load(Ordering::Relaxed) {
@@ -409,15 +420,7 @@ impl Report {
             } else {
                 format!(" – #{}", n.end)
             };
-            let class = if n.done { "done" } else { "open" };
-            write!(
-                out,
-                r#"<article class="{class}"><div><b>{:02} / {total:02}</b><time>{}{range}</time><small>#{}{span}</small><em>{}</em></div>"#,
-                i + 1,
-                tc.relative().format(at),
-                n.frame,
-                tr(n.status())
-            )?;
+            write!(out, "<article>")?;
             if let Some(snapshot) = self
                 .sources
                 .get(i)
@@ -433,21 +436,27 @@ impl Report {
                     tr("此帧提取失败，保留批注")
                 )?;
             }
-            write!(out, "<section><h2>{}</h2>", escape(n.summary()))?;
-            let source = if tc.sourced {
-                format!(" · {} {}", tr("源时码"), tc.format(at))
-            } else {
-                String::new()
-            };
             write!(
                 out,
-                "<figcaption>{} #{}{} · {} {}</figcaption>",
-                tr("截图帧"),
+                r#"<section><div class="stamp"><b>{:02}</b><time>{}{range}</time><small>#{}{span}</small></div><h2>{}</h2>"#,
+                i + 1,
+                tc.relative().format(at),
                 n.frame,
-                source,
-                tr("标记"),
-                n.marks.len()
+                escape(n.summary())
             )?;
+            if tc.sourced || !n.marks.is_empty() {
+                write!(out, "<small>")?;
+                if tc.sourced {
+                    write!(out, "{} {}", tr("源时码"), tc.format(at))?;
+                }
+                if !n.marks.is_empty() {
+                    if tc.sourced {
+                        write!(out, " &nbsp; · &nbsp; ")?;
+                    }
+                    write!(out, "{} {}", tr("标记"), n.marks.len())?;
+                }
+                write!(out, "</small>")?;
+            }
             for (j, reply) in n.replies.iter().enumerate() {
                 write!(
                     out,
@@ -462,7 +471,7 @@ impl Report {
         }
         write!(
             out,
-            "<footer><b>PvPlayer</b><small>{}</small></footer></body></html>",
+            "</main><footer><b>PvPlayer</b><small>{}</small></footer></body></html>",
             tr("区间显示起始帧 · 截图仅供定位")
         )?;
         Ok(missing)
@@ -570,6 +579,8 @@ mod tests {
             page.contains("base64,YWJj")
                 && page.contains("&lt;script&gt;")
                 && !page.contains("<script>")
+                && page.contains("popovertarget=\"zoom-1\"")
+                && page.matches("data:image/jpeg;base64,").count() == 1
         );
         let temp = std::env::temp_dir().join(format!("pv-cancel-{}.html", std::process::id()));
         std::fs::write(&temp, b"old").unwrap();
@@ -672,8 +683,8 @@ mod tests {
         }
         b.reply(1755, "请循环查看这段动作，重点看箭头指向的区域。")
             .unwrap();
-        b.reply(3160, "示例复核记录，已确认。").unwrap();
-        b.toggle(3160).unwrap();
+        b.reply(3160, "对照前后两帧，保留发丝上的高光层次。")
+            .unwrap();
         let sources = b
             .items
             .iter()

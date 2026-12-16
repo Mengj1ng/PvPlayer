@@ -51,10 +51,8 @@ pub enum Action {
     ReviewFile(bool),
     NoteRange,
     EditNote(u64),
-    ToggleNote(u64),
     LoopNote(u64),
     StepNote(bool),
-    FilterNotes,
     RememberNotes,
     BatchQc,
     PauseQc,
@@ -186,7 +184,6 @@ pub struct View {
     pub report: Option<crate::report::Job>,
     pub pen: crate::ink::Tool,
     pub ink: usize,
-    pub pending_only: bool,
     pub mouse: (i32, i32),
     pub drag: Action,
     pub seek: f64,
@@ -1204,7 +1201,7 @@ impl View {
                     continue;
                 }
                 let x = pad + (tc.seconds(note.frame) / t.dur * len as f64).round() as i32;
-                let color = if note.done { c.p.faint } else { c.p.mint };
+                let color = c.p.mint;
                 if note.end > note.frame {
                     let end =
                         pad + (tc.seconds(note.end).min(t.dur) / t.dur * len as f64).round() as i32;
@@ -1591,25 +1588,14 @@ impl View {
     fn review_panel(&mut self, c: &Canvas, s: &Session, R(x, y, w, h): R) {
         let book = &s.notes;
         let count = book.items.len();
-        let pending = book.filtered(true).count();
-        let visible = if self.pending_only { pending } else { count };
         let span = book
             .start
             .map_or_else(|| "标记区间".to_string(), |f| format!("结束 #{f}"));
         let cells = [
             (AddNote, "帧批注", false),
             (NoteRange, &span, book.start.is_some()),
-            (
-                FilterNotes,
-                if self.pending_only {
-                    "待处理"
-                } else {
-                    "全部"
-                },
-                self.pending_only,
-            ),
         ];
-        let bw = (w - 24) / 3;
+        let bw = (w - 20) / 2;
         for (i, (action, title, active)) in cells.into_iter().enumerate() {
             let r = R(x + 8 + i as i32 * (bw + 4), y, bw, 28);
             c.round(r, 5, c.p.layer);
@@ -1649,11 +1635,11 @@ impl View {
         } else {
             (y, h)
         };
-        let stats = format!("待处理 {pending}   ·   已解决 {}", count - pending);
+        let stats = format!("{}   {count}", crate::locale::tr("批注"));
         c.text(R(x + 12, y + 34, w - 90, 24), &stats, 12, c.p.dim, false);
         for (i, next) in [false, true].into_iter().enumerate() {
             let r = R(x + w - 74 + i as i32 * 34, y + 34, 30, 24);
-            let col = if visible > 0 {
+            let col = if count > 0 {
                 self.button(c, r, StepNote(next), false)
             } else {
                 c.p.faint
@@ -1661,26 +1647,23 @@ impl View {
             c.text(r, if next { "↓" } else { "↑" }, 14, col, true);
         }
         let rows = ((h - 108) / 84).max(0) as usize;
-        self.note_offset = self.note_offset.min(visible.saturating_sub(rows));
+        self.note_offset = self.note_offset.min(count.saturating_sub(rows));
         let Some(tc) = s.st.timeline().filter(|_| s.ready) else {
             return;
         };
         let frame = tc.frame(s.st.time());
-        if visible == 0 && rows > 0 {
+        if count == 0 && rows > 0 {
             c.text(
                 R(x + 8, y + 74, w - 16, 28),
-                if count == 0 {
-                    "按 N 批注 · Ctrl 拖框标记"
-                } else {
-                    "全部已解决"
-                },
+                "按 N 批注 · Ctrl 拖框标记",
                 14,
                 c.p.dim,
                 true,
             );
         }
         for (i, n) in book
-            .filtered(self.pending_only)
+            .items
+            .iter()
             .skip(self.note_offset)
             .take(rows)
             .enumerate()
@@ -1688,7 +1671,7 @@ impl View {
             let r = R(x + 8, y + 64 + i as i32 * 84, w - 16, 80);
             let current = (n.frame..=n.end).contains(&frame);
             c.round(r, 6, if current { c.p.active } else { c.p.layer });
-            let left = R(r.0, r.1, r.2 - 78, 54);
+            let left = R(r.0, r.1, r.2 - 58, 54);
             let col = self.button(c, left, NoteAt(n.frame), current);
             let stamp = |f| tc.relative().format(tc.seconds(f));
             let time = if n.frame == n.end {
@@ -1702,7 +1685,7 @@ impl View {
                 R(left.0 + 9, left.1 + 5, left.2 - 14, 20),
                 &time,
                 12,
-                if n.done { c.p.dim } else { c.p.mint },
+                c.p.mint,
                 false,
             );
             c.raw_text(
@@ -1712,32 +1695,31 @@ impl View {
                 col,
                 false,
             );
-            let thread = R(r.0 + 5, r.1 + 54, r.2 - 82, 23);
-            let hint = format!(
-                "{} 标记    ·    {} 跟进    ›",
-                n.marks.len(),
-                n.replies.len()
-            );
+            let thread = R(r.0 + 5, r.1 + 53, r.2 - 64, 24);
+            let hint = match (n.marks.len(), n.replies.len()) {
+                (0, 0) => "批注详情   ›".to_owned(),
+                (0, b) => format!("{b} 跟进   ›"),
+                (a, 0) => format!("{a} 标记   ›"),
+                (a, b) => format!("{a} 标记    ·    {b} 跟进   ›"),
+            };
             let col = self.button(c, thread, Thread(n.frame), false);
             c.text(
                 R(thread.0 + 5, thread.1, thread.2 - 5, thread.3),
                 &hint,
-                11,
+                12,
                 if thread.hit(self.mouse) { col } else { c.p.dim },
                 false,
             );
-            let reply = R(r.0 + r.2 - 75, r.1 + 54, 70, 22);
+            let action = |dy| R(r.0 + r.2 - 55, r.1 + dy, 51, 24);
+            let reply = action(53);
             let ink = self.button(c, reply, Reply(n.frame), false);
-            c.text(reply, "跟进", 11, ink, true);
-            let r = R(r.0 + r.2 - 75, r.1 + 4, 70, 24);
-            let ink = self.button(c, r, ToggleNote(n.frame), n.done);
-            c.text(r, n.status(), 12, ink, true);
+            c.text(reply, "跟进", 12, ink, true);
             let range = n.end > n.frame;
-            let edit = R(r.0, r.1 + 26, if range { 34 } else { 70 }, 24);
+            let edit = action(3);
             let ink = self.button(c, edit, EditNote(n.frame), false);
             c.text(edit, "编辑", 11, ink, true);
             if range {
-                let r = R(edit.0 + 36, edit.1, 34, 24);
+                let r = action(28);
                 let looping = s.st.a.zip(s.st.b).is_some_and(|(a, b)| {
                     tc.frame(a) == n.frame && tc.frame(b) == n.end.saturating_add(1)
                 });
@@ -1746,6 +1728,7 @@ impl View {
             }
         }
         if h >= 108 {
+            let bw = (w - 24) / 3;
             let export = self.report.as_ref().map_or_else(
                 || "图文报告".to_owned(),
                 |j| format!("{}/{} 取消", j.count, j.total),

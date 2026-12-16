@@ -266,11 +266,14 @@ fn review_tools(app: &mut App, dir: &std::path::Path) {
     wait_for(app, |a| {
         a.session.st.a.is_none() && a.session.st.b.is_none()
     });
-    app.action(ToggleNote(n.frame));
-    app.action(FilterNotes);
-    render(app, "review-pending");
-    assert!(!app.v.hits.iter().any(|(_, a)| *a == LoopNote(n.frame)));
-    app.action(FilterNotes);
+    app.action(Reply(n.frame));
+    unsafe {
+        SetWindowTextW(app.input.as_ref().unwrap().hwnd, wide("复核边缘").as_ptr());
+    }
+    app.end_input(true);
+    render(app, "review-thread");
+    assert_eq!(app.session.notes.items[0].replies, ["复核边缘"]);
+    assert!(app.v.hits.iter().any(|(_, a)| *a == LoopNote(n.frame)));
     app.action(NotesPanel);
     app.action(NoteAt(n.frame));
     wait_for(app, |a| {

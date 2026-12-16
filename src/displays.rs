@@ -316,7 +316,7 @@ impl App {
         if style == 8 {
             c.rect(area, 0);
             let bounds = d.region.unwrap().2;
-            let unit = (bounds.2.min(bounds.3) as f64 / 180.).clamp(2., 10.);
+            let unit = crate::ink::weight(bounds);
             c.with_clip(bounds, || {
                 for m in &d.annotations {
                     m.paint(c, bounds, unit);

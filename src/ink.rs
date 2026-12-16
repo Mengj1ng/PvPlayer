@@ -3,7 +3,18 @@
 use super::{Canvas, R};
 use crate::notes::Region;
 pub type Pos = [u16; 2];
-pub const COLORS: [u32; 5] = [0xff535a, 0xffcb45, 0x3dddac, 0x57caff, 0xffffff];
+// Stable color slots are part of the on-disk format. Use a fixed video
+// palette so opening the report in a different OS theme preserves the marks.
+use crate::skin::{DARK, LIGHT};
+pub const COLORS: [u32; 5] = [0xff605f, 0xffcf56, 0x47dfb3, DARK.accent, LIGHT.bar];
+pub const LABEL: u32 = DARK.on;
+pub const LABEL_TEXT: u32 = LIGHT.bar;
+pub fn weight(R(_, _, w, h): R) -> f64 {
+    (w.min(h) as f64 / 80.).clamp(4., 18.)
+}
+pub fn head_width(unit: f64) -> f64 {
+    unit * 0.58
+}
 pub const LIMIT: usize = 1024;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tool {
@@ -143,11 +154,11 @@ impl Mark {
         let (ax, ay) = line[0];
         let (bx, by) = *line.last().unwrap();
         let (dx, dy) = ((bx - ax) as f64, (by - ay) as f64);
-        let mut paths = Vec::new();
+        let mut head = None;
         match self.tool {
             Tool::Text => {
                 // Wrap using full-width CJK cells and a half-width Latin estimate.
-                let size = (unit * 6.).round().max(11.) as i32;
+                let size = (unit * 3.8).round().clamp(14., 56.) as i32;
                 let max = (w as f64 * 0.9 / size as f64).max(4.);
                 let mut lines = vec![String::new()];
                 let (mut width, mut widest) = (0., 0f64);
@@ -171,16 +182,46 @@ impl Mark {
             }
             Tool::Arrow => {
                 let length = dx.hypot(dy).max(1.);
-                let tip = (unit * 5.5).min(length * 0.48) / length;
+                // Stop the shaft inside a solid head so no cap protrudes beyond the tip.
+                let tip = (unit * 3.6).min(length * 0.62) / length;
                 let wing = |sign: f64| {
                     (
-                        (bx as f64 - tip * (dx + sign * dy * 0.52)).round() as i32,
-                        (by as f64 - tip * (dy - sign * dx * 0.52)).round() as i32,
+                        (bx as f64 - tip * (dx + sign * dy * 0.55)).round() as i32,
+                        (by as f64 - tip * (dy - sign * dx * 0.55)).round() as i32,
                     )
                 };
-                paths.push(vec![wing(-1.), (bx, by), wing(1.)]);
+                head = Some([wing(-1.), (bx, by), wing(1.)]);
+                line[1] = wing(0.);
             }
-            Tool::Box => line = vec![(ax, ay), (bx, ay), (bx, by), (ax, by), (ax, ay)],
+            Tool::Box => {
+                let radius = (unit * 2.).min(dx.abs().min(dy.abs()) * 0.22);
+                let (l, r, t, b) = (
+                    ax.min(bx) as f64,
+                    ax.max(bx) as f64,
+                    ay.min(by) as f64,
+                    ay.max(by) as f64,
+                );
+                line.clear();
+                for (i, (x, y)) in [
+                    (r - radius, b - radius),
+                    (l + radius, b - radius),
+                    (l + radius, t + radius),
+                    (r - radius, t + radius),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    for k in 0..=8 {
+                        let (s, c) =
+                            ((i as f64 + k as f64 / 8.) * std::f64::consts::FRAC_PI_2).sin_cos();
+                        line.push((
+                            (x + radius * c).round() as i32,
+                            (y + radius * s).round() as i32,
+                        ));
+                    }
+                }
+                line.push(line[0]);
+            }
             Tool::Oval => {
                 line = (0..=96)
                     .map(|i| {
@@ -194,15 +235,23 @@ impl Mark {
             }
             _ => {}
         }
-        paths.push(line);
-        Geometry::Lines(paths)
+        Geometry::Lines { line, head }
     }
     pub fn paint(&self, c: &Canvas, area: R, unit: f64) {
         let color = COLORS[self.ink];
         match self.geometry(area, unit) {
             Geometry::Text { r, lines, size } => {
-                c.round(r, 5, 0x101923);
-                c.rect(R(r.0, r.1 + 4, 3, r.3 - 8), color);
+                c.round(r, (size / 3).max(4), LABEL);
+                c.round(
+                    R(
+                        r.0 + size / 5,
+                        r.1 + size / 4,
+                        (size / 7).max(2),
+                        r.3 - size / 2,
+                    ),
+                    size / 12,
+                    color,
+                );
                 for (i, line) in lines.iter().enumerate() {
                     c.raw_text(
                         R(
@@ -213,22 +262,61 @@ impl Mark {
                         ),
                         line,
                         size,
-                        color,
+                        LABEL_TEXT,
                         false,
                     );
                 }
             }
-            Geometry::Lines(lines) => {
-                for (w, col) in [(unit + 2., 0x141921), (unit, color)] {
-                    for line in lines.iter().filter(|l| l.len() > 1) {
-                        c.stroke(line, w as f32, col)
-                    }
+            Geometry::Lines { line, head } => {
+                c.stroke(&line, unit as f32, color);
+                if let Some([a, b, d]) = head {
+                    c.solid_triangle([a, b, d], color);
+                    c.stroke(&[a, b, d, a], head_width(unit) as f32, color);
                 }
             }
         }
     }
 }
 pub enum Geometry {
-    Text { r: R, lines: Vec<String>, size: i32 },
-    Lines(Vec<Vec<(i32, i32)>>),
+    Text {
+        r: R,
+        lines: Vec<String>,
+        size: i32,
+    },
+    Lines {
+        line: Vec<(i32, i32)>,
+        head: Option<[(i32, i32); 3]>,
+    },
+}
+
+#[test]
+fn review_marks_match_the_same_video_space_at_every_scale() {
+    let canvas = R(0, 0, 1280, 720);
+    let u = weight(canvas);
+    assert_eq!(u, 9.);
+    assert!(weight(R(0, 0, 320, 160)) >= 4.);
+    assert_eq!(weight(R(0, 0, 720, 1280)), u);
+    let mut arrow = Mark::new(Tool::Arrow, 3, [0, 0]);
+    arrow.extend([5000, 5000]);
+    let Geometry::Lines {
+        line,
+        head: Some([a, tip, b]),
+    } = arrow.geometry(canvas, u)
+    else {
+        panic!()
+    };
+    assert_eq!(tip, (640, 360));
+    assert_ne!(a, b);
+    assert!(line[1].0 < tip.0);
+    let mut rect = Mark::new(Tool::Box, 3, [7500, 7500]);
+    rect.extend([2500, 2500]);
+    let Geometry::Lines { line, head: None } = rect.geometry(canvas, u) else {
+        panic!()
+    };
+    assert_eq!(line.first(), line.last());
+    assert!(line.len() > 16);
+    assert!(
+        line.iter()
+            .all(|&(x, y)| (320..=960).contains(&x) && (180..=540).contains(&y))
+    );
 }

@@ -332,6 +332,7 @@ impl App {
             video,
             session: Session::new(m),
             v: View {
+                ink: 3,
                 tc_mode: 0,
                 motion: motion_allowed(),
                 ..Default::default()
@@ -1372,8 +1373,7 @@ impl App {
             Reply(f) => self.begin_input(input::Field::Reply(f)),
             Thread(f) => {
                 if let Some(n) = s.notes.items.iter().find(|n| n.frame == f) {
-                    let mut text =
-                        format!("#{}   {}\n\n{}", f, locale::tr(n.status()), n.summary());
+                    let mut text = format!("#{f}\n\n{}", n.summary());
                     for (i, m) in n.marks.iter().enumerate() {
                         text.push_str(&format!(
                             "\n{:02}    {}   {}",
@@ -1426,11 +1426,6 @@ impl App {
                 }
             }
             EditNote(frame) => self.begin_input(input::Field::Note(frame)),
-            ToggleNote(f) => {
-                if let Err(e) = s.notes.toggle(f) {
-                    s.notice = Some(format!("批注仅保留在内存 · {e}"));
-                }
-            }
             RememberNotes => {
                 let mut cfg = self.prefs;
                 cfg[prefs::remember] = usize::from(!s.notes.remember);
@@ -1442,15 +1437,9 @@ impl App {
                     self.session.notice = Some(format!("批注仅保留在内存 · {e}"));
                 }
             }
-            FilterNotes => {
-                self.v.pending_only = !self.v.pending_only;
-                self.v.note_offset = 0;
-            }
             StepNote(next) => {
                 if let Some(tc) = s.st.timeline()
-                    && let Some((i, frame)) =
-                        s.notes
-                            .step(tc.frame(s.st.time()), self.v.pending_only, next)
+                    && let Some((i, frame)) = s.notes.step(tc.frame(s.st.time()), next)
                 {
                     self.v.note_offset = i.saturating_sub(1);
                     self.action(NoteAt(frame));

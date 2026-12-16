@@ -319,6 +319,15 @@ impl Canvas {
             );
         })
     }
+    pub fn solid_triangle(&self, points: [(i32, i32); 3], color: u32) {
+        let pts = points.map(|(x, y)| PointF {
+            X: x as f32,
+            Y: y as f32,
+        });
+        self.fill(color, |brush| unsafe {
+            GdipFillPolygon(self.g, brush, pts.as_ptr(), 3, FillModeWinding);
+        });
+    }
     pub fn stroke(&self, p: &[(i32, i32)], width: f32, c: u32) {
         let pts = p
             .iter()
