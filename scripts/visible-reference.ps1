@@ -1,5 +1,6 @@
 param([Parameter(Mandatory)][string]$OutputDir, [string]$FFmpeg = 'ffmpeg.exe')
 $ErrorActionPreference='Stop'
+$OutputDir=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)
 [void][IO.Directory]::CreateDirectory($OutputDir)
 # Low pair 01 is a sync mark, upper bits are the frame number, little endian.
 $bars="nullsrc=s=16x2:r=60,geq=lum='16+219*bitand(floor((4*N+1)/pow(2,X)),1)':cb=128:cr=128,scale=1920:168:flags=neighbor"

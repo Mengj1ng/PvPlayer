@@ -16,6 +16,7 @@ if(!$Clang){throw 'Specify LLVM-MinGW clang++.exe via -Clang'}
 $src=(Get-Item -LiteralPath $Player).DirectoryName
 $clip=(Get-Item -LiteralPath $File).FullName
 if(!$OutputDir){$OutputDir=Join-Path ($env:CARGO_TARGET_DIR ?? "$PSScriptRoot/../target") 'visible'}
+$OutputDir=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)
 $meter=Join-Path $OutputDir ("run-"+[guid]::NewGuid().ToString('N'))
 $meter=[IO.Directory]::CreateDirectory($meter).FullName
 Write-Host "Results in $meter"
