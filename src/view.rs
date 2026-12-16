@@ -41,6 +41,12 @@ pub enum Action {
     TsRetry,
     Zoom(usize),
     CopyFrame,
+    QualityPanel,
+    BatchQc,
+    PauseQc,
+    CancelQc,
+    CheckQc(usize),
+    ExportQc,
     ScanQc,
     GoQc(usize),
     SyncPeak,
@@ -117,6 +123,7 @@ pub enum Panel {
     None,
     Queue,
     Media,
+    Quality,
 }
 #[derive(Default)]
 pub struct View {
@@ -211,7 +218,7 @@ impl View {
     pub fn side(&self) -> i32 {
         match self.panel {
             Panel::None => 0,
-            Panel::Queue | Panel::Media => {
+            Panel::Queue | Panel::Media | Panel::Quality => {
                 if self.panel_width > 0 {
                     self.panel_width.min(self.w / 2)
                 } else {
@@ -419,7 +426,13 @@ impl View {
         self.reveal = reveal;
         dirty || finish
     }
-    pub fn paint(&mut self, c: &Canvas, s: &Session, tools: &crate::displays::Displays) {
+    pub fn paint(
+        &mut self,
+        c: &Canvas,
+        s: &Session,
+        tools: &crate::displays::Displays,
+        qc: &mut crate::review_tools::Quality,
+    ) {
         self.hits.clear();
         let (w, h) = (self.w, self.h);
         let area = self.viewport();
@@ -720,17 +733,25 @@ impl View {
                 vh
             };
             c.rect(R(vw, top, sw, vh), c.p.floor);
-            let tw = (sw - 62) / 2;
-            for (i, act) in [List, Info].into_iter().enumerate() {
+            let tw = (sw - 62) / 3;
+            let selected = match self.panel {
+                Panel::Quality => 2,
+                Panel::Media => 1,
+                _ => 0,
+            };
+            for (i, act) in [List, Info, QualityPanel].into_iter().enumerate() {
                 let r = R(vw + 10 + tw * i as i32, top + 4, tw, 40);
                 self.hits.push((r, act));
-                let sel = (i == 0) == (self.panel == Panel::Queue);
+                let sel = i as i32 == selected;
                 c.text(
                     r,
-                    &if i == 0 {
-                        format!("播放列表  {}", s.queue.len())
-                    } else {
-                        "媒体信息".into()
+                    &match (i, tw < 90) {
+                        (0, false) => format!("播放列表  {}", s.queue.len()),
+                        (0, true) => "列表".into(),
+                        (1, false) => "媒体信息".into(),
+                        (1, true) => "信息".into(),
+                        (_, false) => "素材质检".into(),
+                        _ => "质检".into(),
                     },
                     -13,
                     if sel || r.hit(self.mouse) {
@@ -743,12 +764,7 @@ impl View {
             }
 
             c.round(
-                R(
-                    vw + 10 + tw / 2 - 12 + if self.panel == Panel::Media { tw } else { 0 },
-                    top + 44,
-                    24,
-                    3,
-                ),
+                R(vw + 10 + tw / 2 - 12 + tw * selected, top + 44, 24, 3),
                 2,
                 c.p.mint,
             );
@@ -858,6 +874,8 @@ impl View {
                         / (count - visible) as i64) as i32;
                     c.pill(R(w - 6, top + 87 + offset, 3, grip), c.p.faint);
                 }
+            } else if self.panel == Panel::Quality {
+                qc.paint(self, c, R(vw, top + 54, sw, vh - 54));
             } else {
                 let t = &s.st;
                 if s.ready {

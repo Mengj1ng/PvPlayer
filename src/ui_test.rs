@@ -341,7 +341,7 @@ fn render(app: &mut App, name: &str) {
             }
             c.bitmap(app.v.viewport(), shot.w as i32, shot.h as i32, &bgra);
         }
-        app.v.paint(&c, &app.session, &app.displays);
+        app.v.paint(&c, &app.session, &app.displays, &mut app.qc);
         if let Some(out) = std::env::var_os("MPLAYER_TEST_FRAMES") {
             let out = PathBuf::from(out);
             c.save_frame(out.join(format!("{name}-{}x{}.bgr", size.0, size.1)));
@@ -786,7 +786,7 @@ fn drag_bench(app: &mut App, file: &str) {
             skin::select(theme);
             let size = ((app.v.w as f32 * scale) as i32, (46. * scale) as i32);
             let c = Canvas::new(dc, size, scale);
-            app.v.paint(&c, &app.session, &app.displays);
+            app.v.paint(&c, &app.session, &app.displays, &mut app.qc);
             c.save_frame(PathBuf::from(&out).join(format!("title-{}x{}.bgr", size.0, size.1)));
         }
         skin::select(app.prefs[prefs::appearance]);
@@ -1497,6 +1497,11 @@ fn run_hidden(reference: Option<PathBuf>) {
             assert_eq!(skin::current().dark, original_theme);
         }
         let before_panel = app.host;
+        app.shortcut(119, false, false, true, false);
+        assert!(app.v.panel == Panel::Quality);
+        app.key(27, false);
+        assert!(app.v.panel == Panel::None);
+        assert_eq!(app.host, before_panel);
         let before_width = app.v.w;
         app.key(117, false);
         assert!(app.v.panel == Panel::Queue);
@@ -2276,7 +2281,7 @@ fn stress_layout(app: &mut App, folder: PathBuf) {
                     0
                 };
             }
-            app.v.paint(&c, &app.session, &app.displays);
+            app.v.paint(&c, &app.session, &app.displays, &mut app.qc);
             let rows = app
                 .v
                 .hits
@@ -2309,7 +2314,8 @@ fn stress_layout(app: &mut App, folder: PathBuf) {
             } else {
                 "冬季预告片_第一序列_第3章_人物合成与特效_海外版_审片_版本031_加长重新剪辑_低码率代理.mov".into()
             };
-            app.v.paint(&canvas, &app.session, &app.displays);
+            app.v
+                .paint(&canvas, &app.session, &app.displays, &mut app.qc);
             for action in [Seek, Volume, Review, Scopes, AudioDock, Pin] {
                 if let Some(r) = rect(&app.v, action) {
                     assert!(r.3 >= 32);
@@ -2339,7 +2345,7 @@ fn stress_layout(app: &mut App, folder: PathBuf) {
         let mut previous = None;
         for ms in [0, 100, 280] {
             app.v.launch_at = Some(Instant::now() - Duration::from_millis(ms));
-            app.v.paint(&c, &app.session, &app.displays);
+            app.v.paint(&c, &app.session, &app.displays, &mut app.qc);
             let open = rect(&app.v, Open).unwrap();
             let dir = rect(&app.v, Folder).unwrap();
             if let Some(last) = previous {

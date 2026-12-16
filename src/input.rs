@@ -199,7 +199,7 @@ impl App {
 
 // Only the playback surface owns shortcut keys. Native EDIT windows keep
 // their default input context and must finish composition before Enter/Esc.
-#[link(name = "imm32.dll",kind="raw-dylib")]
+#[link(name = "imm32.dll", kind = "raw-dylib")]
 unsafe extern "system" {
     fn ImmAssociateContextEx(hwnd: HWND, ctx: isize, flags: u32) -> i32;
     fn ImmGetContext(hwnd: HWND) -> isize;

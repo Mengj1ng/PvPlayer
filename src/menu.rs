@@ -292,20 +292,16 @@ pub fn review(app: &App) -> Vec<Item> {
             cmd("结束对比", CompareEnd),
         ]);
     }
-    let mut qc = vec![
-        cmd(
-            if app.qc.running() {
-                "停止扫描"
-            } else {
-                "扫描黑帧、闪帧与定格"
-            },
-            ScanQc,
-        ),
-        cmd("测量最近音峰与当前帧的间隔", SyncPeak),
-    ];
-    for (i, (t, issue)) in app.qc.results.iter().enumerate() {
-        qc.push(cmd(format!("{}   {}", s.st.tc_label(*t), issue), GoQc(i)));
+    let mut qc = vec![cmd("素材质检面板\tShift+F8", QualityPanel)];
+    if app.qc.running() {
+        qc.extend([cmd("暂停 / 继续", PauseQc), cmd("取消扫描", CancelQc)]);
+    } else {
+        qc.extend([
+            cmd("扫描当前视频", ScanQc),
+            cmd("批量扫描播放列表", BatchQc),
+        ]);
     }
+    qc.push(cmd("测量最近音峰与当前帧的间隔", SyncPeak));
     let mut notes = vec![
         cmd("复制当前画面\tCtrl+Shift+C", CopyFrame),
         cmd("添加或编辑当前帧…\tN", AddNote),

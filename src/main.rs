@@ -462,7 +462,7 @@ impl App {
                     self.back_buffer = Some(Canvas::new(target, size, self.v.scale));
                 }
                 let c = self.back_buffer.as_ref().unwrap();
-                self.v.paint(c, &self.session, &self.displays);
+                self.v.paint(c, &self.session, &self.displays, &mut self.qc);
                 c.present(target);
             }
             EndPaint(self.win, &ps);
@@ -1287,13 +1287,8 @@ impl App {
                 self.apply_prefs(cfg, false);
                 self.reset_pan();
             }
-            ScanQc => self.analyze_clip(),
-            GoQc(i) => {
-                if let Some((at, _)) = self.qc.results.get(i) {
-                    s.m.set("pause", &Value::Flag(true));
-                    s.seek(*at);
-                }
-            }
+            ScanQc | BatchQc => self.analyze_clip(a == BatchQc),
+            CancelQc | PauseQc | ExportQc | GoQc(_) | CheckQc(_) => self.qc_action(a),
             SyncPeak => {
                 let t = s.st.time();
                 if let Some(peak) = s.studio.peak_near(t) {
@@ -1580,10 +1575,11 @@ impl App {
             Pick(n) => s.start(n),
             FloatScope => self.toggle_attached(Tool::Scopes),
             Scopes => self.show_tool(Tool::Scopes, !self.displays.scopes.open),
-            List | Info | Hide => {
+            List | Info | QualityPanel | Hide => {
                 let panel = match a {
                     List => Panel::Queue,
                     Info => Panel::Media,
+                    QualityPanel => Panel::Quality,
                     _ => Panel::None,
                 };
                 self.v.info_scroll = 0;
@@ -1848,6 +1844,7 @@ impl App {
             72 if shift => Color,
             82 if shift => Repeat,
             78 => AddNote,
+            119 if shift => QualityPanel,
             119 => Review,
             120 if shift => FloatScope,
             120 => Scopes,
@@ -2296,6 +2293,11 @@ impl App {
                         self.refresh()
                     } else if self.v.hit() == Seek {
                         self.action(if d > 0 { ForwardFrame } else { BackFrame })
+                    } else if self.v.panel == Panel::Quality
+                        && self.v.mouse.0 >= self.v.w - self.v.side()
+                    {
+                        self.qc.scroll(d > 0);
+                        self.refresh()
                     } else if self.v.panel == Panel::Queue
                         && self.v.mouse.0 >= self.v.w - self.v.side()
                     {
