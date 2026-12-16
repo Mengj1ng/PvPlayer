@@ -92,7 +92,12 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     c = Clamp_scRGB(c);
     float2 p;
     if (!MapPoint(c, p)) return;
-    if (p.x < 0 || p.x > 1 || p.y < 0 || p.y > 1) return;
+    // PvPlayer: exact 100% yellow can produce x just below zero when the
+    // compiler contracts the Rec.709 dot product. Reject genuine excursions
+    // before snapping numerical boundary noise (about 0.001 of one bin).
+    const float eps = 1e-6;
+    if (any(p < -eps) || any(p > 1.0 + eps)) return;
+    p = saturate(p);
     uint2 px = min(uint2(p * gSize),uint2(gSize-1,gSize-1));
     InterlockedAdd(gAccum[px], 1u);
 }

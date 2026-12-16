@@ -1,5 +1,7 @@
 # PvPlayer 开发手册
 
+[色彩监看校验与 Resolve 对照方法](scope-calibration.md) · [可见窗口拖动与播放测试](visible-drag.md)
+
 在包含 Cargo.toml 的源码根目录执行命令。Windows x64 使用 PowerShell 7。工作区中唯一的开发仓库是 outputs/Mplayer，安装包内的 source 是快照。
 
 ## 常用入口

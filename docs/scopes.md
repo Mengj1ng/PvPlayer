@@ -1,5 +1,7 @@
 # PvPlayer 0.9.1 · 实时示波器与色彩测试
 
+[色彩监看校验与 Resolve 对照方法](scope-calibration.md)
+
 ![HDRScopes 四联图](scopes-0.9.1.png)
 
 ## 独立监看和基础视图

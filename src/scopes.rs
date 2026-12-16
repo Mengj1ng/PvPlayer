@@ -236,6 +236,8 @@ impl Scopes {
             self.pos = None;
             return;
         }
+        #[cfg(test)]
+        calibration::verify_window(&result, input);
         let worker = self.worker.get_or_insert_with(|| Worker::new(self.wake));
         self.computing = worker.tx.try_send((result, input)).is_ok();
         if !self.computing {
@@ -527,6 +529,33 @@ impl App {
         dirty || changed
     }
 }
+// Integer weights avoid f32 rounding just below/above a half-code
+// boundary. The largest numerator is 65535 * 10000 * 1023.
+#[inline]
+fn luma_codes([r, g, b]: [u32; 3], wide: bool, depth: bool, levels: usize) -> (usize, usize) {
+    let total = if wide {
+        2627 * r + 6780 * g + 593 * b
+    } else {
+        2126 * r + 7152 * g + 722 * b
+    };
+    let round = |top| {
+        let n = total as u64 * top;
+        if depth {
+            (n + 327675000) / 655350000
+        } else {
+            (n + 1275000) / 2550000
+        }
+    };
+    let y = round(1023u64) as usize;
+    (
+        y,
+        if levels == 1024 {
+            y
+        } else {
+            round(255u64) as usize
+        },
+    )
+}
 fn limits(wide: bool) -> (f32, f32) {
     if wide {
         (0.2627, 0.0593)
@@ -545,7 +574,25 @@ fn vector(cb: f32, cr: f32) -> (f32, f32) {
 fn index(p: f32, n: usize) -> usize {
     (p.clamp(0., 1.) * (n - 1) as f32).round() as usize
 }
-// Match the *single* view even when the operator freezes a quad and enlarges it.
+// Codes include both endpoints. Use the same nearest-pixel rule for
+// density rows, graticules and the bin under the cursor.
+fn code_pixel(value: usize, levels: usize, pixels: usize) -> usize {
+    (value * (pixels - 1) + (levels - 1) / 2) / (levels - 1)
+}
+fn wave_tick(j: usize, divisions: usize, height: usize) -> (usize, usize) {
+    let code = ((divisions - j) * 1024 / divisions).min(1023);
+    (code, code_pixel(1023 - code, 1024, height))
+}
+fn histogram_tick(j: usize, divisions: usize, levels: usize, width: usize) -> (usize, usize) {
+    let code = code_pixel(j, divisions + 1, levels);
+    (code, code_pixel(code, levels, width))
+}
+fn target_pixel(rgb: [f32; 3], wide: bool, side: usize) -> (i32, i32) {
+    let (_, cb, cr) = signal(rgb, wide);
+    let (u, v) = vector(cb, cr);
+    (index(u, side) as i32, index(v, side) as i32)
+}
+// Match the single view even when the operator freezes a quad and enlarges it.
 fn raster(area: R, dpi: i32) -> (usize, usize) {
     let h = area.3 + 78;
     let footer = if h >= 325 { 65 } else { 34 };
@@ -635,15 +682,17 @@ fn analyze(shot: Value, sample: Input, renderer: &mut Option<Gpu>) -> Option<Cha
             let row = &bytes[y * stride..y * stride + w * step];
             for x in (l..r).step_by(skip) {
                 let p = &row[x * step..];
-                let rgb = [0, 1, 2].map(|k| {
+                let raw = [0, 1, 2].map(|k| {
                     if sample.depth {
-                        u16::from_le_bytes([p[2 * k], p[2 * k + 1]]) as f32 / 65535.
+                        u32::from(u16::from_le_bytes([p[2 * k], p[2 * k + 1]]))
                     } else {
-                        p[k] as f32 / 255.
+                        u32::from(p[k])
                     }
                 });
+                let max = if sample.depth { 65535 } else { 255 };
+                let rgb = raw.map(|v| v as f32 / max as f32);
                 let (lum, cb, cr) = signal(rgb, sample.wide);
-                let code = index(lum, 1024);
+                let (code, y_bin) = luma_codes(raw, sample.wide, sample.depth, levels);
                 low = low.min(code);
                 high = high.max(code);
                 count += 1;
@@ -671,9 +720,10 @@ fn analyze(shot: Value, sample: Input, renderer: &mut Option<Gpu>) -> Option<Cha
                         (k * pw + end) / 3,
                         rgb[k],
                     );
-                    bins[index(rgb[k], levels)][k] += 1;
+                    let bin = (raw[k] * (levels as u32 - 1) + max / 2) / max;
+                    bins[bin as usize][k] += 1;
                 }
-                bins[index(lum, levels)][3] += 1;
+                bins[y_bin][3] += 1;
                 let (a, d) = vector(cb, cr);
                 vectors[index(d, V) * V + index(a, V)] += 1;
             }
@@ -686,7 +736,15 @@ fn analyze(shot: Value, sample: Input, renderer: &mut Option<Gpu>) -> Option<Cha
     } else {
         images = backgrounds().clone();
         let mut grid = (BASE | 0xff000000).to_le_bytes().repeat(pw * ph);
-        crate::oxi::draw_grid(&mut grid, pw as u32, ph as u32, 1, 8, [155, 135, 115, 73]);
+        let rows: [usize; 9] = std::array::from_fn(|j| wave_tick(j, 8, ph).1);
+        crate::oxi::draw_grid(
+            &mut grid,
+            pw as u32,
+            ph as u32,
+            1,
+            &rows,
+            [155, 135, 115, 73],
+        );
         images[0] = grid.clone();
         images[1] = grid;
         for x in [pw / 3, 2 * pw / 3] {
@@ -1291,10 +1349,9 @@ fn paint_plot(c: &Canvas, data: &Chart, k: usize, R(x, y, w, h): R, mouse: (i32,
             ([0.75, 0.75, 0.], "Yl"),
         ] {
             let col = 0x93a7bc;
-            let (_, cb, cr) = signal(rgb, data.sample.wide);
-            let (u, v) = vector(cb, cr);
-            let px = r.0 + (side as f32 * u).round() as i32;
-            let py = r.1 + (side as f32 * v).round() as i32;
+            let (u, v) = target_pixel(rgb, data.sample.wide, side as usize);
+            let px = r.0 + u;
+            let py = r.1 + v;
             let d = if side >= 240 { 6 } else { 4 };
             for a in [-1, 1] {
                 for b in [-1, 1] {
@@ -1336,8 +1393,8 @@ fn paint_plot(c: &Canvas, data: &Chart, k: usize, R(x, y, w, h): R, mouse: (i32,
                 2
             };
             for j in 0..=divisions {
-                let yy = r.1 + (r.3 - 1) * j / divisions;
-                let value = ((divisions - j) * 1024 / divisions).min(1023);
+                let (value, row) = wave_tick(j, divisions, r.3 as usize);
+                let yy = r.1 + row as i32;
                 c.mono(
                     R(x + 1, yy - 9, 32, 18),
                     &value.to_string(),
@@ -1350,12 +1407,8 @@ fn paint_plot(c: &Canvas, data: &Chart, k: usize, R(x, y, w, h): R, mouse: (i32,
             let levels = data.bins.len();
             let divisions = if w >= 450 { 10 } else { 4 };
             for j in 0..=divisions {
-                let value = if j == divisions {
-                    levels - 1
-                } else {
-                    j as usize * (levels / divisions as usize)
-                };
-                let xx = r.0 + ((r.2 - 1) as usize * value / (levels - 1)) as i32;
+                let (value, col) = histogram_tick(j, divisions, levels, r.2 as usize);
+                let xx = r.0 + col as i32;
                 c.stroke(&[(xx, r.1), (xx, r.1 + r.3 - 1)], 1., 0x2e3741);
                 let left = (xx - 16).clamp(x + 2, x + w - 34);
                 c.mono(
@@ -1367,13 +1420,15 @@ fn paint_plot(c: &Canvas, data: &Chart, k: usize, R(x, y, w, h): R, mouse: (i32,
                 );
                 if j < divisions && w >= 260 {
                     for n in 1..5 {
-                        let tick = xx + r.2 * n / (5 * divisions);
+                        let tick = r.0
+                            + histogram_tick(j * 5 + n, divisions * 5, levels, r.2 as usize).1
+                                as i32;
                         c.rect(R(tick, r.1, 1, 4), 0x374451);
                     }
                 }
             }
             if r.hit(mouse) && levels > 0 {
-                let bin = index((mouse.0 - r.0) as f32 / r.2 as f32, levels);
+                let bin = code_pixel((mouse.0 - r.0) as usize, r.2 as usize, levels);
                 let b = data.bins[bin];
                 let pct = |b: u32| b as f32 * 100. / data.count.max(1) as f32;
                 let info = if w >= 345 {
@@ -1435,3 +1490,6 @@ proptest::proptest! {
         pan.input(WM_LBUTTONDBLCLK,0,null_mut(),p,Some(r));proptest::prop_assert_eq!(pan.bounds(r),r);
     }
 }
+
+#[cfg(test)]
+mod calibration;

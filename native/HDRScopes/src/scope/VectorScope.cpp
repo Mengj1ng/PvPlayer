@@ -65,9 +65,9 @@ void VectorScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) 
         { 1, 0, 1, "Mg", IM_COL32(230,120,230,255) },
     };
     for (auto& t : prim) {
-        double cb, cr; chroma::Rec709YCbCr(t.rp, t.gp, t.bp, cb, cr);
         for (double sat : { 0.75, 1.0 }) {
-            ImVec2 p = P(ImVec2((float)(0.5 + cb * sat * s.vectorScale), (float)(0.5 - cr * sat * s.vectorScale)));
+            auto target = chroma::BarTarget(t.rp,t.gp,t.bp,sat,s.vectorScale);
+            ImVec2 p = P(ImVec2((float)target[0], (float)target[1]));
             if(sat==1.0 && W<360) continue;
             float b=(sat==0.75 ? .43f : .22f)*ImGui::GetFontSize();
             for(float x : {-1.f,1.f}) for(float y : {-1.f,1.f}){

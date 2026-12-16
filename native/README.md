@@ -22,3 +22,5 @@ Changes by PvPlayer on 2026-12-15
 - Keep an encoded texture alongside the linear input. Use encoded samples for default BT.1886 Rec.709 waveform, histogram and vectorscope plots. Preserve the linear signal for CIE coordinates and nit measurements. Invert the BT.1886 transfer for the matching 8-bit display readout.
 - Accumulate chroma at 1024 × 1024. Make extents and hover circles opt-in. Integrate waveform density at display resolution, and draw a separate RGB histogram with area fill. The curve is filtered independently from the counts.
 - Validate seven neutral patches and three 75% primary patches against final D3D11 output in src/scopes/hdr.rs. See [measurement limits](../docs/release-0.9.1.md).
+
+PvPlayer changes on 2026-12-17 include shared chroma target coordinates, rounding of histogram ticks, and a tolerance for floating-point noise at the gamut boundary. See [scope validation](../docs/scope-calibration.md).

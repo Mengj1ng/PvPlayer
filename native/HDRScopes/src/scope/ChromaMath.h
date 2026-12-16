@@ -3,6 +3,7 @@
 #pragma once
 #include "util/PQ.h"
 #include <array>
+#include <algorithm>
 
 namespace chroma {
 
@@ -40,6 +41,13 @@ inline void Rec709YCbCr(double r, double g, double b, double& cb, double& cr) {
     double y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     cb = (b - y) / 1.8556;
     cr = (r - y) / 1.5748;
+}
+
+// PvPlayer: both the visible target centre and GPU calibration use this mapping.
+inline std::array<double, 2> BarTarget(double r, double g, double b, double amplitude, double scale) {
+    double cb, cr;
+    Rec709YCbCr(r, g, b, cb, cr);
+    return {0.5 + cb * amplitude * scale, 0.5 - cr * amplitude * scale};
 }
 
 // xy chromaticity -> u'v'.

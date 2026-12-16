@@ -134,7 +134,7 @@ void HistogramScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& 
     if(s.displayCode) {
         int steps=(right-left<425*u) ? 4 : 10;
         for(int k=0;k<=steps;k++){
-            int val=k==steps?1023:k*(1024/steps);
+            int val=(1023*k+steps/2)/steps;
             float x=left+(val/1023.f-f.panX)*f.zoom*(right-left);
             if(!inX(x))continue;
             dl->AddLine(ImVec2(x,top),ImVec2(x,bot),colMajor);
@@ -143,7 +143,7 @@ void HistogramScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& 
             dl->AddText(ImVec2(tx,top-ImGui::GetFontSize()-4*u),colText,lab);
             int ticks=right-left>500*u ? 10:5;
             if(k<steps) for(int m=1;m<ticks;++m) {
-                float tick=x+(right-left)*m*f.zoom/(steps*ticks);
+                float tick=left+(((k+float(m)/ticks)/steps)-f.panX)*f.zoom*(right-left);
                 if(inX(tick)) dl->AddLine(ImVec2(tick,top),ImVec2(tick,top+4*u),colMajor);
             }
         }

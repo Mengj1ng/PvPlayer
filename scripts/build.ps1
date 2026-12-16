@@ -15,6 +15,10 @@ Push-Location $root
 try {
     & "$PSScriptRoot/runtime.ps1"
     if($Package -or $env:PV_CLANG){ & "$PSScriptRoot/scopes.ps1" }
+    if ($Package) {
+        & "$PSScriptRoot/check-scopes.ps1"
+        & "$PSScriptRoot/check-scopes.ps1" -Warp
+    }
     Invoke-Cargo fmt --check
     Invoke-Cargo clippy --locked --all-targets '--' -D warnings
     if ($ReferenceClip -or $Stress) {

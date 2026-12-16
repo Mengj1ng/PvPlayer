@@ -4,8 +4,15 @@
 // preview_downsample.rs blob 3d30d55f1f3f232bdd1484894a6f4b3ea9743973
 // Changes for PvPlayer: BGRA destinations, size-independent stride,
 // integer steps without materializing an RGB intermediate.
-pub fn draw_grid(pixels: &mut [u8], width: u32, height: u32, cols: u32, rows: u32, color: [u8; 4]) {
-    if cols == 0 || rows == 0 {
+pub fn draw_grid(
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+    cols: u32,
+    rows: &[usize],
+    color: [u8; 4],
+) {
+    if cols == 0 || rows.is_empty() {
         return;
     }
     // Vertical lines.
@@ -19,8 +26,8 @@ pub fn draw_grid(pixels: &mut [u8], width: u32, height: u32, cols: u32, rows: u3
         }
     }
     // Horizontal lines.
-    for r in 0..=rows {
-        let y = (r * height / rows).min(height.saturating_sub(1));
+    for &row in rows {
+        let y = (row as u32).min(height.saturating_sub(1));
         for x in 0..width {
             let offset = ((y * width + x) * 4) as usize;
             if offset + 3 < pixels.len() {
