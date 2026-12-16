@@ -71,7 +71,7 @@ rates! {
 // Columns from OCIO 2.6 cg-config-v4.0.0_aces-v2.0_ocio-v2.5.
 // Scene-linear to linear Rec.709, including the D60 to D65 adaptation.
 // No display rendering transform or clamp is involved at this stage.
-const PRIMARIES: [[f32; 9]; 3] = [
+pub(crate) const PRIMARIES: [[f32; 9]; 3] = [
     [1., 0., 0., 0., 1., 0., 0., 0., 1.],
     [
         1.705051,
@@ -113,8 +113,8 @@ fn aces_neutral_axis_and_exposure() {
     }
 }
 pub struct Sequence {
-    prim: usize,
-    ev: f32,
+    pub(crate) prim: usize,
+    pub(crate) ev: f32,
     pub path: PathBuf,
     pub layers: Option<layers::Layers>,
     pub files: Vec<PathBuf>,

@@ -6,6 +6,8 @@ use windows_sys::Win32::UI::Input::Ime::{
 };
 pub enum Field {
     Note(u64),
+    Label(u64, ink::Pos, usize),
+    Reply(u64),
     Range(u64, u64),
     Boxed(u64, notes::Region),
     Offset,
@@ -67,6 +69,13 @@ pub fn file_dialog(win: HWND, export: bool, spec: &str, suffix: &str) -> Option<
         Some(PathBuf::from(OsString::from_wide(&buf[..n])))
     }
 }
+fn annotation_result(result: std::io::Result<()>, remember: bool) -> String {
+    match result {
+        Ok(()) if remember => "批注已保存".into(),
+        Ok(()) => "本次审片已标记 · 可导出 CSV".into(),
+        Err(e) => format!("批注仅保留在内存 · {e}"),
+    }
+}
 impl App {
     pub fn begin_input(&mut self, field: Field) {
         if !self.session.ready {
@@ -77,13 +86,21 @@ impl App {
         }
         self.v.hidden = false;
         let (text, caption) = match field {
+            Field::Label(frame, ..) => (
+                String::new(),
+                format!("画面文字 #{frame}    Enter 确认    Esc 取消"),
+            ),
+            Field::Reply(frame) => (
+                String::new(),
+                format!("跟进 #{frame}    Enter 确认    Esc 取消"),
+            ),
             Field::Note(frame) | Field::Range(frame, _) | Field::Boxed(frame, _) => (
                 self.session
                     .notes
                     .items
                     .iter()
                     .find(|n| n.frame == frame)
-                    .map(|n| n.text.clone())
+                    .map(|n| n.summary().to_owned())
                     .unwrap_or_default(),
                 if let Field::Boxed(_, _) = field {
                     format!("区域批注 #{frame}    Enter 保存    Esc 取消")
@@ -140,14 +157,18 @@ impl App {
                 wide("Microsoft YaHei UI").as_ptr(),
             );
             SendMessageW(ctrl, WM_SETFONT, font as usize, 1);
+            if matches!(field, Field::Label(..)) {
+                SendMessageW(ctrl, windows_sys::Win32::UI::Controls::EM_LIMITTEXT, 120, 0);
+            }
             SendMessageW(ctrl, EM_SETSEL, 0, -1);
+            self.v.input = Some((caption, matches!(field, Field::Label(..))));
             self.input = Some(Input {
                 hwnd: ctrl,
                 font,
                 field,
                 generation: self.session.generation,
             });
-            self.v.input = Some(caption);
+
             self.layout_input();
             SetFocus(ctrl);
         }
@@ -156,13 +177,28 @@ impl App {
     pub fn layout_input(&self) {
         if let Some(input) = &self.input {
             let f = |n: i32| (n as f32 * self.v.scale).round() as i32;
+            let (x, y, w) = if let Field::Label(_, point, _) = input.field {
+                let R(x, y, w, h) = self.v.viewport();
+                let (spans, pan) = self.image_transform();
+                let pos = |i: usize| {
+                    (spans[i] * (pan[i] + point[i] as f64 / 10000. - 0.5)).round() as i32
+                };
+                let width = (w - 16).clamp(64, 320);
+                (
+                    (x + w / 2 + pos(0)).clamp(x, (x + w - width).max(x)),
+                    (y + h / 2 + pos(1)).clamp(y, (y + h - 30).max(y)),
+                    width,
+                )
+            } else {
+                (32, self.v.h - 48, self.v.w - 64)
+            };
             unsafe {
                 SetWindowPos(
                     input.hwnd,
                     HWND_TOP,
-                    f(32),
-                    f(self.v.h - 48),
-                    f(self.v.w - 64),
+                    f(x),
+                    f(y),
+                    f(w),
                     f(28),
                     SWP_NOACTIVATE,
                 );
@@ -179,9 +215,37 @@ impl App {
             let n = unsafe { GetWindowTextW(input.hwnd, buf.as_mut_ptr(), buf.len() as i32) };
             let text = String::from_utf16_lossy(&buf[..n as usize]);
             self.session.notice = Some(match input.field {
+                Field::Label(frame, p, ink) => {
+                    let mut m = ink::Mark::new(ink::Tool::Text, ink, p);
+                    m.text = ink::clean(&text);
+                    if m.text.is_empty() {
+                        "已取消".into()
+                    } else {
+                        annotation_result(
+                            self.session.notes.annotate(frame, m, ""),
+                            self.session.notes.remember,
+                        )
+                    }
+                }
+                Field::Reply(frame) => annotation_result(
+                    self.session.notes.reply(frame, &text),
+                    self.session.notes.remember,
+                ),
                 Field::Search => {
                     self.filter_queue(text);
                     "已更新列表筛选".into()
+                }
+                // Dismissing the editor without typing must not erase a drawing-only
+                // note, create a synthetic caption, or discard its redo stack.
+                Field::Note(frame)
+                    if self
+                        .session
+                        .notes
+                        .items
+                        .iter()
+                        .any(|n| n.frame == frame && n.summary() == text) =>
+                {
+                    "未更改".into()
                 }
                 Field::Note(frame) | Field::Range(frame, _) | Field::Boxed(frame, _) => {
                     let result = match input.field {
@@ -191,7 +255,12 @@ impl App {
                     };
                     match result {
                         Err(e) => format!("批注仅保留在内存 · {e}"),
-                        Ok(()) if text.trim().is_empty() => "已删除该帧批注".into(),
+                        Ok(())
+                            if text.trim().is_empty()
+                                && !matches!(input.field, Field::Boxed(..)) =>
+                        {
+                            "已删除该帧批注".into()
+                        }
                         Ok(()) if !self.session.notes.remember => {
                             "本次审片已标记 · 可导出 CSV".into()
                         }

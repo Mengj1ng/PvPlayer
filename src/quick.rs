@@ -840,6 +840,7 @@ mod checks {
         };
         let b = Buffer::new(plan.fps, plan.frames);
         b.build(&path, plan, false);
+        crate::report::verify_temporal_code(&path, plan.fps);
         std::fs::remove_file(path).unwrap();
         for i in [
             0, 1, 899, 900, 901, 902, 1800, 1801, 1802, 1803, 2701, 2702, 2703, 2704, 3602, 3603,

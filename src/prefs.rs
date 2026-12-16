@@ -44,7 +44,7 @@ settings! {
     adaptive,10,"智能预览调度","掉帧或缓存紧张时复用缩略图",&[],1;
     strip,10,"镜头色带","播放时自动采样，暂停后加速",&[],0;
     density,10,"色带采样上限","短片最多采到每个原始帧",&["384","768","1536"],1;
-    remember,10,"保存帧批注","仅保存到本地，关闭后停止读写",&[],0;
+    remember,10,"保存帧批注","仅保存到本地，关闭后停止读写",&[],1;
     appearance,0,"外观","默认跟随 Windows 应用颜色",&["系统","浅色","深色"],0;
     language,0,"界面语言","Language",&["简体中文","English","日本語","한국어"],0;
     frameless,0,"无边框模式","隐藏标题栏 · Ctrl+B，Esc 退出",&[],0;
@@ -2190,4 +2190,11 @@ fn dropdown_reveal_keeps_its_trigger_edge() {
             r
         );
     }
+}
+
+#[test]
+fn review_save_default_respects_choice() {
+    assert!(Prefs::default().flag(remember));
+    assert!(!Prefs::parse("remember=0\n").flag(remember));
+    assert!(Prefs::parse("remember=1\n").flag(remember));
 }

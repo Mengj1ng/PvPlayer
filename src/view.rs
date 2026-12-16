@@ -43,6 +43,12 @@ pub enum Action {
     CopyFrame,
     QualityPanel,
     NotesPanel,
+    Pen(crate::ink::Tool),
+    PenColor(usize),
+    History(bool),
+    Thread(u64),
+    Reply(u64),
+    ReviewFile(bool),
     NoteRange,
     EditNote(u64),
     ToggleNote(u64),
@@ -146,7 +152,7 @@ pub struct View {
     pub banner: Option<[String; 5]>,
     pub sample: Option<String>,
     pub wipe: Option<f64>,
-    pub input: Option<String>,
+    pub input: Option<(String, bool)>,
     pub w: i32,
     pub tc_mode: usize,
     pub launch_at: Option<Instant>,
@@ -177,6 +183,9 @@ pub struct View {
     pub panel: Panel,
     pub offset: usize,
     pub note_offset: usize,
+    pub report: Option<crate::report::Job>,
+    pub pen: crate::ink::Tool,
+    pub ink: usize,
     pub pending_only: bool,
     pub mouse: (i32, i32),
     pub drag: Action,
@@ -1144,8 +1153,12 @@ impl View {
             s.studio.paint(self, c, s, h - 84);
         }
         c.rect(R(0, h - 84, w, 84), c.p.bar);
-        if let Some(label) = &self.input {
+        if let Some((label, in_picture)) = &self.input {
             self.hits.retain(|(r, _)| r.1 < h - 84);
+            if *in_picture {
+                c.text(R(32, h - 63, w - 64, 30), label, 13, c.p.dim, false);
+                return;
+            }
             c.text(R(32, h - 88, w - 64, 30), label, 13, c.p.dim, false);
             c.round(R(18, h - 55, w - 36, 42), 13, c.p.layer);
             return;
@@ -1187,6 +1200,9 @@ impl View {
             && let Some(tc) = t.timeline()
         {
             for note in &s.notes.items {
+                if tc.seconds(note.frame) > t.dur {
+                    continue;
+                }
                 let x = pad + (tc.seconds(note.frame) / t.dur * len as f64).round() as i32;
                 let color = if note.done { c.p.faint } else { c.p.mint };
                 if note.end > note.frame {
@@ -1198,7 +1214,7 @@ impl View {
                 let r = R(x - 6, y + 5, 12, 15);
                 self.hits.push((r, NoteAt(note.frame)));
                 if r.hit(self.mouse) {
-                    note_tip = Some(note.text.as_str());
+                    note_tip = Some(note.summary());
                 }
             }
         }
@@ -1607,6 +1623,32 @@ impl View {
         if h < 72 {
             return;
         }
+        let (y, h) = if h >= 236 {
+            let col = (w - 16) / 6;
+            for (i, (tool, label)) in crate::ink::Tool::ALL.into_iter().enumerate() {
+                let r = R(x + 8 + col * i as i32, y + 35, col - 1, 28);
+                let active = self.pen == tool;
+                let fg = self.button(c, r, Pen(tool), active);
+                c.text(r, label, if col < 54 { 11 } else { 12 }, fg, true);
+            }
+            let step = ((w - 114) / 5).clamp(16, 35);
+            for (i, &color) in crate::ink::COLORS.iter().enumerate() {
+                let r = R(x + 9 + step * i as i32, y + 68, step, 24);
+                let (cx, cy) = r.mid();
+                self.button(c, r, PenColor(i), false);
+                c.circle(cx, cy, 8, if i == self.ink { c.p.ink } else { c.p.track });
+                c.circle(cx, cy, 7, c.p.floor);
+                c.circle(cx, cy, if i == self.ink { 5 } else { 6 }, color);
+            }
+            for (i, label) in ["撤销", "重做"].into_iter().enumerate() {
+                let r = R(x + w - 106 + 49 * i as i32, y + 67, 47, 25);
+                let fg = self.button(c, r, History(i == 1), false);
+                c.text(r, label, 12, fg, true);
+            }
+            (y + 68, h - 68)
+        } else {
+            (y, h)
+        };
         let stats = format!("待处理 {pending}   ·   已解决 {}", count - pending);
         c.text(R(x + 12, y + 34, w - 90, 24), &stats, 12, c.p.dim, false);
         for (i, next) in [false, true].into_iter().enumerate() {
@@ -1618,7 +1660,7 @@ impl View {
             };
             c.text(r, if next { "↓" } else { "↑" }, 14, col, true);
         }
-        let rows = ((h - 108) / 64).max(0) as usize;
+        let rows = ((h - 108) / 84).max(0) as usize;
         self.note_offset = self.note_offset.min(visible.saturating_sub(rows));
         let Some(tc) = s.st.timeline().filter(|_| s.ready) else {
             return;
@@ -1643,10 +1685,10 @@ impl View {
             .take(rows)
             .enumerate()
         {
-            let r = R(x + 8, y + 64 + i as i32 * 64, w - 16, 60);
+            let r = R(x + 8, y + 64 + i as i32 * 84, w - 16, 80);
             let current = (n.frame..=n.end).contains(&frame);
             c.round(r, 6, if current { c.p.active } else { c.p.layer });
-            let left = R(r.0, r.1, r.2 - 78, r.3);
+            let left = R(r.0, r.1, r.2 - 78, 54);
             let col = self.button(c, left, NoteAt(n.frame), current);
             let stamp = |f| tc.relative().format(tc.seconds(f));
             let time = if n.frame == n.end {
@@ -1665,11 +1707,28 @@ impl View {
             );
             c.raw_text(
                 R(left.0 + 9, left.1 + 26, left.2 - 14, 27),
-                &n.text,
+                n.summary(),
                 13,
                 col,
                 false,
             );
+            let thread = R(r.0 + 5, r.1 + 54, r.2 - 82, 23);
+            let hint = format!(
+                "{} 标记    ·    {} 跟进    ›",
+                n.marks.len(),
+                n.replies.len()
+            );
+            let col = self.button(c, thread, Thread(n.frame), false);
+            c.text(
+                R(thread.0 + 5, thread.1, thread.2 - 5, thread.3),
+                &hint,
+                11,
+                if thread.hit(self.mouse) { col } else { c.p.dim },
+                false,
+            );
+            let reply = R(r.0 + r.2 - 75, r.1 + 54, 70, 22);
+            let ink = self.button(c, reply, Reply(n.frame), false);
+            c.text(reply, "跟进", 11, ink, true);
             let r = R(r.0 + r.2 - 75, r.1 + 4, 70, 24);
             let ink = self.button(c, r, ToggleNote(n.frame), n.done);
             c.text(r, n.status(), 12, ink, true);
@@ -1687,17 +1746,31 @@ impl View {
             }
         }
         if h >= 108 {
+            let export = self.report.as_ref().map_or_else(
+                || "图文报告".to_owned(),
+                |j| format!("{}/{} 取消", j.count, j.total),
+            );
             for (i, (a, t)) in [
                 (SaveNotes, "CSV"),
-                (SaveReport, "HTML"),
-                (RememberNotes, "本地保存"),
+                (SaveReport, export.as_str()),
+                (
+                    RememberNotes,
+                    if book.remember {
+                        "自动保存"
+                    } else {
+                        "仅本次"
+                    },
+                ),
             ]
             .into_iter()
             .enumerate()
             {
                 let r = R(x + 8 + i as i32 * (bw + 4), y + h - 36, bw, 28);
                 c.round(r, 5, c.p.layer);
-                let ink = if count > 0 || a == RememberNotes {
+                let ink = if count > 0
+                    || a == RememberNotes
+                    || a == SaveReport && self.report.is_some()
+                {
                     self.button(c, r, a, a == RememberNotes && book.remember)
                 } else {
                     c.p.faint

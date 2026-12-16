@@ -853,3 +853,41 @@ Esc 键行为	Esc action	Esc キーの動作	Esc 키 동작
 移至结束帧再按	Move to the last frame and press	終了フレームで押す	끝 프레임에서 누르기
 起点	Start	開始	시작
 区间	Range	区間	구간
+指针	Select	選択	선택
+箭头	Arrow	矢印	화살표
+方框	Box	矩形	사각형
+椭圆	Oval	楕円	타원
+画笔	Pen	ペン	펜
+文字	Text	文字	텍스트
+标记	Marks	マーク	표시
+撤销	Undo	元に戻す	실행 취소
+重做	Redo	やり直す	다시 실행
+批注详情	Note details	注釈の詳細	주석 세부 정보
+跟进	Reply	返信	답글
+画面文字	On-frame text	画面内テキスト	화면 내 텍스트
+自动保存	Auto-save	自動保存	자동 저장
+仅本次	Session only	今回のみ	이번만
+图文报告	Visual report	画像レポート	이미지 보고서
+导出图文审片报告…	Export visual review report…	画像付きレビューレポートを出力…	이미지 검토 보고서 내보내기…
+导入批注备份…	Import review backup…	注釈のバックアップを読み込む…	주석 백업 가져오기…
+备份可编辑批注…	Back up editable notes…	編集可能な注釈を保存…	편집 가능한 주석 백업…
+正在导出图文报告	Exporting visual report	レポートを書き出し中	보고서 내보내는 중
+已导出图文报告 · Ctrl+P 可保存 PDF	Report saved · Press Ctrl+P for PDF	レポートを保存しました · Ctrl+P で PDF 保存	보고서 저장됨 · Ctrl+P로 PDF 저장
+已导出报告	Report saved	レポート保存済み	보고서 저장됨
+张截图提取失败	missing screenshots	枚の取得に失敗	이미지 추출 실패
+此帧提取失败，保留批注	Frame unavailable. Notes preserved.	画像を取得できません。注釈は保持されています。	프레임 추출 실패. 주석은 유지됩니다.
+截图帧	Frame	キャプチャフレーム	캡처 프레임
+只看待处理	Open only	未対応のみ	미해결만
+隐藏标记	Hide marks	マークを隠す	표시 숨기기
+打印全部或另存为 PDF	Print all or save PDF	すべて印刷または PDF 保存	전체 인쇄 또는 PDF 저장
+区间显示起始帧 · 截图仅供定位	Range start shown · Images for reference only	区間は開始フレームを表示 · 画像は参照用	구간의 첫 프레임 표시 · 참조용 이미지
+已导入	Imported	読み込み済み	가져옴
+跳过冲突	Conflicts skipped	重複をスキップ	중복 건너뜀
+已备份可编辑批注	Editable notes backed up	注釈のバックアップを保存しました	주석 백업 완료
+备份与当前素材不匹配	Backup does not match this clip	素材とバックアップが一致しません	현재 클립과 백업 불일치
+请先退出双片对比	Exit A/B comparison first	先に比較を終了してください	먼저 A/B 비교를 종료하세요
+未更改	No changes	変更なし	변경 없음
+导出中断	Export interrupted	書き出しが中断されました	내보내기 중단됨
+请选择 .pvreview 文件	Choose a .pvreview file	.pvreview ファイルを選択	.pvreview 파일 선택
+批注备份超过 32 MiB	Review backup exceeds 32 MiB	バックアップが 32 MiB を超えています	주석 백업이 32 MiB를 초과함
+批注记录无效	Invalid review entry	無効な注釈	잘못된 주석

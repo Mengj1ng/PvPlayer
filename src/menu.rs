@@ -318,6 +318,7 @@ pub fn review(app: &App) -> Vec<Item> {
             },
             NoteRange,
         ),
+        cmd("导入批注备份…", ReviewFile(false)),
         cmd("复制当前画面\tCtrl+Shift+C", CopyFrame),
         cmd("添加或编辑当前帧…\tN", AddNote),
         cmd("导出原片帧 · 时码与批注 PNG…", ExportFrame),
@@ -325,12 +326,16 @@ pub fn review(app: &App) -> Vec<Item> {
     if !s.notes.items.is_empty() {
         notes.extend([
             cmd("导出 CSV…", SaveNotes),
-            cmd("导出审片报告…", SaveReport),
+            cmd("导出图文审片报告…", SaveReport),
+            cmd("备份可编辑批注…", ReviewFile(true)),
             cmd("清除该片批注…", DeleteNotes),
             sep(),
         ]);
         for n in s.notes.items.iter().take(10) {
-            notes.push(cmd(format!("#{}    {}", n.frame, n.text), NoteAt(n.frame)));
+            notes.push(cmd(
+                format!("#{}    {}", n.frame, n.summary()),
+                NoteAt(n.frame),
+            ));
         }
     }
     vec![
@@ -443,7 +448,7 @@ pub fn bookmarks(s: &Session) -> Vec<Item> {
     let mut out = vec![cmd("添加帧批注\tN", AddNote)];
     for note in &s.notes.items {
         out.push(cmd(
-            format!("#{}    {}", note.frame, note.text),
+            format!("#{}    {}", note.frame, note.summary()),
             NoteAt(note.frame),
         ));
     }

@@ -6,10 +6,11 @@
 
 |编号|状态|优先级|交付与完成条件|
 |---|---|---|---|
+|PV-19|本地审阅|P0|[1.3.0](release-1.3.0.md) 画面标记、跟进、图文报告、改名恢复和可编辑备份。|
 |PV-18|本地审阅|P0|[1.2.0](release-1.2.0.md) 区间及区域批注、单画面缩放平移、短片拖动和质检回归。|
 |PV-17|本机验证|P0|[1.1.1](release-1.1.1.md) 修复 Windows 启动，打包会验证实际播放器。|
 |PV-16|已实现|P1|[1.1.0](release-1.1.0.md) 批量质检、预览调度和 MSI 升级。该版存在启动缺陷。|
-|PV-15|待复核|P0|1.2.0 [依赖清单](dependencies-1.2.0.csv) 已生成。待人工复核原生依赖、许可文本和外部发行材料。|
+|PV-15|待复核|P0|1.3.0 [依赖清单](dependencies-1.3.0.csv) 已生成。待人工复核原生依赖、许可文本和外部发行材料。|
 |PV-14|开发验收|P0|[1.0.0](release-1.0.0.md) 整合五个阶段。自动更新限校验和下载，不执行安装。|
 |PV-13|已实现|P1|MOV 与长片预览，TS 多节目定位，ACES 原色与 EXR 浮点探针，假色，B 版本切换和报告导出。|
 |PV-12|部分完成|P0|[0.8.3 播放与拖动](validation-0.8.3.md)已拆分计时，增加回归属性及不变量模型。通用 100 倍、代码减半、全历史与全程序证明仍未满足。|
@@ -43,7 +44,7 @@
 
 - src/menu.rs 管理右键菜单树与窗口菜单绘制，src/prefs.rs 保存播放与审片偏好并提供独立的选项窗口。src/argus 保存上游配色、图标姿态与缓动曲线。build.rs 读取固定的主题参数。
 
-- src/health.rs 采集播放器状态，src/compare.rs 协调双路画面，src/inspect.rs 处理像素与 LUT。src/input.rs 使用原生编辑框，src/notes.rs 负责批注及 CSV。
+- src/health.rs 采集播放器状态，src/compare.rs 协调双路画面，src/inspect.rs 处理像素与 LUT。src/input.rs 使用原生编辑框，src/notes.rs 负责批注、本地保存及备份，src/ink.rs 共享绘制几何，src/report.rs 生成图文报告。
 - src/mpv 提供来自 MetalMPV 的异步客户端。只有这一层访问 libmpv 指针。媒体属性与命令均通过事件返回。
 - src/engine.rs 持有播放策略及背景配置。src/session.rs 处理事件、队列、播放状态和字幕。src/app 来自 FastPlay。
 - src/main.rs 负责原生消息、DPI、菜单与窗口生命周期。src/view.rs 负责布局和命中测试。src/draw.rs 使用 GDI+ 与双缓冲绘制控件。视频由 libmpv 在独立子窗口中渲染。

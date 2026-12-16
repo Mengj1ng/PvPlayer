@@ -5,6 +5,7 @@ mod displays;
 mod draw;
 mod drop_zone;
 mod health;
+mod ink;
 mod input;
 mod inspect;
 mod integration;
@@ -24,6 +25,7 @@ mod library;
 mod lifecycle;
 mod locale;
 mod preview;
+mod report;
 mod reveal;
 mod review_tools;
 mod sequence;
@@ -753,6 +755,7 @@ impl App {
         let mut dirty = self.session.poll();
         self.watch();
         dirty |= self.qc_tick();
+        dirty |= self.report_tick();
         dirty |= self.search_tick();
         if let Ok(msg) = self.jobs.1.try_recv() {
             self.session.notice = Some(msg);
@@ -1342,6 +1345,73 @@ impl App {
                     self.begin_input(input::Field::Offset);
                 }
             }
+            Pen(tool) => {
+                if self.compare.is_some() {
+                    s.notice = Some("请先退出双片对比".into());
+                } else {
+                    self.v.pen = if self.v.pen == tool {
+                        ink::Tool::Cursor
+                    } else {
+                        tool
+                    };
+                    if self.v.pen != ink::Tool::Cursor {
+                        s.m.set("pause", &Value::Flag(true));
+                    }
+                }
+            }
+            PenColor(i) => self.v.ink = i,
+            History(redo) => {
+                if let Some(tc) = s.st.timeline() {
+                    let frame = tc.frame(s.st.clamp(s.st.time()));
+                    if let Err(e) = s.notes.history(frame, redo) {
+                        s.notice = Some(format!("批注仅保留在内存 · {e}"));
+                    }
+                    self.display_tick(false, false);
+                }
+            }
+            Reply(f) => self.begin_input(input::Field::Reply(f)),
+            Thread(f) => {
+                if let Some(n) = s.notes.items.iter().find(|n| n.frame == f) {
+                    let mut text =
+                        format!("#{}   {}\n\n{}", f, locale::tr(n.status()), n.summary());
+                    for (i, m) in n.marks.iter().enumerate() {
+                        text.push_str(&format!(
+                            "\n{:02}    {}   {}",
+                            i + 1,
+                            locale::tr(m.tool.title()),
+                            m.text
+                        ));
+                    }
+                    for (i, r) in n.replies.iter().enumerate() {
+                        text.push_str(&format!("\n\n{} {}    {r}", locale::tr("跟进"), i + 1));
+                    }
+                    unsafe {
+                        MessageBoxW(
+                            self.win,
+                            wide(&text).as_ptr(),
+                            wide(locale::tr("批注详情").as_ref()).as_ptr(),
+                            MB_OK,
+                        );
+                    }
+                }
+            }
+            ReviewFile(export) => {
+                if s.ready
+                    && let Some(file) = s.queue.current()
+                    && let Some(path) = input::file_dialog(
+                        self.win,
+                        export,
+                        "PvPlayer Review\0*.pvreview\0",
+                        "pvreview",
+                    )
+                {
+                    s.notice = Some(
+                        s.notes
+                            .portable(file, &path, export)
+                            .unwrap_or_else(|e| e.to_string()),
+                    );
+                }
+            }
             NoteRange => {
                 if s.ready
                     && let Some(tc) = s.st.timeline()
@@ -1440,23 +1510,20 @@ impl App {
                 }
             }
             SaveReport => {
-                if !s.notes.items.is_empty()
-                    && let Some(report) = s.notes.report(&s.title, &s.st)
+                if let Some(job) = &self.v.report {
+                    job.cancel();
+                } else if s.ready
+                    && !s.notes.items.is_empty()
                     && let Some(path) = input::file_dialog(self.win, true, "HTML\0*.html\0", "html")
+                    && let Some(report) = report::Report::new(s)
                 {
-                    s.notice = Some(
-                        if path
-                            .extension()
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case("html"))
-                        {
-                            match std::fs::write(path, report) {
-                                Ok(()) => "已导出审片报告".into(),
-                                Err(e) => e.to_string(),
-                            }
-                        } else {
-                            "请使用 .html 后缀".into()
-                        },
-                    );
+                    match report.start(path) {
+                        Ok(job) => {
+                            self.v.report = Some(job);
+                            s.notice = Some("正在导出图文报告".into());
+                        }
+                        Err(e) => s.notice = Some(e.to_string()),
+                    }
                 }
             }
             SaveNotes => {
@@ -1658,6 +1725,9 @@ impl App {
                 } else {
                     panel
                 };
+                if self.v.panel != Panel::Notes {
+                    self.v.pen = ink::Tool::Cursor;
+                }
                 self.v.focus_row(s);
                 self.expand_panel(self.v.panel != Panel::None);
             }
@@ -1878,6 +1948,10 @@ impl App {
             79 if alt => Open,
             69 if ctrl && alt => Capture(true),
             _ if alt => return,
+            90 if ctrl && self.v.panel == Panel::Notes => History(shift),
+            27 if self.v.panel == Panel::Notes && self.v.pen != ink::Tool::Cursor => {
+                Pen(ink::Tool::Cursor)
+            }
             78 if ctrl => NotesPanel,
             38 | 40 if ctrl && !shift && self.v.panel == Panel::Notes => StepNote(key == 40),
             48 if ctrl && !shift => Zoom(0),
@@ -2235,7 +2309,9 @@ impl App {
                     } else {
                         LoadCursorW(
                             null_mut(),
-                            if hand {
+                            if self.v.hit() == Screen && self.tool() != ink::Tool::Cursor {
+                                IDC_CROSS
+                            } else if hand {
                                 IDC_HAND
                             } else if self.v.hit() == Screen
                                 && self.prefs.flag(prefs::video_zoom)

@@ -251,6 +251,12 @@ fn probe(file: &std::path::Path) -> Option<(f64, Option<f64>)> {
             .filter(|n| n.is_finite() && *n > 0.),
     ))
 }
+struct Draft {
+    generation: u64,
+    frame: u64,
+    mark: ink::Mark,
+    quick: bool,
+}
 #[derive(Default)]
 pub struct Pan {
     pub(super) xy: [f64; 2],
@@ -258,7 +264,7 @@ pub struct Pan {
     left: bool,
     click: bool,
     wheel: i32,
-    mark: Option<(u64, u64, [u16; 2], Option<notes::Region>)>,
+    mark: Option<Draft>,
 }
 const ZOOMS: [f64; 6] = [1., 1.25, 1.5, 2., 4., 8.];
 fn bounded(value: f64, z: f64) -> f64 {
@@ -726,49 +732,69 @@ impl App {
             ((0.5 - pan[i] + (v - center[i]) / span[i]).clamp(0., 1.) * 10000.).round() as u16
         })
     }
-    pub fn note_box(&self) -> Option<R> {
+    pub fn annotations(&self) -> Option<(R, Vec<ink::Mark>)> {
         let s = &self.session;
         if self.compare.is_some() || !s.ready || s.scrubbing {
             return None;
         }
-        let notes::Region(region) = if let Some((generation, _, _, area)) = self.pan.mark {
-            if generation != s.generation {
-                return None;
-            }
-            area?
-        } else if let Some(input) = &self.input
-            && let input::Field::Boxed(_, area) = input.field
-        {
-            if input.generation != s.generation {
-                return None;
-            }
-            area
-        } else {
-            if self.v.panel != Panel::Notes || s.notes.items.is_empty() {
-                return None;
-            }
-            let frame = s.st.timeline()?.frame(s.st.time());
-            s.notes
+        let draft = self
+            .pan
+            .mark
+            .as_ref()
+            .filter(|m| m.generation == s.generation);
+        let boxed = self
+            .input
+            .as_ref()
+            .filter(|i| i.generation == s.generation)
+            .and_then(|i| match i.field {
+                input::Field::Boxed(f, r) => Some((f, r)),
+                _ => None,
+            });
+        let mut marks = Vec::new();
+        if self.v.panel == Panel::Notes && !s.notes.items.is_empty() {
+            let at = if let Some(m) = draft {
+                m.frame
+            } else if let Some((f, _)) = boxed {
+                f
+            } else {
+                s.st.timeline()?.frame(s.st.time())
+            };
+            for n in s
+                .notes
                 .filtered(self.v.pending_only)
-                .rev()
-                .find(|n| n.region.is_some() && (n.frame..=n.end).contains(&frame))?
-                .region?
-        };
+                .filter(|n| (n.frame..=n.end).contains(&at))
+            {
+                marks.extend_from_slice(&n.marks)
+            }
+        }
+        if let Some(m) = draft
+            && m.mark.valid()
+        {
+            marks.push(m.mark.clone())
+        }
+        if let Some((_, area)) = boxed {
+            marks.push(ink::Mark::rectangle(area))
+        }
+        if marks.is_empty() {
+            return None;
+        }
         let R(_, _, w, h) = self.v.viewport();
         let (span, pan) = self.image_transform();
-        let coord = |i: usize| {
-            let axis = i % 2;
-            let center = [w, h][axis] as f64 / 2.;
-            ((center + span[axis] * (pan[axis] + region[i] as f64 / 10000. - 0.5))
-                * self.v.scale as f64)
-                .round() as i32
-        };
-        Some(R(
-            coord(0),
-            coord(1),
-            coord(2) - coord(0),
-            coord(3) - coord(1),
-        ))
+        let px = |v: f64| (v * self.v.scale as f64).round() as i32;
+        let rect = R(
+            px(w as f64 / 2. + span[0] * (pan[0] - 0.5)),
+            px(h as f64 / 2. + span[1] * (pan[1] - 0.5)),
+            px(span[0]),
+            px(span[1]),
+        );
+        Some((rect, marks))
+    }
+    pub fn tool(&self) -> ink::Tool {
+        if self.v.panel == Panel::Notes && self.compare.is_none() {
+            self.v.pen
+        } else {
+            ink::Tool::Cursor
+        }
     }
     pub fn pan_event(&mut self, msg: u32, w: usize, l: isize) -> bool {
         if matches!(msg, WM_CANCELMODE | WM_CAPTURECHANGED) {
@@ -788,30 +814,30 @@ impl App {
         ) {
             return false;
         }
-        if let Some((generation, frame, [x, y], _)) = self.pan.mark {
+        if let Some(mut draft) = self.pan.mark.take() {
             if matches!(msg, WM_MOUSEMOVE | WM_LBUTTONUP) {
-                let [a, b] = self.normalized_point(xy(l));
-                let region = (x.abs_diff(a) > 10 && y.abs_diff(b) > 10).then_some(notes::Region([
-                    x.min(a),
-                    y.min(b),
-                    x.max(a),
-                    y.max(b),
-                ]));
-                if msg == WM_LBUTTONUP {
-                    self.pan.mark = None;
-                    unsafe {
-                        ReleaseCapture();
-                    }
-                    if self.session.generation == generation
-                        && let Some(area) = region
-                    {
-                        self.begin_input(input::Field::Boxed(frame, area));
-                    }
-                } else {
-                    self.pan.mark = Some((generation, frame, [x, y], region));
-                    self.display_tick(false, false);
-                }
+                draft.mark.extend(self.normalized_point(xy(l)));
+                self.last_move = Instant::now();
             }
+            if msg == WM_LBUTTONUP {
+                unsafe {
+                    ReleaseCapture();
+                }
+                if draft.generation == self.session.generation && draft.mark.valid() {
+                    if draft.quick {
+                        if let Some(r) = draft.mark.region() {
+                            self.begin_input(input::Field::Boxed(draft.frame, r));
+                        }
+                    } else if let Err(e) = self.session.notes.annotate(draft.frame, draft.mark, "")
+                    {
+                        self.session.notice = Some(format!("批注仅保留在内存 · {e}"));
+                    }
+                }
+                self.refresh();
+            } else {
+                self.pan.mark = Some(draft);
+            }
+            self.display_tick(false, false);
             return true;
         }
         if matches!(msg, WM_MBUTTONUP | WM_LBUTTONUP)
@@ -837,6 +863,8 @@ impl App {
         {
             return false;
         }
+        let paint = msg == WM_LBUTTONDOWN
+            && (w & 8 != 0 || self.tool() != ink::Tool::Cursor && unsafe { GetKeyState(32) >= 0 });
         let level = self.prefs[prefs::video_zoom];
         let mut pos = xy(l);
         let scale = self.v.scale as f64;
@@ -870,7 +898,7 @@ impl App {
                 return false;
             }
             pos = (point.x, point.y);
-        } else if (level == 0 && !(msg == WM_LBUTTONDOWN && w & 8 != 0))
+        } else if (level == 0 && !paint)
             || !matches!(msg, WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_MBUTTONDBLCLK)
         {
             return false;
@@ -890,19 +918,26 @@ impl App {
         self.v.mouse = mouse;
         self.last_move = Instant::now();
         match msg {
-            WM_LBUTTONDOWN if w & 8 != 0 => {
+            WM_LBUTTONDOWN if paint => {
                 if let Some(tc) = self.session.st.timeline() {
-                    let frame = tc.frame(self.session.st.time());
-                    self.session.m.set("pause", &Value::Flag(true));
-                    self.pan.mark = Some((
-                        self.session.generation,
-                        frame,
-                        self.normalized_point(pos),
-                        None,
-                    ));
-                    unsafe {
-                        SetCapture(self.win);
-                        SetCursor(LoadCursorW(null_mut(), IDC_CROSS));
+                    let frame = tc.frame(self.session.st.clamp(self.session.st.time()));
+                    let quick = w & 8 != 0;
+                    let tool = if quick { ink::Tool::Box } else { self.tool() };
+                    let p = self.normalized_point(pos);
+                    if tool == ink::Tool::Text {
+                        self.begin_input(input::Field::Label(frame, p, self.v.ink));
+                    } else {
+                        self.session.m.set("pause", &Value::Flag(true));
+                        self.pan.mark = Some(Draft {
+                            generation: self.session.generation,
+                            frame,
+                            quick,
+                            mark: ink::Mark::new(tool, self.v.ink, p),
+                        });
+                        unsafe {
+                            SetCapture(self.win);
+                            SetCursor(LoadCursorW(null_mut(), IDC_CROSS));
+                        }
                     }
                 }
             }

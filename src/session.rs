@@ -656,8 +656,7 @@ impl Session {
         self.monitor.reset_source(&self.m);
         self.scopes.reset();
         self.health = Default::default();
-        self.notes.items.clear();
-        self.notes.start = None;
+        self.notes.reset();
         self.st.tc.clear();
         self.st.tracks.clear();
         self.loading = true;
@@ -704,8 +703,7 @@ impl Session {
         self.deferred_step = None;
         self.acknowledged = false;
         self.title.clear();
-        self.notes.items.clear();
-        self.notes.start = None;
+        self.notes.reset();
         self.error.clear();
         self.scrubbing = false;
         self.loading = false;

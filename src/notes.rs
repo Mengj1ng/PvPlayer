@@ -1,4 +1,5 @@
 use super::session::Status;
+use crate::ink::{Mark, clean};
 use std::{
     fs,
     io::{self, Read, Seek, SeekFrom, Write},
@@ -32,46 +33,88 @@ impl Region {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Note {
     pub frame: u64,
-    pub text: String,
     pub end: u64,
+    pub text: String,
     pub done: bool,
-    pub region: Option<Region>,
+    pub marks: Vec<Mark>,
+    pub replies: Vec<String>,
 }
 impl Note {
+    fn new(frame: u64) -> Self {
+        Self {
+            frame,
+            end: frame,
+            text: String::new(),
+            done: false,
+            marks: vec![],
+            replies: vec![],
+        }
+    }
+    fn empty(&self) -> bool {
+        self.text.is_empty() && self.marks.is_empty() && self.replies.is_empty()
+    }
+    pub fn summary(&self) -> &str {
+        if !self.text.is_empty() {
+            return &self.text;
+        }
+        if let Some(t) = self.marks.iter().find(|m| !m.text.is_empty()) {
+            return &t.text;
+        }
+        self.marks.first().map_or("批注", |m| m.tool.title())
+    }
+    pub fn region(&self) -> Option<Region> {
+        self.marks.iter().find_map(Mark::region)
+    }
+    pub fn status(&self) -> &'static str {
+        if self.done { "已解决" } else { "待处理" }
+    }
     fn parse(line: &str) -> Option<Self> {
         let mut fields = line.split('\t');
-        let frame = fields.next()?.parse::<u64>().ok()?;
-        let text = fields.next()?.trim().to_owned();
-        if text.is_empty() {
-            return None;
-        }
-        // v1 used just frame + text. Extra fields remain optional.
-        let end = fields
+        let frame = fields.next()?.parse().ok()?;
+        let mut note = Self::new(frame);
+        note.text = clean(fields.next()?);
+        note.end = fields
             .next()
             .and_then(|v| v.parse().ok())
             .unwrap_or(frame)
             .max(frame);
-        let done = fields.next() == Some("1");
-        Some(Self {
-            frame,
-            text,
-            end,
-            done,
-            region: fields.next().and_then(Region::decode),
-        })
+        note.done = fields.next() == Some("1");
+        let legacy = fields.next().and_then(Region::decode);
+        for f in fields {
+            if let Some(reply) = f.strip_prefix("R:") {
+                let reply = clean(reply);
+                if !reply.is_empty() {
+                    note.replies.push(reply)
+                }
+            } else if let Some(m) = Mark::decode(f) {
+                note.marks.push(m)
+            }
+        }
+        if note.region().is_none()
+            && let Some(area) = legacy
+        {
+            note.marks.insert(0, Mark::rectangle(area))
+        }
+        (!note.empty()).then_some(note)
     }
     fn row(&self) -> String {
-        format!(
+        let mut row = format!(
             "{}\t{}\t{}\t{}\t{}",
             self.frame,
             self.text,
             self.end,
             u8::from(self.done),
-            self.region.map(Region::code).unwrap_or_default()
-        )
-    }
-    pub fn status(&self) -> &'static str {
-        if self.done { "已解决" } else { "待处理" }
+            self.region().map(Region::code).unwrap_or_default()
+        );
+        for m in &self.marks {
+            row.push('\t');
+            row.push_str(&m.encode());
+        }
+        for r in &self.replies {
+            row.push_str("\tR:");
+            row.push_str(r);
+        }
+        row
     }
 }
 #[derive(Default)]
@@ -80,6 +123,7 @@ pub struct Notebook {
     pub remember: bool,
     pub start: Option<u64>,
     store: Option<PathBuf>,
+    pub redo: Vec<(u64, Mark)>,
 }
 fn note_path(file: &Path) -> io::Result<PathBuf> {
     // Path-independent fingerprint of size and three file regions. Never modify media.
@@ -103,7 +147,85 @@ fn note_path(file: &Path) -> io::Result<PathBuf> {
     };
     Ok(folder.join(format!("{hash:016x}.txt")))
 }
+/// Publish only complete files. The temporary file stays next to the target
+/// so the final rename cannot cross volumes.
+pub fn atomic_file<T>(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> io::Result<T>,
+) -> io::Result<T> {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tmp = path.with_extension(format!(
+        "pv-{}-{}.part",
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let mut file = fs::File::create_new(&tmp)?;
+    let result = (|| {
+        let value = write(&mut file)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path)?;
+        Ok(value)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
 impl Notebook {
+    fn rows(&self, output: &mut impl Write) -> io::Result<()> {
+        for n in &self.items {
+            writeln!(output, "{}", n.row())?;
+        }
+        Ok(())
+    }
+    pub fn portable(&mut self, media: &Path, path: &Path, export: bool) -> io::Result<String> {
+        if !path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("pvreview"))
+        {
+            return Err(io::Error::other("请选择 .pvreview 文件"));
+        }
+        let id = note_path(media)?;
+        let header = format!("PVREVIEW/1 {}", id.file_stem().unwrap().to_string_lossy());
+        if export {
+            let mut data = Vec::new();
+            writeln!(&mut data, "{header}")?;
+            self.rows(&mut data)?;
+            atomic_file(path, |f| f.write_all(&data))?;
+            return Ok("已备份可编辑批注".into());
+        }
+        if path.metadata()?.len() > 32 * 1024 * 1024 {
+            return Err(io::Error::other("批注备份超过 32 MiB"));
+        }
+        let data = fs::read_to_string(path)?;
+        let mut lines = data.lines();
+        if lines.next() != Some(&header) {
+            return Err(io::Error::other("备份与当前素材不匹配"));
+        }
+        let mut incoming = Vec::new();
+        for line in lines {
+            let n = Note::parse(line)
+                .filter(|n| {
+                    n.end < 1_000_000_000 && n.marks.len() <= 4096 && n.replies.len() <= 4096
+                })
+                .ok_or_else(|| io::Error::other("批注记录无效"))?;
+            incoming.push(n);
+        }
+        let mut occupied: std::collections::HashSet<_> =
+            self.items.iter().map(|n| n.frame).collect();
+        let total = incoming.len();
+        incoming.retain(|n| occupied.insert(n.frame));
+        let added = incoming.len();
+        if added > 0 {
+            self.items.extend(incoming);
+            self.items.sort_by_key(|n| n.frame);
+            self.redo.clear();
+            self.save()?;
+        }
+        Ok(format!("已导入 {added}   ·   跳过冲突 {}", total - added))
+    }
+
     pub fn bind(&mut self, file: &Path) -> io::Result<()> {
         if !self.remember {
             return Ok(());
@@ -116,13 +238,28 @@ impl Notebook {
             Err(e) => return Err(e),
         };
         self.store = Some(path);
+        let mut occupied: std::collections::HashSet<_> =
+            self.items.iter().map(|n| n.frame).collect();
         for note in data.lines().filter_map(Note::parse) {
-            if !self.items.iter().any(|n| n.frame == note.frame) {
+            if occupied.insert(note.frame) {
                 self.items.push(note);
             }
         }
         self.items.sort_by_key(|n| n.frame);
         Ok(())
+    }
+    pub fn reset(&mut self) {
+        self.items.clear();
+        self.start = None;
+        self.store = None;
+        self.redo.clear();
+    }
+    fn note_mut(&mut self, frame: u64) -> &mut Note {
+        let i = self.items.partition_point(|n| n.frame < frame);
+        if self.items.get(i).is_none_or(|n| n.frame != frame) {
+            self.items.insert(i, Note::new(frame))
+        }
+        &mut self.items[i]
     }
     pub fn update(&mut self, frame: u64, text: &str) -> io::Result<()> {
         let end = self
@@ -133,48 +270,71 @@ impl Notebook {
         self.range(frame, end, text)
     }
     pub fn range(&mut self, a: u64, b: u64, text: &str) -> io::Result<()> {
-        self.commit_note(a, b, text, None)
+        let (frame, end) = (a.min(b), a.max(b));
+        let text = clean(text);
+        self.redo.clear();
+        if text.is_empty() {
+            self.items.retain(|n| n.frame != frame);
+        } else {
+            let n = self.note_mut(frame);
+            if n.text != text || n.end != end {
+                n.done = false;
+                n.text = text;
+                n.end = end;
+            }
+        }
+        self.save()
     }
     pub fn mark(&mut self, frame: u64, region: Region, text: &str) -> io::Result<()> {
-        let end = self
-            .items
-            .iter()
-            .find(|n| n.frame == frame)
-            .map_or(frame, |n| n.end);
-        self.commit_note(frame, end, text, Some(region))
+        self.annotate(frame, Mark::rectangle(region), text)
     }
-    fn commit_note(
-        &mut self,
-        a: u64,
-        b: u64,
-        text: &str,
-        region: Option<Region>,
-    ) -> io::Result<()> {
-        let (frame, end) = (a.min(b), a.max(b));
-        let text = text.trim().replace(['\r', '\n', '\t'], " ");
-        let old = self.items.iter().position(|n| n.frame == frame);
-        let region = region.or_else(|| old.and_then(|i| self.items[i].region));
-        if let Some(i) = old {
-            if self.items[i].text == text
-                && self.items[i].end == end
-                && self.items[i].region == region
-            {
-                return self.save();
-            }
-            self.items.remove(i);
+    pub fn annotate(&mut self, frame: u64, m: Mark, text: &str) -> io::Result<()> {
+        if !m.valid() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "标记无效"));
         }
-        if !text.is_empty() {
-            let i = self.items.partition_point(|n| n.frame < frame);
-            self.items.insert(
-                i,
-                Note {
-                    frame,
-                    end,
-                    text,
-                    done: false,
-                    region,
-                },
-            );
+        self.redo.clear();
+        let n = self.note_mut(frame);
+        let body = clean(text);
+        if !body.is_empty() {
+            n.text = body;
+        }
+        n.marks.push(m);
+        n.done = false;
+        self.save()
+    }
+    pub fn reply(&mut self, frame: u64, text: &str) -> io::Result<()> {
+        let body = clean(text);
+        if let Some(n) = self.items.iter_mut().find(|n| n.frame == frame)
+            && !body.is_empty()
+        {
+            n.replies.push(body);
+            n.done = false;
+            self.save()?;
+        }
+        Ok(())
+    }
+    pub fn history(&mut self, frame: u64, redo: bool) -> io::Result<()> {
+        if redo {
+            if self.redo.last().is_some_and(|(at, _)| *at == frame)
+                && let Some((_, m)) = self.redo.pop()
+            {
+                let n = self.note_mut(frame);
+                n.marks.push(m);
+                n.done = false;
+            } else {
+                return Ok(());
+            }
+        } else if let Some(n) = self.items.iter_mut().find(|n| n.frame == frame)
+            && let Some(m) = n.marks.pop()
+        {
+            if self.redo.last().is_some_and(|(at, _)| *at != frame) {
+                self.redo.clear();
+            }
+            self.redo.push((frame, m));
+            n.done = false;
+            self.items.retain(|n| !n.empty());
+        } else {
+            return Ok(());
         }
         self.save()
     }
@@ -207,14 +367,7 @@ impl Notebook {
         if self.remember {
             let path = self.store.as_ref().ok_or(io::ErrorKind::NotFound)?;
             fs::create_dir_all(path.parent().unwrap())?;
-            let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-            let mut out = fs::File::create(&tmp)?;
-            for n in &self.items {
-                writeln!(&mut out, "{}", n.row())?;
-            }
-            out.sync_all()?;
-            drop(out);
-            fs::rename(tmp, path)?;
+            atomic_file(path, |f| self.rows(f))?;
         }
         Ok(())
     }
@@ -226,56 +379,12 @@ impl Notebook {
         }
         self.items.clear();
         self.start = None;
+        self.redo.clear();
         Ok(())
     }
+    #[cfg(test)]
     pub fn report(&self, name: &str, s: &Status) -> Option<String> {
-        use crate::locale::tr;
-        use std::fmt::Write;
-        fn esc(t: &str) -> String {
-            t.replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;")
-                .replace('"', "&quot;")
-        }
-        let tc = s.timeline()?;
-        let mut out = String::from(
-            r#"<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>PvPlayer</title>
-<style>body{font:15px/1.5 system-ui,sans-serif;color:#162232;max-width:1100px;margin:4vw auto;padding:0 2vw}header{font-weight:600;color:#113e76}h1{font-size:24px;overflow-wrap:anywhere;margin:.5em 0}table{width:100%;border-collapse:collapse;margin:2em 0}th{text-align:left;color:#113e76;background:#f2f6fb}td,th{padding:.65em;border-bottom:1px solid #ccd6e1}td:not(:last-child){font:14px monospace;white-space:nowrap}td:last-child{width:55%;overflow-wrap:anywhere}tr{break-inside:avoid}@media print{body{margin:0;padding:0}thead{display:table-header-group}}</style>"#,
-        );
-        write!(out,"<header>PvPlayer &nbsp; / &nbsp; {}</header><h1>{}</h1>{:.6} fps &nbsp; · &nbsp; {} {}<table><thead><tr>",tr("审片报告"),esc(name),s.fps,self.items.len(),tr("批注")).ok()?;
-        for k in [
-            "零基帧号",
-            "片内时码",
-            "结束时码",
-            "源时码",
-            "处理状态",
-            "区域",
-            "批注",
-        ] {
-            write!(out, "<th>{}</th>", tr(k)).ok()?;
-        }
-        out.push_str("</tr></thead><tbody>");
-        for note in &self.items {
-            let t = tc.seconds(note.frame);
-            let source = if tc.sourced {
-                tc.format(t)
-            } else {
-                "—".to_string()
-            };
-            write!(
-                out,
-                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-                note.frame,
-                tc.relative().format(t),
-                tc.relative().format(tc.seconds(note.end)),
-                source,
-                tr(note.status()),note.region.map(Region::label).unwrap_or_default(),
-                esc(&note.text)
-            )
-            .ok()?;
-        }
-        out.push_str("</tbody></table>");
-        Some(out)
+        crate::report::Report::text_only(name, s, &self.items)
     }
     pub fn csv(&self, name: &str, s: &Status) -> String {
         use std::fmt::Write;
@@ -288,7 +397,7 @@ impl Notebook {
             format!("\"{guard}{}\"", s.replace('"', "\"\""))
         }
         let mut out =
-            "\u{feff}文件名,源时码,片内时码,零基帧号,帧率,批注,结束帧,结束时码,处理状态,区域百分比\r\n"
+            "\u{feff}文件名,源时码,片内时码,零基帧号,帧率,批注,结束帧,结束时码,处理状态,区域百分比,画面标注,跟进记录\r\n"
                 .to_string();
         if let Some(tc) = s.timeline() {
             for n in &self.items {
@@ -300,7 +409,7 @@ impl Notebook {
                 };
                 let _ = write!(
                     out,
-                    "{},{},{},{},{:.6},{},{},{},{},{}\r\n",
+                    "{},{},{},{},{:.6},{},{},{},{},{},{},{}\r\n",
                     quote(name),
                     source,
                     tc.relative().format(t),
@@ -310,7 +419,15 @@ impl Notebook {
                     n.end,
                     tc.relative().format(tc.seconds(n.end)),
                     n.status(),
-                    n.region.map(Region::label).unwrap_or_default()
+                    n.region().map(Region::label).unwrap_or_default(),
+                    quote(
+                        &n.marks
+                            .iter()
+                            .map(|m| format!("{} {}", m.tool.title(), m.text))
+                            .collect::<Vec<_>>()
+                            .join(" / ")
+                    ),
+                    quote(&n.replies.join(" / "))
                 );
             }
         }
@@ -398,7 +515,7 @@ mod properties {
             book.toggle(17).unwrap();
             book.range(17,31,"modified").unwrap();
             let note=Note::parse(&book.items[0].row()).unwrap();
-            prop_assert_eq!(note.region,Some(area));
+            prop_assert_eq!(note.region(),Some(area));
             prop_assert_eq!(note.end,31);
             prop_assert!(!note.done);
             prop_assert!(Region::decode("0,0,11000,17").is_none());
@@ -418,6 +535,90 @@ mod properties {
             let status=Status{fps:60.,..Default::default()};
             prop_assert!(b.csv("=file",&status).contains("\"'+"));
             prop_assert!(!b.report("x",&status).unwrap().contains("</script>"));
+        }
+    }
+}
+
+#[test]
+fn reopen_rename_move_replace_and_restore() {
+    let dir = std::env::temp_dir().join(format!("pv-review-roundtrip-{}", std::process::id()));
+    let moved = dir.join("moved");
+    fs::create_dir_all(&moved).unwrap();
+    let original = dir.join("v01.mp4");
+    let renamed = dir.join("片尾.mp4");
+    let other = moved.join("片尾.mp4");
+    let backup = moved.join("交付.pvreview");
+    fs::write(&original, b"real-media-A").unwrap();
+    let open = |file: &Path| {
+        let mut b = Notebook {
+            remember: true,
+            ..Default::default()
+        };
+        b.bind(file).unwrap();
+        b
+    };
+    let mut a = open(&original);
+    a.range(33, 81, "修正位置").unwrap();
+    a.mark(33, Region([100, 110, 200, 240]), "").unwrap();
+    let mut arrow = Mark::new(crate::ink::Tool::Arrow, 4, [9900, 9000]);
+    arrow.extend([7, 2000]);
+    a.annotate(33, arrow, "").unwrap();
+    a.reply(33, "已复查").unwrap();
+    a.toggle(33).unwrap();
+    a.portable(&original, &backup, true).unwrap();
+    assert_eq!(open(&original).items, a.items);
+    fs::rename(&original, &renamed).unwrap();
+    assert_eq!(open(&renamed).items, a.items);
+    fs::rename(&renamed, &other).unwrap();
+    assert_eq!(open(&other).items, a.items);
+    fs::write(&original, b"real-media-B").unwrap();
+    let mut different = open(&original);
+    assert!(different.items.is_empty() && different.portable(&original, &backup, false).is_err());
+    let mut restored = open(&other);
+    restored.clear(&other).unwrap();
+    assert!(open(&other).items.is_empty());
+    restored.portable(&other, &backup, false).unwrap();
+    assert_eq!(open(&other).items, a.items);
+    restored.update(33, "本地意见").unwrap();
+    restored.portable(&other, &backup, false).unwrap();
+    assert_eq!(restored.items[0].text, "本地意见");
+    restored.clear(&other).unwrap();
+    for f in [original, other, backup] {
+        fs::remove_file(f).unwrap();
+    }
+    fs::remove_dir(moved).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
+
+#[cfg(test)]
+mod drawing_properties {
+    use super::*;
+    use proptest::prelude::*;
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(4096))]
+        #[test]
+        fn fuzz_vector_storage(i in 1usize..6, ink in 0usize..5, x in 0u16..=10000,y in 0u16..=10000, points in prop::collection::vec((0u16..=10000,0u16..=10000),2..80)) {
+            let mut m=Mark::new(crate::ink::Tool::ALL[i].0,ink,[x,y]);
+            if i==5{m.text="中文 emoji 💡 <标题> : A;B".into();}
+            for (a,b) in points{m.extend([a,b]);}
+            if m.valid() {
+                let mut book=Notebook::default();
+                book.annotate(16,m.clone(),"").unwrap();
+                prop_assert_eq!(Note::parse(&book.items[0].row()),Some(book.items[0].clone()));
+                book.history(16,false).unwrap();
+                prop_assert!(book.items.is_empty());
+                book.history(16,true).unwrap();
+                prop_assert_eq!(&book.items[0].marks[0],&m);
+            }
+        }
+        #[test]
+        fn fuzz_markup_parser(s in ".{0,128}",n in 0u32..15000) {
+            let _=Note::parse(&s);
+            let code=format!("M1:2:0,0;{n},50:{s}");
+            if let Some(m)=Mark::decode(&code){
+                prop_assert!(m.valid());
+                prop_assert_eq!(Mark::decode(&m.encode()),Some(m));
+            }
         }
     }
 }

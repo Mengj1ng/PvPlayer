@@ -181,17 +181,66 @@ fn review_tools(app: &mut App, dir: &std::path::Path) {
     assert_eq!(app.prefs[prefs::video_zoom], 0);
     app.event(WM_LBUTTONDOWN, 9, start);
     app.event(WM_MOUSEMOVE, 9, moved);
-    assert!(app.note_box().is_some());
+    assert!(app.annotations().is_some());
     app.event(WM_LBUTTONUP, 8, moved);
     let input = app.input.as_ref().expect("rectangle comment");
     unsafe {
         SetWindowTextW(input.hwnd, wide("框选边缘").as_ptr());
     }
     app.end_input(true);
-    assert!(app.session.notes.items[0].region.is_some());
+    assert!(app.session.notes.items[0].region().is_some());
     app.shortcut(78, false, true, false, false);
-    assert!(app.note_box().is_some());
+    assert!(app.annotations().is_some());
     assert!(app.v.panel == Panel::Notes);
+    render(app, "tools-13");
+    let R(x, y, w, h) = app.v.viewport();
+    let scale = app.v.scale;
+    let at = |i: i32, j: i32| {
+        pack(
+            ((x + w * i / 100) as f32 * scale).round() as i32,
+            ((y + h * j / 100) as f32 * scale).round() as i32,
+        )
+    };
+    for tool in [
+        ink::Tool::Arrow,
+        ink::Tool::Box,
+        ink::Tool::Oval,
+        ink::Tool::Pen,
+        ink::Tool::Text,
+    ] {
+        assert!(app.v.hits.iter().any(|(_, a)| *a == Pen(tool)));
+        app.action(Pen(tool));
+        app.action(PenColor(tool as usize % 5));
+        app.event(WM_LBUTTONDOWN, 1, at(30, 30));
+        if tool == ink::Tool::Text {
+            let ctrl = app.input.as_ref().expect("on-image typing").hwnd;
+            unsafe {
+                SetWindowTextW(ctrl, wide("检查高光").as_ptr());
+            }
+            app.end_input(true);
+        } else {
+            app.event(WM_MOUSEMOVE, 1, at(42, 46));
+            app.event(WM_LBUTTONUP, 0, at(63, 58));
+        }
+    }
+    app.action(Pen(ink::Tool::Cursor));
+    assert_eq!(app.annotations().unwrap().1.len(), 6);
+    app.shortcut(90, false, true, false, false);
+    assert_eq!(app.annotations().unwrap().1.len(), 5);
+    app.shortcut(90, false, true, true, false);
+    assert_eq!(app.annotations().unwrap().1.len(), 6);
+    app.display_tick(true, false);
+    let report = crate::report::Report::new(&app.session).unwrap();
+    let output = std::env::temp_dir().join(format!("pv-ui-review-{}.html", std::process::id()));
+    app.v.report = Some(report.start(output.clone()).unwrap());
+    wait_for(app, |a| a.v.report.is_none());
+    let html = std::fs::read_to_string(&output).unwrap();
+    assert!(
+        html.contains("data:image/jpeg;base64,")
+            && html.contains("检查高光")
+            && html.contains("<polyline")
+    );
+    std::fs::remove_file(output).unwrap();
     app.action(NoteRange);
     app.session.seek(1.);
     wait_for(app, |a| {
