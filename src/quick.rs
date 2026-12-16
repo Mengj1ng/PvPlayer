@@ -1,7 +1,7 @@
 //! SDR review clips. A partial index must never substitute the last frame
 //! written for a later timestamp. Publish complete JPEGs individually.
 use super::{Process, decoder};
-use crate::{Session, prefs};
+use crate::{Session, prefs, session::SCRUB_REST as REST};
 use std::{
     collections::VecDeque,
     io::{self, BufRead, BufReader},
@@ -73,7 +73,6 @@ fn scheduler_prioritizes_playback() {
         (false, false)
     );
 }
-const REST: Duration = Duration::from_millis(90);
 type Slot = OnceLock<Box<[u8]>>;
 
 const PAGES: usize = 4;
@@ -85,15 +84,24 @@ const STILL: Duration = Duration::from_millis(140);
 struct Plan {
     fps: f64,
     frames: usize,
+    source: [i64; 2],
     paged: bool,
     quality: usize,
 }
 impl Plan {
     fn for_file(file: &Path, s: &crate::session::Status, quality: usize) -> Option<Self> {
         let ext = file.extension()?.to_str()?;
-        if !["mp4", "mov", "m4v", "qt"]
-            .iter()
-            .any(|e| ext.eq_ignore_ascii_case(e))
+        // Matroska editions and broadcast programs may remap the visible
+        // timeline or track. Only index simple, local H.264 variants.
+        let transport = ext.eq_ignore_ascii_case("ts");
+        let remux = transport || ext.eq_ignore_ascii_case("mkv");
+        if remux && (s.codec != "h264" || s.editions.len() > 1) {
+            return None;
+        }
+        if !remux
+            && !["mp4", "mov", "m4v", "qt"]
+                .iter()
+                .any(|e| ext.eq_ignore_ascii_case(e))
             || !(1.0..=86_400.).contains(&s.dur)
             || !(1.0..=120.).contains(&s.fps)
             || !(1..=8192).contains(&s.w)
@@ -113,8 +121,12 @@ impl Plan {
         let frames = (s.dur * s.fps).round() as usize;
         let paged =
             s.dur > 300. || frames > 18_000 || s.w * s.h > 2560 * 1440 || s.bytes > 1_073_741_824;
+        if transport && paged {
+            return None;
+        }
         Some(Self {
             fps: s.fps,
+            source: [s.w, s.h],
             frames,
             paged,
             quality,
@@ -216,15 +228,15 @@ impl Buffer {
         if self.stop.load(Ordering::Acquire) {
             return Ok(());
         }
-        // Input seek uses integer microseconds. Stay just before the selected
-        // CFR frame so rounding cannot discard it for rates such as 24000/1001.
-        let cut = ((self.start + offset) as f64 - 0.25).max(0.) / self.fps;
-        // Seek before the page for reordered GOPs. Trim on timestamps
-        // before rebasing, so missing preroll cannot shift slot zero.
-        let start = (cut - 1.).max(0.);
-        let trim = cut - start;
-        // Rebase timestamps, then sample on the same grid as Status::snap.
-        // For VFR this is a time preview, never the source of a release seek.
+        // Keep the original sampling phase across lanes and pages. Re-zeroing
+        // at the first decoded frame after a PTS gap shifts the rest of a VFR
+        // segment. Seek early on an integer output-frame boundary,
+        // resample on the shared grid, then rebase. Release still uses mpv.
+        let index = self.start + offset;
+        let transport = crate::engine::transport(file);
+        let preroll = index.min((self.fps * if transport { 6. } else { 1. }).ceil() as usize);
+        let start = (index - preroll) as f64 / self.fps;
+        let phase = preroll as f64 / self.fps;
         // Size long clips for the fixed byte budget. Never drop alternate frames.
         let tier = match self.slots.len() {
             0..=1800 => 0,
@@ -238,8 +250,24 @@ impl Buffer {
             [720, 540, 432, 288],
         ][quality][tier];
         let width = height * 16 / 9;
+        // Average the footprint of each destination pixel on large reductions.
+        // Keep bicubic for near-native resolution and upscaling.
+        let flags = if plan.source[0] >= width * 2 || plan.source[1] >= height * 2 {
+            "area"
+        } else {
+            "bicubic"
+        };
+        // TS has no global seek index. A seek can land before a long GOP
+        // but decode only its next IDR. Do not let fps pad that image over
+        // missing timestamps. Bound the rejected segment's decode work.
+        let mut filter = String::new();
+        if transport && start > 0. {
+            let limit = phase + slots.len() as f64 / self.fps + 0.5;
+            let deadline = phase + 0.49 / self.fps;
+            filter = format!("trim=end={limit:.9},select='lte(start_t,{deadline:.9})',");
+        }
         let filter = format!(
-            "trim=start={trim:.9},setpts=PTS-STARTPTS,fps={:.8}:start_time=0:round=near,scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic",
+            "{filter}fps={:.8}:start_time={phase:.9}:round=near,setpts=PTS-STARTPTS,scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags={flags}",
             self.fps
         );
         let mut p = Process(
@@ -587,6 +615,17 @@ impl Session {
         {
             self.quick.exhausted = true;
         }
+        // Repeated TS on-demand reads would cost six seconds of preroll
+        // per small page. Fall back to original frames under memory pressure.
+        if (plan.paged || self.quick.exhausted) && crate::engine::transport(path) {
+            if self.quick.buffer.is_some() {
+                let exhausted = self.quick.exhausted;
+                self.quick = Quick::default();
+                self.quick.exhausted = exhausted;
+            }
+            self.quick.throttled = true;
+            return;
+        }
         plan.paged |= self.quick.exhausted;
         if self.quick.plan != Some(plan) {
             let exhausted = self.quick.exhausted;
@@ -600,11 +639,7 @@ impl Session {
         self.quick
             .fill(path, plan, st.time(), st.pause, can_fill, dual);
         if let Some(t) = self.quick.shown {
-            if !self.settled()
-                || !secondary_ready
-                || st.seeking
-                || (self.scrubbing && self.drag_target() != Some(t))
-            {
+            if !self.settled() || !secondary_ready || st.seeking || self.dragging_preview() {
                 self.quick.handoff = Handoff::default();
             } else {
                 let delta = st.time() - t;
@@ -648,7 +683,15 @@ mod tests {
             assert!(!eligible(name, &s).unwrap().paged);
         }
         assert!(eligible("a.ts", &s).is_none());
+        s.codec = "h264".into();
+        for file in ["a.MKV", "a.ts"] {
+            assert!(!eligible(file, &s).unwrap().paged);
+            s.editions = vec![video.clone(), video.clone()];
+            assert!(eligible(file, &s).is_none());
+            s.editions.clear();
+        }
         s.dur = 321.;
+        assert!(eligible("a.ts", &s).is_none());
         assert!(eligible("a.mp4", &s).unwrap().paged);
         s.dur = 16.;
         s.w = 3840;
@@ -672,7 +715,7 @@ mod tests {
             timeline in prop::collection::vec((any::<bool>(),any::<bool>(),any::<bool>()),1..128)
         ){
             for (paused,ready,dragging) in timeline {
-                let short=Plan{fps:60.,frames:960,paged:false,quality:1};
+                let short=Plan{source:[1920,1080],fps:60.,frames:960,paged:false,quality:1};
                 let paged=Plan{paged:true,..short};
                 prop_assert_eq!(paged.can_fill(paused,ready,dragging),paused && ready && !dragging);
                 if dragging {
@@ -689,7 +732,7 @@ mod tests {
             fps in prop::sample::select(vec![1.,24.,24000./1001.,60.,60000./1001.,120.]),
             quality in 0usize..3
         ){
-            let plan=Plan{fps,frames:samples,paged:true,quality};
+            let plan=Plan{source:[1920,1080],fps,frames:samples,paged:true,quality};
             let i=focus%samples;
             let span=plan.range(i as f64/fps);
             prop_assert!(span.contains(&i) && span.len()<=180 && span.end<=samples);
@@ -786,7 +829,7 @@ mod checks {
         #![proptest_config(ProptestConfig::with_cases(4096))]
         #[test]
         fn fuzz_preview_partition(frames in 1usize..18001,cores in 1usize..257,paged in any::<bool>(),dual in any::<bool>(),quality in 0usize..3) {
-            let p=Plan{frames,fps:60.,quality,paged};
+            let p=Plan{source:[1920,1080],frames,fps:60.,quality,paged};
             let n=p.lanes(cores,dual);
             prop_assert!((1..=if dual{2}else{4}).contains(&n),"decoder count");
             if paged||cores<16||frames<1800{prop_assert_eq!(n,1);}
@@ -799,6 +842,162 @@ mod checks {
             prop_assert_eq!(total,frames);
             prop_assert!(p.budget()*(if paged{PAGES}else{1})<=384<<20,"memory bound");
         }
+    }
+    #[test]
+    #[ignore = "requires packaged FFmpeg"]
+    fn remux_pages_match_mov_with_nonzero_transport_start() {
+        use std::process::Command;
+        use zune_jpeg::{JpegDecoder, zune_core::bytestream::ZCursor};
+        let ffmpeg = super::super::ffmpeg().unwrap();
+        let mov = std::env::temp_dir().join(format!("pv-remux-{}.mov", std::process::id()));
+        let status = Command::new(&ffmpeg)
+            .args([
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-y",
+                "-filter_threads",
+                "1",
+                "-f",
+                "lavfi",
+                "-i",
+                "nullsrc=s=160x90:r=30,geq=lum='16+mod(N*47,210)':cb=128:cr=128",
+                "-frames:v",
+                "450",
+                "-c:v",
+                "libopenh264",
+                "-b:v",
+                "1M",
+                "-g",
+                "150",
+                "-threads",
+                "1",
+            ])
+            .arg(&mov)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let plan = Plan {
+            frames: 450,
+            source: [160, 90],
+            fps: 30.,
+            quality: 0,
+            paged: false,
+        };
+        let full = Buffer::new(plan.fps, plan.frames);
+        full.build(&mov, plan, false);
+        for ext in ["mkv", "ts"] {
+            let path = mov.with_extension(ext);
+            let mut command = Command::new(&ffmpeg);
+            command
+                .args(["-nostdin", "-loglevel", "error", "-y", "-i"])
+                .arg(&mov)
+                .args(["-c", "copy"]);
+            if ext == "ts" {
+                command.args(["-output_ts_offset", "3.25"]);
+            }
+            assert!(command.arg(&path).status().unwrap().success());
+            for start in [0, 172, 182, 210, 299, 310, 430] {
+                let mut segment = Buffer::new(plan.fps, 7);
+                segment.start = start;
+                segment.build(&path, plan, false);
+                for frame in start..start + 7 {
+                    let at = frame as f64 / plan.fps;
+                    let first_sample =
+                        |jpeg: &[u8]| JpegDecoder::new(ZCursor::new(jpeg)).decode().unwrap()[0];
+                    let expected = first_sample(full.get(at).unwrap());
+                    let actual = first_sample(
+                        segment
+                            .get(at)
+                            .unwrap_or_else(|| panic!("no {ext} frame {frame}")),
+                    );
+                    assert!(
+                        actual.abs_diff(expected) <= 2,
+                        "{ext} frame {frame}: {actual} != {expected}"
+                    );
+                }
+            }
+            std::fs::remove_file(path).unwrap();
+        }
+        std::fs::remove_file(mov).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires packaged FFmpeg"]
+    fn vfr_pages_match_continuous_decode_across_pts_gaps() {
+        use std::process::Command;
+        use zune_jpeg::{JpegDecoder, zune_core::bytestream::ZCursor};
+        let path = std::env::temp_dir().join(format!("pv-vfr-{}.mp4", std::process::id()));
+        let first_sample = |jpeg: &[u8]| JpegDecoder::new(ZCursor::new(jpeg)).decode().unwrap()[0];
+        for (num, den) in [(30, 1), (24000, 1001), (60000, 1001)] {
+            // The cut can fall anywhere inside the five missing PTS. Keeping
+            // B frames in the source exercises decode-order vs display-order.
+            let source = format!(
+                "nullsrc=s=64x36:r={num}/{den},geq=lum='16+mod(N*47,210)':cb=128:cr=128,select='not(between(n,64,68))'"
+            );
+            let status = Command::new(super::super::ffmpeg().unwrap())
+                .args([
+                    "-nostdin",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-filter_threads",
+                    "1",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &source,
+                    "-frames:v",
+                    "165",
+                    "-fps_mode",
+                    "vfr",
+                    "-c:v",
+                    "mpeg4",
+                    "-threads",
+                    "1",
+                    "-q:v",
+                    "2",
+                    "-bf",
+                    "2",
+                    "-g",
+                    "90",
+                ])
+                .arg(&path)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let plan = Plan {
+                source: [64, 36],
+                frames: 150,
+                fps: num as f64 / den as f64,
+                paged: false,
+                quality: 0,
+            };
+            let full = Buffer::new(plan.fps, plan.frames);
+            full.build(&path, plan, false);
+            for cut in [0, 12, 62, 63, 64, 65, 66, 67, 68, 69, 72, 123] {
+                let mut page = Buffer::new(plan.fps, 15);
+                page.start = cut;
+                page.build(
+                    &path,
+                    Plan {
+                        paged: true,
+                        ..plan
+                    },
+                    false,
+                );
+                for i in cut..cut + 15 {
+                    let t = i as f64 / plan.fps;
+                    let continuous = first_sample(full.get(t).unwrap());
+                    let segmented = first_sample(page.get(t).unwrap());
+                    assert!(
+                        continuous.abs_diff(segmented) <= 2,
+                        "{num}/{den} page {cut} frame {i}: {segmented} != {continuous}"
+                    );
+                }
+            }
+        }
+        std::fs::remove_file(path).unwrap();
     }
     #[test]
     #[ignore = "requires packaged FFmpeg"]
@@ -820,19 +1019,20 @@ mod checks {
                 "-frames:v",
                 "3604",
                 "-c:v",
-                "libx264",
-                "-crf",
-                "12",
+                "libopenh264",
+                "-b:v",
+                "1M",
                 "-g",
                 "120",
-                "-sc_threshold",
-                "0",
+                "-threads",
+                "1",
             ])
             .arg(&path)
             .status()
             .unwrap();
         assert!(ok.success());
         let plan = Plan {
+            source: [160, 90],
             frames: 3604,
             fps: 60000. / 1001.,
             quality: 0,

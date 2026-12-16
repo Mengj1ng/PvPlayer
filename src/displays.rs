@@ -512,8 +512,24 @@ unsafe extern "system" fn display(win: HWND, msg: u32, w: usize, l: isize) -> is
                     .take()
                     .filter(|c| c.matches(size, 1.))
                     .unwrap_or_else(|| Canvas::new(dc, size, 1.));
-                if a.draw_plane(&c, R(0, 0, size.0, size.1)) {
-                    c.present(dc);
+                // A full-coverage preview is already one opaque blit. Avoid
+                // writing and then reading a second desktop-sized bitmap.
+                let area = R(0, 0, size.0, size.1);
+                let direct = if a.compare.is_none()
+                    && a.displays.region.is_some_and(|(_, style, _)| style == 4)
+                    && let Some((at, jpeg)) = a.session.quick.frame()
+                    && fit(area, &a.session.st) == area
+                    && c.jpeg_to(dc, area, jpeg)
+                {
+                    a.displays.drawn = Some(at);
+                    true
+                } else {
+                    false
+                };
+                if direct || a.draw_plane(&c, area) {
+                    if !direct {
+                        c.present(dc);
+                    }
                     if a.displays.reveal {
                         // Commit the first opaque blit before revealing the plane.
                         GdiFlush();

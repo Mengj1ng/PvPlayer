@@ -174,12 +174,11 @@ impl PlayQueue {
     }
 }
 
-/// Case-insensitive normalized key for de-duplicating Windows paths. Mirrors the
-/// approach in [`crate::app::recent`]: a lowercased path string. Deliberately
-/// avoids `canonicalize`, which performs I/O and fails on paths that do not
-/// currently exist.
-fn dedup_key(path: &Path) -> String {
-    path.to_string_lossy().to_ascii_lowercase()
+/// Fold ASCII without losing unpaired UTF-16 units. Formatting a path for
+/// display may replace those with U+FFFD, which would drop distinct entries.
+/// Avoid canonicalization and filesystem I/O when queuing a batch.
+fn dedup_key(path: &Path) -> std::ffi::OsString {
+    path.as_os_str().to_ascii_lowercase()
 }
 
 /// Enumerate the supported media files directly inside `dir` (non-recursive),

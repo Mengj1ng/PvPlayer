@@ -57,6 +57,7 @@ impl Timeline {
     pub fn offset_to(self, other: Self) -> Option<f64> {
         if !self.sourced
             || !other.sourced
+            || self.nominal != other.nominal
             || (self.rate - other.rate).abs() > 0.0001
             || self.drop != other.drop
         {

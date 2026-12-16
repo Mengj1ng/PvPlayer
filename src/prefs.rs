@@ -185,7 +185,7 @@ settings! {
     follow_file,10,"跟随重新渲染","检测到当前素材更新时恢复到同一位置",&[],0;
     esc_behavior,1,"Esc 键行为","智能关闭会先收起面板、退出对比或全屏",&["智能关闭","关闭窗口","关闭媒体","最小化","仅返回"],0;
     scrub_load,3,"快速拖动负载","自动根据可用内存、掉帧和定位耗时调整",&["自动","低负载","固定清晰度"],0;
-    quick_mp4,3,"MP4 / MOV 快速拖动","长片和超高清暂停后缓存局部，松手回到原片",&[],1;
+    quick_mp4,3,"快速拖动预览","支持 MP4、MOV 及部分 MKV、TS，松手回原片",&[],1;
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Prefs([usize; FIELDS.len()], u64, [u8; 12], i32);

@@ -477,6 +477,32 @@ fn render(app: &mut App, name: &str) {
             c.bitmap(app.v.viewport(), shot.w as i32, shot.h as i32, &bgra);
         }
         app.v.paint(&c, &app.session, &app.displays, &mut app.qc);
+        if name == "pan-before" {
+            // The review fixture can have a banner or notes open. Exercise
+            // the plain transport in isolation without modifying that state.
+            let mut view = View {
+                w: 1024,
+                h: 706,
+                scale: 1.5,
+                drag: Seek,
+                ..Default::default()
+            };
+            let plain = Canvas::new(dc, (1536, 1059), view.scale);
+            view.paint(&plain, &app.session, &app.displays, &mut app.qc);
+            let whole = view.hits.clone();
+            for _ in 0..12 {
+                let (top, n) = view.transport_update().expect("normal seek");
+                assert_eq!(top, 933);
+                view.hits.truncate(n);
+                view.paint_transport(&plain, &app.session);
+                assert_eq!(whole, view.hits);
+            }
+            view.panel = Panel::Notes;
+            assert_eq!(view.transport_update(), None);
+            view.panel = Panel::None;
+            view.deck = 90;
+            assert_eq!(view.transport_update(), None);
+        }
         if let Some(out) = std::env::var_os("MPLAYER_TEST_FRAMES") {
             let out = PathBuf::from(out);
             c.save_frame(out.join(format!("{name}-{}x{}.bgr", size.0, size.1)));

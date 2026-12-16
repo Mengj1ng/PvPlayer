@@ -12,6 +12,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "cold_seek.rs"]
+mod cold_seek;
+pub(crate) use cold_seek::REST as SCRUB_REST;
+
 pub const RATES: [f64; 9] = [0.25, 0.5, 0.75, 1., 1.25, 1.5, 2., 3., 4.];
 const OBS: &[(&str, i32)] = &[
     ("time-pos", MPV_FORMAT_DOUBLE),
@@ -138,12 +142,19 @@ impl Status {
         self.pos
     }
     pub fn clamp(&self, t: f64) -> f64 {
-        if self.dur > 0. && self.fps >= 1. {
-            return t.clamp(0., ((self.dur * self.fps).round() - 1.).max(0.) / self.fps);
+        if !t.is_finite() {
+            return 0.;
+        }
+        if self.dur > 0. && self.fps >= 1. && self.fps.is_finite() {
+            let last = ((self.dur * self.fps).round() - 1.).max(0.) / self.fps;
+            return t.clamp(0., last.min(self.dur));
         }
         t.max(0.)
     }
     pub fn snap(&self, t: f64) -> f64 {
+        if !t.is_finite() {
+            return 0.;
+        }
         if self.fps >= 1. && self.fps.is_finite() {
             self.clamp((t * self.fps).round() / self.fps)
         } else {
@@ -202,7 +213,7 @@ impl Status {
             || matches!(self.alpha.as_str(), "straight" | "premul" | "premultiplied")
     }
     fn update(&mut self, id: u64, v: Value) {
-        let n = v.double().unwrap_or_default();
+        let n = v.double().filter(|v| v.is_finite()).unwrap_or_default();
         let s = || v.string().unwrap_or_default().to_owned();
         match id {
             46 => self.editions = v.list().to_vec(),
@@ -317,6 +328,7 @@ pub struct Session {
     pub generation: u64,
     pub scrubbing: bool,
     resume_after_drag: bool,
+    cold: cold_seek::ColdSeek,
     last_jump: Option<(Instant, f64)>,
     #[cfg(test)]
     pub restarts: usize,
@@ -374,6 +386,7 @@ impl Session {
             generation: 0,
             scrubbing: false,
             resume_after_drag: false,
+            cold: Default::default(),
             last_jump: None,
             #[cfg(test)]
             restarts: 0,
@@ -415,6 +428,7 @@ impl Session {
     pub fn begin_drag(&mut self) {
         if self.ready && self.st.dur > 0. {
             self.quick.clear();
+            self.cold.reset();
             self.scrubbing = true;
             self.resume_after_drag = !self.st.pause && !self.st.eof;
             self.drag_job = None;
@@ -438,31 +452,53 @@ impl Session {
             return;
         }
         let target = self.st.snap(t);
+        let now = Instant::now();
         if fine {
             self.quick.clear();
-        } else if self.quick.follow(target, Instant::now()) {
-            self.drag_job = None;
+        } else if self.quick.follow(target, now) {
+            // A warm frame is immediately visible. Remember any decoder work
+            // still in flight, so the next miss cannot interrupt it repeatedly.
+            if self.settled() {
+                self.drag_job = None;
+            }
+            self.cold.reset();
             self.last_jump = None;
             return;
         }
-        if let Some((last, prev)) = self.last_jump {
-            let busy = match self.drag_job {
-                Some(DragJob::Exact(_)) => !self.settled(),
-                Some(DragJob::Step(t)) => !self.st.at_frame(t),
-                None => false,
-            };
-            // The next poll calls scrub with the latest pointer, even without
-            // another mouse event. Don't keep aborting a slow 8K GOP.
-            if target == prev || busy && last.elapsed() < Duration::from_millis(95) {
-                return;
-            }
-        }
-        self.last_jump = Some((Instant::now(), target));
         if self.use_proxy && self.studio.ready() {
+            self.last_jump = Some((now, target));
             self.drag_job = None;
-        } else {
-            self.drag_seek(target);
+            self.cold.reset();
+            return;
         }
+        if self.last_jump.is_some_and(|(_, prev)| prev == target) {
+            self.cold.reset();
+            return;
+        }
+        let busy = match self.drag_job {
+            Some(DragJob::Exact(at)) if !self.settled() => {
+                if at == target {
+                    self.last_jump = Some((now, target));
+                    self.cold.reset();
+                    return;
+                }
+                true
+            }
+            Some(DragJob::Step(at)) => {
+                !self.st.at_frame(at)
+                    && self.last_jump.is_some_and(|(last, _)| {
+                        now.duration_since(last) < Duration::from_millis(95)
+                    })
+            }
+            _ => false,
+        };
+        // A cached target still visible here has already spent REST under
+        // the pointer. Do not impose a second 90 ms wait on the handoff.
+        if !self.quick.visible() && !self.cold.ready(target, now, busy) {
+            return;
+        }
+        self.last_jump = Some((now, target));
+        self.drag_seek(target);
     }
     pub fn drag_seek(&mut self, target: f64) {
         if !self.quick.visible()
@@ -487,6 +523,7 @@ impl Session {
         if !self.scrubbing {
             return;
         }
+        self.cold.reset();
         self.scrubbing = false;
         self.quick.keep_at(t.map(|t| self.st.snap(t)));
         if let Some(t) = t {
@@ -648,6 +685,7 @@ impl Session {
         self.await_frame = None;
         self.deferred_step = None;
         self.acknowledged = false;
+        self.cold.reset();
         self.scrubbing = false;
         self.last_jump = None;
         self.seek_start = None;
@@ -705,6 +743,7 @@ impl Session {
         self.title.clear();
         self.notes.reset();
         self.error.clear();
+        self.cold.reset();
         self.scrubbing = false;
         self.loading = false;
         self.ready = false;
@@ -996,6 +1035,27 @@ impl Session {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn nonfinite_metadata_cannot_poison_scrubbing() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut st = Status {
+                dur: 5.,
+                fps: bad,
+                ..Default::default()
+            };
+            assert!(st.clamp(3.).is_finite());
+            for id in [0, 1, 10] {
+                st.update(id, Value::Double(bad));
+            }
+            assert_eq!((st.pos, st.dur, st.fps), (0., 0., 0.));
+            assert_eq!(st.snap(bad), 0.);
+            st.update(1, Value::Double(5.));
+            st.update(10, Value::Double(60.));
+            assert_eq!(st.snap(bad), 0.);
+            assert_eq!(st.snap(5.), 299. / 60.);
+        }
+    }
     proptest! {
         #[test]
         fn reply_ids_are_disjoint(serial in any::<u64>(),other in any::<u64>()) {

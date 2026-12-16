@@ -578,6 +578,9 @@ impl Canvas {
     // The preview plane already uses physical pixels. Decode only at proxy
     // size, then blit packed BGRA without resampling to a full-size GDI+ image.
     pub fn jpeg(&self, r: R, bytes: &[u8]) -> bool {
+        self.jpeg_to(self.dc, r, bytes)
+    }
+    pub(crate) fn jpeg_to(&self, dc: HDC, r: R, bytes: &[u8]) -> bool {
         use zune_jpeg::{
             JpegDecoder,
             zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions},
@@ -608,7 +611,7 @@ impl Canvas {
         for pixel in pixels.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
-        self.stretch(r, w, h, &pixels, COLORONCOLOR)
+        self.stretch(dc, r, w, h, &pixels, COLORONCOLOR)
     }
     pub fn image(&self, img: &crate::preview::Image, width: i32, height: i32) {
         let (w, h) = (img.width, img.height);
@@ -662,9 +665,9 @@ impl Canvas {
         }
     }
     pub fn bitmap(&self, dest: R, w: i32, h: i32, pixels: &[u8]) {
-        self.stretch(dest, w, h, pixels, HALFTONE);
+        self.stretch(self.dc, dest, w, h, pixels, HALFTONE);
     }
-    fn stretch(&self, dest: R, w: i32, h: i32, pixels: &[u8], filter: i32) -> bool {
+    fn stretch(&self, dc: HDC, dest: R, w: i32, h: i32, pixels: &[u8], filter: i32) -> bool {
         if w <= 0 || h <= 0 || pixels.len() / 4 < w as usize * h as usize {
             return false;
         }
@@ -681,11 +684,13 @@ impl Canvas {
         };
         let f = |v| (v as f32 * self.scale).round() as i32;
         unsafe {
-            GdipFlush(self.g, FlushIntentionSync);
-            let mode = SetStretchBltMode(self.dc, filter);
-            SetBrushOrgEx(self.dc, 0, 0, null_mut());
+            if dc == self.dc {
+                GdipFlush(self.g, FlushIntentionSync);
+            }
+            let mode = SetStretchBltMode(dc, filter);
+            SetBrushOrgEx(dc, 0, 0, null_mut());
             let rows = StretchDIBits(
-                self.dc,
+                dc,
                 f(dest.0),
                 f(dest.1),
                 f(dest.2),
@@ -699,7 +704,7 @@ impl Canvas {
                 DIB_RGB_COLORS,
                 SRCCOPY,
             );
-            SetStretchBltMode(self.dc, mode);
+            SetStretchBltMode(dc, mode);
             rows > 0
         }
     }

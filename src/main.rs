@@ -449,6 +449,17 @@ impl App {
             InvalidateRect(self.win, null(), 0);
         }
     }
+    fn refresh_drag(&self) {
+        let Some((top, _)) = self.v.transport_update() else {
+            return self.refresh();
+        };
+        unsafe {
+            let mut r = RECT::default();
+            GetClientRect(self.win, &mut r);
+            r.top = top;
+            InvalidateRect(self.win, &r, 0);
+        }
+    }
     fn paint(&mut self) {
         unsafe {
             let mut ps = PAINTSTRUCT::default();
@@ -457,15 +468,23 @@ impl App {
             GetClientRect(self.win, &mut r);
             if r.right > 0 && r.bottom > 0 {
                 let size = (r.right, r.bottom);
-                if !self
+                let reusable = self
                     .back_buffer
                     .as_ref()
-                    .is_some_and(|c| c.matches(size, self.v.scale))
-                {
+                    .is_some_and(|c| c.matches(size, self.v.scale));
+                if !reusable {
                     self.back_buffer = Some(Canvas::new(target, size, self.v.scale));
                 }
                 let c = self.back_buffer.as_ref().unwrap();
-                self.v.paint(c, &self.session, &self.displays, &mut self.qc);
+                if reusable
+                    && let Some((top, n)) = self.v.transport_update()
+                    && ps.rcPaint.top >= top
+                {
+                    self.v.hits.truncate(n);
+                    self.v.paint_transport(c, &self.session);
+                } else {
+                    self.v.paint(c, &self.session, &self.displays, &mut self.qc);
+                }
                 c.present(target);
             }
             EndPaint(self.win, &ps);
@@ -2372,7 +2391,7 @@ impl App {
                         || (self.v.hit() == Seek && self.v.drag == Blank)
                         || matches!(self.v.drag, Volume | Seek)
                     {
-                        self.refresh()
+                        self.refresh_drag()
                     }
                 }
                 WM_LBUTTONDBLCLK => {

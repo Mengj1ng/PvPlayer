@@ -1137,9 +1137,34 @@ impl View {
                 }
             }
         }
+        self.paint_transport(c, s);
+    }
+
+    // Partial paints keep the hit targets of the unchanged title and video.
+    // Seek is the first target added by the plain (no deck) transport.
+    pub fn transport_update(&self) -> Option<(i32, usize)> {
+        if self.drag != Seek
+            || self.panel != Panel::None
+            || self.deck != 0
+            || self.full
+            || self.frameless
+            || self.hidden
+            || self.slide != 0.
+            || self.input.is_some()
+            || self.banner.is_some()
+            || self.h < 160
+        {
+            return None;
+        }
+        let offset = self.hits.iter().position(|(_, a)| *a == Seek)?;
+        Some((((self.h - 84) as f32 * self.scale).floor() as i32, offset))
+    }
+
+    pub fn paint_transport(&mut self, c: &Canvas, s: &Session) {
         if self.hidden {
             return;
         }
+        let (w, h, vw) = (self.w, self.h, self.viewport().2);
         let w = if self.panel == Panel::Queue && vw >= 560 {
             vw
         } else {
