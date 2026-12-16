@@ -13,7 +13,16 @@ $env:CARGO_HOME = if (Test-Path -LiteralPath "$toolDir/kit-home/config.toml") {
 }
 $env:CARGO_TARGET_DIR = Join-Path $toolDir 'target'
 $env:RUSTFLAGS = $null
-$env:CARGO_ENCODED_RUSTFLAGS = @('-C','link-self-contained=yes','-C',"dlltool=$llvm\llvm-dlltool.exe") -join [char]31
+$pvRustFlags = @('-C','link-self-contained=yes','-C',"dlltool=$llvm\llvm-dlltool.exe")
+# Vendored dependencies can embed the build user's full path in panic sites
+# even after stripping symbols. Map both path separators without splitting
+# paths at spaces. Do not rewrite an entire drive when the tools are at root.
+$pvWorkspace = Split-Path -Parent $toolDir
+if ($pvWorkspace -and $pvWorkspace -ne [IO.Path]::GetPathRoot($pvWorkspace)) {
+    $pvRustFlags += "--remap-path-prefix=$pvWorkspace=/pvplayer"
+    $pvRustFlags += "--remap-path-prefix=$($pvWorkspace.Replace('\','/'))=/pvplayer"
+}
+$env:CARGO_ENCODED_RUSTFLAGS = $pvRustFlags -join [char]31
 $clang=Join-Path $toolDir "llvm-mingw-20261202-ucrt-x86_64/bin/clang++.exe"
 if(Test-Path $clang){$env:PV_CLANG=$clang}
 if (Test-Path -LiteralPath "$toolDir/wix314/candle.exe") {

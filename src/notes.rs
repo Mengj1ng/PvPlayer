@@ -123,19 +123,27 @@ pub struct Notebook {
     store: Option<PathBuf>,
     pub redo: Vec<(u64, Mark)>,
 }
+const BACKUP_MAX: usize = 32 * 1024 * 1024;
+const BACKUP_TOO_LARGE: &str = "批注备份超过 32 MiB";
+const FNV_OFFSET: u64 = 0xcbf29ce484222325;
+
+// Detect accidental file damage. This is not an authentication mechanism.
+fn checksum(seed: u64, bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .fold(seed, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3))
+}
 fn note_path(file: &Path) -> io::Result<PathBuf> {
     // Path-independent fingerprint of size and three file regions. Never modify media.
     let mut reader = fs::File::open(file)?;
     let size = reader.metadata()?.len();
-    let mut hash = 0xcbf29ce484222325u64 ^ size;
+    let mut hash = FNV_OFFSET ^ size;
     let mut buf = [0u8; 4096];
     let len = size.min(4096);
     for pos in [0, (size - len) / 2, size - len] {
         reader.seek(SeekFrom::Start(pos))?;
         reader.read_exact(&mut buf[..len as usize])?;
-        for byte in &buf[..len as usize] {
-            hash = (hash ^ *byte as u64).wrapping_mul(0x100000001b3);
-        }
+        hash = checksum(hash, &buf[..len as usize]);
     }
     let folder = if cfg!(test) {
         std::env::temp_dir().join(format!("PvPlayerTest-{}", std::process::id()))
@@ -144,6 +152,50 @@ fn note_path(file: &Path) -> io::Result<PathBuf> {
             .join("Mplayer/Notes")
     };
     Ok(folder.join(format!("{hash:016x}.txt")))
+}
+fn invalid_backup() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "批注记录无效")
+}
+fn fits_backup(note: &Note) -> bool {
+    note.end < 1_000_000_000 && note.marks.len() <= 4096 && note.replies.len() <= 4096
+}
+fn backup_header(key: &str, body: &str) -> String {
+    format!(
+        "PVREVIEW/2 {key} {:016x}",
+        checksum(FNV_OFFSET, body.as_bytes())
+    )
+}
+fn decode_backup(key: &str, data: &str) -> io::Result<Vec<Note>> {
+    if data.len() > BACKUP_MAX {
+        return Err(io::Error::other(BACKUP_TOO_LARGE));
+    }
+    let (header, body) = data.split_once('\n').ok_or_else(invalid_backup)?;
+    let header = header.trim_end_matches('\r');
+    if header.split_whitespace().nth(1) != Some(key) {
+        return Err(io::Error::other("备份与当前素材不匹配"));
+    }
+    if !(header == format!("PVREVIEW/1 {key}") || header == backup_header(key, body))
+        || !data.ends_with('\n')
+    {
+        return Err(invalid_backup());
+    }
+    let mut incoming: Vec<Note> = Vec::new();
+    for line in body.lines() {
+        // Autosaves tolerate older, incomplete records. A portable backup
+        // must reproduce every field, including drawing order and geometry.
+        if line.matches('\t').count() > 4 + 2 * 4096 {
+            return Err(invalid_backup());
+        }
+        let n = Note::parse(line).ok_or_else(invalid_backup)?;
+        if !fits_backup(&n)
+            || n.row() != line
+            || incoming.last().is_some_and(|old| old.frame >= n.frame)
+        {
+            return Err(invalid_backup());
+        }
+        incoming.push(n);
+    }
+    Ok(incoming)
 }
 /// Publish only complete files. The temporary file stays next to the target
 /// so the final rename cannot cross volumes.
@@ -185,41 +237,56 @@ impl Notebook {
             return Err(io::Error::other("请选择 .pvreview 文件"));
         }
         let id = note_path(media)?;
-        let header = format!("PVREVIEW/1 {}", id.file_stem().unwrap().to_string_lossy());
-        if export {
-            let mut data = Vec::new();
-            writeln!(&mut data, "{header}")?;
-            self.rows(&mut data)?;
-            atomic_file(path, |f| f.write_all(&data))?;
-            return Ok("已备份可编辑批注".into());
-        }
-        if path.metadata()?.len() > 32 * 1024 * 1024 {
-            return Err(io::Error::other("批注备份超过 32 MiB"));
-        }
-        let data = fs::read_to_string(path)?;
-        let mut lines = data.lines();
-        if lines.next() != Some(&header) {
+        if self.store.as_ref().is_some_and(|stored| stored != &id) {
             return Err(io::Error::other("备份与当前素材不匹配"));
         }
-        let mut incoming = Vec::new();
-        for line in lines {
-            let n = Note::parse(line)
-                .filter(|n| {
-                    n.end < 1_000_000_000 && n.marks.len() <= 4096 && n.replies.len() <= 4096
-                })
-                .ok_or_else(|| io::Error::other("批注记录无效"))?;
-            incoming.push(n);
+        let key = id.file_stem().unwrap().to_string_lossy();
+        if export {
+            let mut body = String::new();
+            let overhead = backup_header(&key, "").len() + 1;
+            let mut previous = None;
+            for n in &self.items {
+                if !fits_backup(n) || previous.is_some_and(|f| f >= n.frame) {
+                    return Err(invalid_backup());
+                }
+                let row = n.row();
+                if overhead + body.len() + row.len() + 1 > BACKUP_MAX {
+                    return Err(io::Error::other(BACKUP_TOO_LARGE));
+                }
+                if Note::parse(&row).as_ref() != Some(n) {
+                    return Err(invalid_backup());
+                }
+                body.push_str(&row);
+                body.push('\n');
+                previous = Some(n.frame);
+            }
+            atomic_file(path, |f| {
+                writeln!(f, "{}", backup_header(&key, &body))?;
+                f.write_all(body.as_bytes())
+            })?;
+            return Ok("已备份可编辑批注".into());
         }
-        let mut occupied: std::collections::HashSet<_> =
-            self.items.iter().map(|n| n.frame).collect();
+        let mut data = String::new();
+        let source = fs::File::open(path)?;
+        if source.metadata()?.len() > BACKUP_MAX as u64 {
+            return Err(io::Error::other(BACKUP_TOO_LARGE));
+        }
+        source
+            .take(BACKUP_MAX as u64 + 1)
+            .read_to_string(&mut data)?;
+        let mut incoming = decode_backup(&key, &data)?;
+        let occupied: std::collections::HashSet<_> = self.items.iter().map(|n| n.frame).collect();
         let total = incoming.len();
-        incoming.retain(|n| occupied.insert(n.frame));
+        incoming.retain(|n| !occupied.contains(&n.frame));
         let added = incoming.len();
         if added > 0 {
             self.items.extend(incoming);
             self.items.sort_by_key(|n| n.frame);
+            if let Err(e) = self.save() {
+                self.items.retain(|n| occupied.contains(&n.frame));
+                return Err(e);
+            }
             self.redo.clear();
-            self.save()?;
         }
         Ok(format!("已导入 {added}   ·   跳过冲突 {}", total - added))
     }
@@ -466,6 +533,27 @@ mod properties {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(4096))]
         #[test]
+        fn fuzz_portable_round_trip_and_damage(text in ".{0,96}", frame in 0u64..999_999_999, cut in any::<u16>()) {
+            let mut book = Notebook::default();
+            book.mark(frame, Region([7, 12, 238, 760]), &format!("[{text}]")).unwrap();
+            book.reply(frame, &format!("复查 {text}✓")).unwrap();
+            book.update(frame + 1, "第二帧").unwrap();
+            let key = "0123456789abcdef";
+            let mut bytes = Vec::new();
+            book.rows(&mut bytes).unwrap();
+            let mut body = String::from_utf8(bytes).unwrap();
+            let header = backup_header(key, &body);
+            for version in [format!("PVREVIEW/1 {key}"), header.clone()] {
+                let decoded = decode_backup(key, &format!("{version}\n{body}")).unwrap();
+                prop_assert_eq!(&decoded, &book.items);
+            }
+            let n = cut as usize % body.chars().count();
+            let (at, ch) = body.char_indices().nth(n).unwrap();
+            body.replace_range(at..at + ch.len_utf8(), if ch == 'X' { "Y" } else { "X" });
+            let damaged = format!("{header}\n{body}");
+            prop_assert!(decode_backup(key, &damaged).is_err());
+        }
+        #[test]
         fn fuzz_review_lifecycle(ops in prop::collection::vec((0u64..25,0u64..25,0..4u8),1..80),f in 0u64..30,next in any::<bool>()) {
             let mut book=Notebook::default();
             for (a,b,action) in ops{
@@ -569,6 +657,87 @@ fn reopen_rename_move_replace_and_restore() {
         fs::remove_file(f).unwrap();
     }
     fs::remove_dir(moved).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn backup_rejects_truncated_corrupt_or_noncanonical_records() {
+    let key = "0123456789abcdef";
+    let body = "3\t箭头\t9\t0\t\tM1:1:20,10;180,75:\tR:跟进\n8\t文字\t8\t1\t\n";
+    let original = format!("{}\n{body}", backup_header(key, body));
+    let expected = decode_backup(key, &original).unwrap();
+    assert_eq!(expected.len(), 2);
+    let v1 = format!("PVREVIEW/1 {key}\n{body}");
+    assert_eq!(decode_backup(key, &v1).unwrap(), expected);
+    assert_eq!(
+        decode_backup(key, &v1.replace('\n', "\r\n")).unwrap(),
+        expected
+    );
+    for index in 0..original.len() {
+        if original.is_char_boundary(index) {
+            assert!(
+                decode_backup(key, &original[..index]).is_err(),
+                "prefix {index}"
+            );
+        }
+        let mut damaged = original.as_bytes().to_vec();
+        damaged[index] ^= 1;
+        if let Ok(text) = std::str::from_utf8(&damaged) {
+            assert!(decode_backup(key, text).is_err(), "corrupt offset {index}");
+        }
+    }
+    for row in [
+        "3\t正文\t9\t0\t\tM1:1:200,5;900",
+        "3\t正文\t9\t0\t\tM2:2:0,0;12345,1:",
+        "3\t正文\t2\t0\t",
+        "3\t正文\t9\t2\t",
+        "3\t正文\t9\t0\t\tR:",
+        "3\t正文\t9\t0\t\tunknown",
+        "3\t正文\t9\t0\t\n3\t重复\t9\t0\t",
+    ] {
+        assert!(decode_backup(key, &format!("PVREVIEW/1 {key}\n{row}\n")).is_err());
+    }
+}
+
+#[test]
+fn portable_limits_and_failed_save_leave_originals_intact() {
+    let dir = std::env::temp_dir().join(format!("pv-review-integrity-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let media = dir.join("clip.mp4");
+    let backup = dir.join("clip.PVREVIEW");
+    fs::write(&media, b"sandcastle-4096").unwrap();
+    let mut src = Notebook::default();
+    src.update(1, "核对").unwrap();
+    src.items[0].replies = vec!["复查".into(); 4096];
+    src.portable(&media, &backup, true).unwrap();
+    let before = fs::read(&backup).unwrap();
+    let mut dst = Notebook::default();
+    dst.portable(&media, &backup, false).unwrap();
+    assert_eq!(dst.items, src.items);
+    src.reply(1, "超出").unwrap();
+    assert!(src.portable(&media, &backup, true).is_err());
+    assert_eq!(fs::read(&backup).unwrap(), before);
+    dst.reset();
+    dst.update(10, "本地意见").unwrap();
+    dst.mark(10, Region([1, 2, 3, 4]), "").unwrap();
+    dst.history(10, false).unwrap();
+    let saved = (dst.items.clone(), dst.redo.clone());
+    dst.remember = true;
+    // No bound store. Persistence fails, so the merge must not become visible.
+    assert!(dst.portable(&media, &backup, false).is_err());
+    assert_eq!((&dst.items, &dst.redo), (&saved.0, &saved.1));
+    let huge = fs::File::create(&backup).unwrap();
+    huge.set_len(BACKUP_MAX as u64 + 1).unwrap();
+    drop(huge);
+    assert_eq!(
+        dst.portable(&media, &backup, false)
+            .unwrap_err()
+            .to_string(),
+        BACKUP_TOO_LARGE
+    );
+    for path in [media, backup] {
+        fs::remove_file(path).unwrap();
+    }
     fs::remove_dir(dir).unwrap();
 }
 
