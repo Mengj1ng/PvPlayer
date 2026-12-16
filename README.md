@@ -17,13 +17,23 @@
 
 ## 下载
 
-**Windows x64 · 正式版 v1.0.0**　[下载安装包](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.0.0/PvPlayer-v1.0.0-win-x64-Setup.exe)　·　[下载便携版](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.0.0/PvPlayer-v1.0.0-win-x64.zip)　·　[校验文件](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.0.0/PvPlayer-v1.0.0-win-x64-SHA256.txt)
+**Windows x64 · 正式版 v1.1.0**　[下载安装包](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.1.0/PvPlayer-v1.1.0-win-x64-Setup.exe)　·　[独立 MSI](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.1.0/PvPlayer-v1.1.0-win-x64.msi)　·　[下载便携版](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.1.0/PvPlayer-v1.1.0-win-x64.zip)　·　[校验文件](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.1.0/PvPlayer-v1.1.0-win-x64-SHA256.txt)
 
-[查看 v1.0.0 发行说明](https://github.com/Mengj1ng/PvPlayer/releases/tag/v1.0.0)
+[查看 v1.1.0 发行说明](https://github.com/Mengj1ng/PvPlayer/releases/tag/v1.1.0)
 
-安装版可选位置和关联格式。便携版解压后打开 **PvPlayer.exe**。两者都带 FFmpeg、ffprobe、libmpv 和监看组件，均未签名。升级前先从托盘退出播放器。
+从旧版升级请先从托盘完全退出，再用安装向导在原路径更新。MSI 适合部署，便携版解压后打开 **PvPlayer.exe**。三个包均含 FFmpeg、ffprobe、libmpv 和监看组件，当前未签名。[安装与升级说明](docs/publishing.md)
 
-## 1.0.0 新增功能
+## 1.1.0 新增功能
+
+- **整批检查交付视频**　按 Shift+F8，在右侧「素材质检」点「扫描列表」。可暂停、继续或取消。点时间跳到对应素材，检查后标为已核，还能导出 CSV。
+- **更容易找到同一条片子的不同版本**　单独打开视频时，自动查找同目录下片名相近、语言或版本标记不同的文件。可在 F5 → 播放 → 同目录视频关闭。
+- **性能吃紧时优先播放**　快速拖动可选择自动、低负载或固定清晰度。低负载模式在暂停时准备附近的预览，拖完回原片确认。
+- **中文输入法下也能用快捷键**　播放器单独处理按键，搜索和批注仍可输入中文。Esc 默认先收起面板或退出当前模式，再关闭窗口。可在 F5 → 鼠标与键盘改为直接关闭。
+- **PNG 和 EXR 可分别关联**　安装向导和 F5 → 文件关联都可以选择。两项默认不勾选，Windows 默认打开方式由你确认。
+
+[本机验证与质检范围](docs/release-1.1.0.md)
+
+## 其他实用功能
 
 - **MOV 也能快速拖动**　符合条件的 MP4 和 MOV 短片会提前生成预览。长片暂停时，只缓存附近的片段。
 - **EXR 能看原始数值**　可以切换 ACEScg、ACES2065-1，调整曝光，读取当前图层的浮点 RGBA。
@@ -105,7 +115,7 @@
 - **F5 → 基本** 选择日常播放、专业审片、色彩监看或音频检查工作区。设置按分类连续滚动。多窗口、复用窗口和追加队列也在这里设置。
 - **F5 → 声音** 选择输出设备、独占、声道、PCM 或数字直通。主轨可调混音、延迟、十段均衡与动态处理。
 - **F8** 可直接开关波形和响度。自动切镜和逐帧代理位于「分析与代理」。代理只服务于拖动，松开后回到源画面。F8 的双片对比新增 RGB 绝对差值。
-- **F5 → 文件关联** 选择格式并在 Windows 中确认默认应用。64 种媒体扩展名共用播放器图标，右下角的格式名随扩展名变化。不同尺寸的文件缩略图与 Windows 图标缓存会影响实际显示。
+- **F5 → 文件关联** 选择格式并在 Windows 中确认默认应用。含 PNG、EXR 在内的 66 种扩展名共用播放器图标，右下角的格式名随扩展名变化。不同尺寸的文件缩略图与 Windows 图标缓存会影响实际显示。
 - F5 → 时间线可设置缩略图开关、大小、延时和拖动清晰度。F5 → 基本可选择关闭窗口后退出或保留后台。默认在托盘保留 5 分钟，右键可立即退出。
 
 [安装与发布流程](docs/publishing.md) · [旧版性能记录](docs/validation-0.6.md)
@@ -153,6 +163,9 @@ MOV 是容器。仅含不透明画面的文件切换底色后不会产生透明�
 |按时间码定位|G，输入八位数字后按 Enter|
 |精细拖动|按住 Shift 拖动，默认每个逻辑像素移动一帧|
 |键盘打开菜单|菜单键或 Shift + F10|
+|批量质检、切换待复核点|Shift+F8，面板打开时 Ctrl+↑ / ↓|
+|上一个或下一个对比版本 B|Ctrl+PageUp / PageDown|
+|上一个或下一个 EXR 图层|Shift+PageUp / PageDown|
 |快捷键列表、作者主页|F5 → 快捷键、右键 → 关于 PvPlayer|
 |音频波形、右侧响度与频谱|Shift + W、Shift + M|
 |无边框窗口|Ctrl + B，Esc 退出|

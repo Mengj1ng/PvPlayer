@@ -37,7 +37,14 @@ class Integration {
         clear.Click+=delegate{for(int i=0;i<list.Items.Count;i++)list.SetItemChecked(i,false);};
         var images=new Button{Text="PNG 和 EXR"};images.SetBounds(147,420,120,34);
         images.Click+=delegate{for(int i=0;i<all.Length;i++)if(all[i]=="png"||all[i]=="exr")list.SetItemChecked(i,true);};
-        form.Controls.AddRange(new Control[]{label,list,ok,images,clear});
+        var video=new Button{Text="视频"};video.SetBounds(272,420,60,34);
+        var audio=new Button{Text="音频"};audio.SetBounds(336,420,60,34);
+        var every=new Button{Text="全部"};every.SetBounds(400,420,60,34);
+        Func<string,bool> isAudio=ext=>(" wav mp3 flac ogg aac m4a opus mka wma aiff alac ac3 eac3 dts ape aif m4b oga caf wv amr mp2 ").Contains(" "+ext+" ");
+        video.Click+=delegate{for(int i=0;i<all.Length;i++)if(!isAudio(all[i])&&all[i]!="png"&&all[i]!="exr")list.SetItemChecked(i,true);};
+        audio.Click+=delegate{for(int i=0;i<all.Length;i++)if(isAudio(all[i]))list.SetItemChecked(i,true);};
+        every.Click+=delegate{for(int i=0;i<all.Length;i++)list.SetItemChecked(i,true);};
+        form.Controls.AddRange(new Control[]{label,list,ok,images,clear,video,audio,every});
         var selected=all.Select(x=>Read(Cap+@"\FileAssociations","."+x)=="PvPlayer."+x).ToArray();
         for(int i=0;i<all.Length;i++)list.Items.Add(all[i].ToUpperInvariant(),selected[i]);
         if(form.ShowDialog()!=DialogResult.OK)return;

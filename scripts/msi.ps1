@@ -3,7 +3,7 @@ param([string]$OutDir,[string]$File,[string]$Version,[string]$Wix=$env:PV_WIX)
 $ErrorActionPreference='Stop'
 if(!(Test-Path "$Wix/candle.exe")){throw 'Set PV_WIX to WiX 3.14.1 binaries'}
 $root=(Resolve-Path -LiteralPath $OutDir).Path
-$build=Join-Path $env:CARGO_TARGET_DIR 'pv-msi'
+$build=Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($File))) 'pv-msi'
 New-Item -ItemType Directory -Path $build -Force|Out-Null
 function ConvertTo-XmlValue($s){[Security.SecurityElement]::Escape([string]$s)}
 function Get-PvId([string]$path){

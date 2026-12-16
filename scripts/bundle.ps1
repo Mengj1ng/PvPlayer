@@ -26,7 +26,6 @@ $msi="$dest\$stem.msi"
 $temp="$dest\$stem.$([Guid]::NewGuid().ToString('N')).zip"
 [IO.Compression.ZipFile]::CreateFromDirectory($dir,$temp,[IO.Compression.CompressionLevel]::Optimal,$true)
 [IO.File]::Move($temp,$zip,$true)
-$check=Start-Process -FilePath $setup -ArgumentList '--verify' -WindowStyle Hidden -Wait -PassThru
-if($check.ExitCode){throw "Setup payload verification failed $($check.ExitCode)"}
+& "$PSScriptRoot/test-install.ps1" -Setup $setup -OutDir $dir
 @($zip,$setup,$msi) | ForEach-Object { (Get-FileHash $_).Hash+'  '+(Split-Path -Leaf $_) }|Set-Content "$dest\$stem-SHA256.txt" -Encoding ascii
 Get-Content "$dest\$stem-SHA256.txt"

@@ -144,7 +144,19 @@ sealed class Setup {
         if(old!=null && Same(old,folder)&&Same(Read(Current,"InstallPath")??"",folder)
             &&Read(Legacy,"UninstallString")=="\""+Path.Combine(folder,"Uninstall.exe")+"\""){
             Registry.CurrentUser.DeleteSubKey(Legacy,false);
+            // Only retire byte-identical helpers from the published 1.0.0 payload.
+            // Never execute the previous uninstaller or delete arbitrary manifest entries.
+            Retire(folder,"PvIntegration.ps1","30AAD0EB41E7D50ABCACC0B4A6070541F11B6CFDBD02F56D47DB1BFC67BFDD8E");
+            Retire(folder,"Uninstall.exe","9D7024618A17F6769FBAB9ED9B23B2F7C9BAC9354E1AD9DDF2FF5DD5CF7952EB");
         }
+    }
+    static void Retire(string dir,string name,string digest){
+        string path=Path.Combine(dir,name);
+        try{
+            if(!File.Exists(path)||(File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)return;
+            using(var f=File.OpenRead(path))if(Hash(f)!=digest)return;
+            File.Delete(path);
+        }catch(IOException){}catch(UnauthorizedAccessException){}
     }
     [STAThread] public static int Main(string[] args){
         try{
