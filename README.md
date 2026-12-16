@@ -210,7 +210,7 @@ MOV 是容器。仅含不透明画面的文件切换底色后不会产生透明�
 ./scripts/runtime.ps1 -Archive 'D:/downloads/mpv-dev.7z' -SevenZip 'C:/Program Files/7-Zip/7z.exe'
 ~~~
 
-本机工作区额外提供了便携 GNU 工具链。下列第一行只对当前 PowerShell 会话生效，无需全局安装。此命令依赖当前工作区的目录结构，普通克隆按上面的标准流程构建。
+开发索引、回归与缓存维护见[开发手册](docs/DEV.md)。本机工作区额外提供了便携 GNU 工具链。下列第一行只对当前 PowerShell 会话生效，无需全局安装。此命令依赖当前工作区的目录结构，普通克隆按上面的标准流程构建。
 
 ~~~powershell
 . ./scripts/local-env.ps1 -ToolRoot ../../work

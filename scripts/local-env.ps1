@@ -5,9 +5,25 @@ $toolDir = (Resolve-Path -LiteralPath $ToolRoot).Path
 $llvm = Join-Path $toolDir 'rust/lib/rustlib/x86_64-pc-windows-gnu/bin'
 if (!(Test-Path "$llvm/llvm-dlltool.exe")) { throw "Portable toolchain unavailable under $toolDir" }
 $env:PATH = "$toolDir\rust\bin;$llvm\self-contained;$env:PATH"
-$env:CARGO_HOME = Join-Path $toolDir 'cache'
+# The older cache/config.toml points at a vendor snapshot predating zune-jpeg.
+$env:CARGO_HOME = if (Test-Path -LiteralPath "$toolDir/kit-home/config.toml") {
+    Join-Path $toolDir 'kit-home'
+} else {
+    Join-Path $toolDir 'cache'
+}
 $env:CARGO_TARGET_DIR = Join-Path $toolDir 'target'
 $env:RUSTFLAGS = $null
 $env:CARGO_ENCODED_RUSTFLAGS = @('-C','link-self-contained=yes','-C',"dlltool=$llvm\llvm-dlltool.exe") -join [char]31
 $clang=Join-Path $toolDir "llvm-mingw-20261202-ucrt-x86_64/bin/clang++.exe"
 if(Test-Path $clang){$env:PV_CLANG=$clang}
+if (Test-Path -LiteralPath "$toolDir/wix314/candle.exe") {
+    $env:PV_WIX = Join-Path $toolDir 'wix314'
+}
+if (Test-Path -LiteralPath "$toolDir/ff90.zip") {
+    $env:PV_FFMPEG_ARCHIVE = Join-Path $toolDir 'ff90.zip'
+}
+# Keep a system build with encoders first for generating test fixtures.
+$mediaBin = Join-Path $toolDir 'ff90/ffmpeg-n8.1.4-24-ge1b5b997de-win64-lgpl-8.1/bin'
+if (Test-Path -LiteralPath "$mediaBin/ffmpeg.exe") {
+    $env:PATH += ";$mediaBin"
+}
