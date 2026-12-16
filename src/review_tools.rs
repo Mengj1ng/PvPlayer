@@ -38,6 +38,7 @@ pub struct Quality {
     pending: Option<(u64, PathBuf, f64)>,
     pub offset: usize,
     last_page: usize,
+    selected: Option<usize>,
 }
 impl Drop for Quality {
     fn drop(&mut self) {
@@ -47,6 +48,24 @@ impl Drop for Quality {
 impl Quality {
     pub fn running(&self) -> bool {
         self.rx.is_some()
+    }
+    pub fn has_issues(&self) -> bool {
+        !self.findings.is_empty()
+    }
+    fn next_open(&self, forward: bool) -> Option<usize> {
+        let count = self.findings.len();
+        let at = self
+            .selected
+            .unwrap_or(if forward { count.saturating_sub(1) } else { 0 });
+        (1..=count)
+            .map(|n| {
+                if forward {
+                    (at + n) % count
+                } else {
+                    (at + count - n) % count
+                }
+            })
+            .find(|&n| !self.findings[n].checked)
     }
     pub fn scroll(&mut self, up: bool) {
         self.offset = if up {
@@ -465,7 +484,12 @@ impl Quality {
                 }
                 if pos >= self.offset {
                     let yy = top(pos);
-                    let col = v.button(c, R(x + 8, yy, w - 66, 31), GoQc(issue_id), false);
+                    let col = v.button(
+                        c,
+                        R(x + 8, yy, w - 66, 31),
+                        GoQc(issue_id),
+                        self.selected == Some(issue_id),
+                    );
                     let ms = (item.issue.0 * 1000.).round() as u64;
                     let tc = format!(
                         "{:02}:{:02}:{:02}.{:03}",
@@ -532,6 +556,19 @@ impl App {
         }
     }
     pub fn qc_action(&mut self, action: Action) {
+        let action = if let StepQc(forward) = action {
+            let Some(i) = self.qc.next_open(forward) else {
+                self.session.notice = Some("没有待复核的候选".into());
+                return;
+            };
+            if self.v.panel != Panel::Quality {
+                self.action(QualityPanel);
+            }
+            self.qc.offset = i + self.qc.findings[i].file;
+            GoQc(i)
+        } else {
+            action
+        };
         let s = &mut self.session;
         match action {
             CancelQc => self.qc.stop(),
@@ -579,6 +616,7 @@ impl App {
                 if n != s.queue.cursor() || !s.ready {
                     s.start(n);
                 }
+                self.qc.selected = Some(i);
                 self.qc.pending = Some((s.generation, path, item.issue.0));
             }
             _ => {}
@@ -758,6 +796,10 @@ mod tests {
             tx.send(e).unwrap();
         }
         assert!(q.update());
+        assert_eq!(q.next_open(false), Some(0));
+        q.findings[0].checked = true;
+        assert_eq!(q.next_open(true), None);
+        q.findings[0].checked = false;
         assert!((q.progress() - 0.2).abs() < 0.00001);
         tx.send(Event::Done("已完成")).unwrap();
         tx.send(Event::Started(1)).unwrap();
@@ -777,10 +819,39 @@ mod tests {
         let sample = PathBuf::from("samples/alpha-4444.mov")
             .canonicalize()
             .unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "pv-qc-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let bad = dir.join("broken.mp4");
+        std::fs::write(&bad, b"invalid container").unwrap();
+        let black = dir.join("black.mkv");
+        assert!(
+            std::process::Command::new(studio::ffmpeg().unwrap())
+                .creation_flags(0x08000000)
+                .args([
+                    "-v",
+                    "error",
+                    "-nostdin",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=black:s=64x36:r=24:d=1",
+                    "-c:v",
+                    "ffv1"
+                ])
+                .arg(&black)
+                .status()
+                .unwrap()
+                .success()
+        );
         let mut q = Quality::start(vec![
-            PathBuf::from("missing.mp4"),
+            bad.clone(),
             PathBuf::from("sample.png"),
             sample,
+            black.clone(),
         ]);
         let until = Instant::now() + Duration::from_secs(30);
         let mut prev = 0.;
@@ -792,9 +863,18 @@ mod tests {
             assert!(Instant::now() < until);
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(q.completed, 3);
+        assert_eq!(q.completed, 4);
         assert_eq!(q.files[0].status, "读取失败");
         assert_eq!(q.files[1].status, "跳过 · 非视频");
         assert_eq!(q.files[2].status, "已完成");
+        assert_eq!(q.files[3].status, "已完成");
+        assert!(
+            q.findings
+                .iter()
+                .any(|f| f.file == 3 && f.issue == (0., "黑帧开始"))
+        );
+        std::fs::remove_file(bad).unwrap();
+        std::fs::remove_file(black).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 }

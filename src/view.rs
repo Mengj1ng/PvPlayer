@@ -49,6 +49,7 @@ pub enum Action {
     ExportQc,
     ScanQc,
     GoQc(usize),
+    StepQc(bool),
     SyncPeak,
     Program(usize),
     CompareMode(crate::compare::Mode),

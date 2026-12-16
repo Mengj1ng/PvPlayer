@@ -1288,7 +1288,7 @@ impl App {
                 self.reset_pan();
             }
             ScanQc | BatchQc => self.analyze_clip(a == BatchQc),
-            CancelQc | PauseQc | ExportQc | GoQc(_) | CheckQc(_) => self.qc_action(a),
+            StepQc(_) | CancelQc | PauseQc | ExportQc | GoQc(_) | CheckQc(_) => self.qc_action(a),
             SyncPeak => {
                 let t = s.st.time();
                 if let Some(peak) = s.studio.peak_near(t) {
@@ -1808,6 +1808,19 @@ impl App {
             79 if alt => Open,
             69 if ctrl && alt => Capture(true),
             _ if alt => return,
+            38 | 40 if ctrl && !shift && self.v.panel == Panel::Quality => StepQc(key == 40),
+            33 | 34 if ctrl && !shift && self.compare.is_some() => CompareStep(key == 34),
+            33 | 34 if shift && !ctrl => {
+                let Some(layers) = s.seq.as_ref().and_then(|q| q.layers.as_ref()) else {
+                    return;
+                };
+                let count = layers.list.len();
+                if count < 2 {
+                    return;
+                }
+                let next = (layers.selected + if key == 34 { 1 } else { count - 1 }) % count;
+                SelectPass(next)
+            }
             88 if ctrl && shift => Pixel,
             69 if ctrl => Capture(false),
             71 if ctrl => {

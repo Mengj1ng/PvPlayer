@@ -463,7 +463,7 @@ impl App {
             && s.ready
             && s.st.w > 0
             && unsafe { IsIconic(self.win) == 0 };
-        let settled = s.settled() && !s.scrubbing;
+        let settled = s.settled() && !s.scrubbing && !s.quick.visible();
         let scope = &mut s.scopes;
         scope.style = [
             self.prefs[prefs::scope_bins],
@@ -481,7 +481,13 @@ impl App {
         if !show {
             return dirty;
         }
-        let slow = !s.st.pause && s.health.constrained();
+        // Back off readbacks while another decoder is competing for presentation time.
+        // A paused inspection always requests the configured precision.
+        let slow = !s.st.pause
+            && (s.health.constrained()
+                || self.prefs[prefs::scrub_load] == 1
+                || self.prefs[prefs::scrub_load] == 0
+                    && (s.quick.throttled || self.qc.running() && s.st.w >= 3840));
         let changed = scope.slow != slow;
         scope.slow = slow;
         if settled && !s.monitor.probing {

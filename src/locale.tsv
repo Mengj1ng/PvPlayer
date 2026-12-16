@@ -795,3 +795,43 @@ MP4 / MOV 快速拖动	Fast MP4 / MOV scrubbing	MP4 / MOV 高速スクラブ	MP4
 搜索播放列表	Search playlist	再生リストを検索	재생 목록 검색
 没有匹配的文件	No matching files	一致するファイルがありません	일치하는 파일이 없습니다
 搜索名称、分辨率、帧率、编码	Name, resolution, FPS, codec	名前、解像度、fps、コーデック	이름, 해상도, FPS, 코덱
+质检	QC	検査	검사
+素材质检面板	Quality check panel	素材チェックパネル	소재 검사 패널
+扫描当前视频	Scan this video	現在の映像をスキャン	현재 영상 검사
+批量扫描播放列表	Scan playlist	プレイリストを一括チェック	재생 목록 일괄 검사
+当前素材	Scan clip	素材を検査	현재 소재
+扫描列表	Scan list	一括検査	목록 검사
+暂停 / 继续	Pause / resume	一時停止 / 再開	일시 중지 / 계속
+取消扫描	Cancel scan	スキャン中止	검사 취소
+选择素材或扫描整个播放列表	Scan a clip or the whole playlist	素材かプレイリストをチェック	소재 또는 재생 목록 선택
+黑帧、闪帧和定格检测	Black, flash and freeze detection	黒・フラッシュ・静止の検出	검은 프레임, 섬광, 정지 검사
+已复核	Reviewed	確認済み	확인됨
+已核	Done	済み	완료
+复核	Check	確認	확인
+待扫描	Queued	待機中	대기 중
+已取消	Cancelled	中止	취소됨
+扫描中	Scanning	検査中	검사 중
+已结束	Finished	完了	종료
+已停止	Stopped	停止	정지
+读取失败	Read error	読込失敗	읽기 실패
+解码失败	Decode error	デコード失敗	디코딩 실패
+优先播放	Yielding	再生優先	재생 우선
+跳过 · 非视频	Skipped	対象外	건너뜀
+疑似定格 ≥ 0.5 s	Freeze ≥ 0.5 s	静止 ≥ 0.5 秒	정지 ≥ 0.5초
+Esc 键行为	Esc action	Esc キーの動作	Esc 키 동작
+智能关闭会先收起面板、退出对比或全屏	Close panels and exit comparison or fullscreen first	パネル、比較、全画面から順に戻る	패널, 비교, 전체 화면부터 닫기
+智能关闭	Smart close	スマート終了	스마트 닫기
+关闭窗口	Close window	ウィンドウを閉じる	창 닫기
+关闭媒体	Close media	素材を閉じる	미디어 닫기
+仅返回	Back only	戻るのみ	뒤로만
+快速拖动负载	Scrub load	スクラブ負荷	스크럽 부하
+自动根据可用内存、掉帧和定位耗时调整	Adapt to memory, drops and seek latency	空きメモリ、コマ落ち、シーク時間で自動調整	메모리, 프레임 손실과 탐색 지연에 맞춤
+低负载	Light	軽量	저부하
+固定清晰度	Fixed quality	画質固定	화질 고정
+智能归组	Similar titles	類似タイトル	유사 제목
+原有规则	Legacy	従来のルール	기존 규칙
+单独打开时自动识别相近片名和版本	Match similar titles and versions on single open	単独で開いたときに類似タイトルを追加	단일 파일을 열면 유사 제목과 버전 인식
+继续	Resume	再開	계속
+上一个待复核点	Previous unchecked	前の未確認箇所	이전 미확인 지점
+下一个待复核点	Next unchecked	次の未確認箇所	다음 미확인 지점
+没有待复核的候选	No pending issues	未確認の候補なし	미확인 후보 없음

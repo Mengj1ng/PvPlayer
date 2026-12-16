@@ -272,8 +272,8 @@ pub fn review(app: &App) -> Vec<Item> {
         use compare::Mode;
         if app.adjacent_b(true).is_some() {
             cmp.extend([
-                cmd("上一个版本 B", CompareStep(false)),
-                cmd("下一个版本 B", CompareStep(true)),
+                cmd("上一个版本 B\tCtrl+PgUp", CompareStep(false)),
+                cmd("下一个版本 B\tCtrl+PgDn", CompareStep(true)),
                 sep(),
             ]);
         }
@@ -299,6 +299,12 @@ pub fn review(app: &App) -> Vec<Item> {
         qc.extend([
             cmd("扫描当前视频", ScanQc),
             cmd("批量扫描播放列表", BatchQc),
+        ]);
+    }
+    if app.qc.has_issues() {
+        qc.extend([
+            cmd("上一个待复核点\tCtrl+↑", StepQc(false)),
+            cmd("下一个待复核点\tCtrl+↓", StepQc(true)),
         ]);
     }
     qc.push(cmd("测量最近音峰与当前帧的间隔", SyncPeak));

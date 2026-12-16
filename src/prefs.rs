@@ -489,7 +489,7 @@ impl App {
             self.resize_deck(height - self.v.deck);
         }
         self.v.deck = height;
-        if cfg[fast_quality] != old[fast_quality] {
+        if cfg[fast_quality] != old[fast_quality] || cfg[scrub_load] != old[scrub_load] {
             self.session.quick = Default::default();
             if let Some(b) = &mut self.compare {
                 b.b.quick = Default::default();
