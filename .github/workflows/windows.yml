@@ -13,3 +13,4 @@ jobs:
       - run: cargo +stable test --locked
       - run: ./scripts/inventory.ps1
       - run: cargo +stable build --release --locked
+      - run: ./scripts/test-startup.ps1 -Exe ./target/release/pvplayer.exe

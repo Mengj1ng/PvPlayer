@@ -1,6 +1,6 @@
 # 第三方代码与运行组件
 
-此工作区中的构建用于本地开发与验证。PvPlayer 1.1.0 含 Argus 改编代码，Rust 主程序按 GNU Affero General Public License 第 3 版或更高版本提供，不提供担保。上游组件保留原有许可。用户可在该许可条款下复制、修改及再分发组合应用。许可全文随附，便携目录的 source 包含对应播放器源码与构建材料。
+此工作区中的构建用于本地开发与验证。PvPlayer 1.1.1 含 Argus 改编代码，Rust 主程序按 GNU Affero General Public License 第 3 版或更高版本提供，不提供担保。上游组件保留原有许可。用户可在该许可条款下复制、修改及再分发组合应用。许可全文随附，便携目录的 source 包含对应播放器源码与构建材料。
 
 |组件|来源及改动|声明|
 |---|---|---|
@@ -23,6 +23,6 @@
 
 运行时归档名和两个 SHA-256 固定在 scripts/runtime.ps1。开发版可自行替换同架构且兼容 API 的 libmpv-2.dll。构建脚本只接受已锁定的版本，升级时需更新哈希并重新验收。
 
-[Windows x64 Cargo 依赖清单](docs/dependencies-1.1.0.csv) 按 Cargo.lock 记录第三方包的版本、校验值和许可表达式，含测试和构建依赖。运行 scripts/inventory.ps1 可从本地依赖缓存复核，随包 notices/Cargo-licenses.txt 汇总各包根目录自带的声明。pulp-wasm-simd-flag 和 zune-inflate 未附独立根目录许可文件，列为待复核项。脚本 scripts/ocio-view.py 调用用户自行安装的 OpenColorIO，未打包其二进制文件。
+[Windows x64 Cargo 依赖清单](docs/dependencies-1.1.1.csv) 按 Cargo.lock 记录第三方包的版本、校验值和许可表达式，含测试和构建依赖。运行 scripts/inventory.ps1 可从本地依赖缓存复核，随包 notices/Cargo-licenses.txt 汇总各包根目录自带的声明。pulp-wasm-simd-flag 和 zune-inflate 未附独立根目录许可文件，列为待复核项。脚本 scripts/ocio-view.py 调用用户自行安装的 OpenColorIO，未打包其二进制文件。
 
 发布检查尚未完成。构建名中的 LGPL 标记不能代替审计。公开分发前，核对 DLL 的完整构建参数、第三方静态依赖和许可清单，准备对应源码和重建材料，复查解码器与发行地区要求。

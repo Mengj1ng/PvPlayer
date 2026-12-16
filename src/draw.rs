@@ -738,6 +738,9 @@ impl Canvas {
             );
             SelectObject(self.dc, self.bmp);
             assert_eq!(rows, h);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
             std::fs::write(path, b).unwrap()
         }
     }

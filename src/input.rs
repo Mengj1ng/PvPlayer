@@ -1,5 +1,9 @@
 use super::*;
 use windows_sys::Win32::UI::Controls::EM_SETSEL;
+use windows_sys::Win32::UI::Input::Ime::{
+    GCS_COMPSTR, ImmAssociateContextEx, ImmGetCompositionStringW, ImmGetContext, ImmGetVirtualKey,
+    ImmReleaseContext,
+};
 pub enum Field {
     Note(u64),
     Offset,
@@ -199,17 +203,9 @@ impl App {
 
 // Only the playback surface owns shortcut keys. Native EDIT windows keep
 // their default input context and must finish composition before Enter/Esc.
-#[link(name = "imm32.dll", kind = "raw-dylib")]
-unsafe extern "system" {
-    fn ImmAssociateContextEx(hwnd: HWND, ctx: isize, flags: u32) -> i32;
-    fn ImmGetContext(hwnd: HWND) -> isize;
-    fn ImmReleaseContext(hwnd: HWND, ctx: isize) -> i32;
-    fn ImmGetCompositionStringW(ctx: isize, index: u32, buf: *mut u8, size: u32) -> i32;
-    fn ImmGetVirtualKey(hwnd: HWND) -> u32;
-}
 pub fn playback_keys(hwnd: HWND) {
     unsafe {
-        ImmAssociateContextEx(hwnd, 0, 0);
+        ImmAssociateContextEx(hwnd, null_mut(), 0);
     }
 }
 pub fn translate_playback(msg: &mut MSG, hwnd: HWND) {
@@ -223,10 +219,10 @@ pub fn translate_playback(msg: &mut MSG, hwnd: HWND) {
 fn composing(hwnd: HWND) -> bool {
     unsafe {
         let ctx = ImmGetContext(hwnd);
-        if ctx == 0 {
+        if ctx.is_null() {
             return false;
         }
-        let active = ImmGetCompositionStringW(ctx, 8, std::ptr::null_mut(), 0) > 0;
+        let active = ImmGetCompositionStringW(ctx, GCS_COMPSTR, null_mut(), 0) > 0;
         ImmReleaseContext(hwnd, ctx);
         active
     }

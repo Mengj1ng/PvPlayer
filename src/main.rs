@@ -2428,7 +2428,7 @@ fn app_icon(instance: HINSTANCE, metric: i32) -> HICON {
         )
     }
 }
-fn run() -> Result<(), String> {
+fn run(verify_startup: bool) -> Result<(), String> {
     unsafe {
         let background = std::env::args_os()
             .nth(1)
@@ -2439,7 +2439,10 @@ fn run() -> Result<(), String> {
             .filter(|p| p != "--background")
             .filter_map(|p| std::path::absolute(p).ok())
             .collect();
-        if !background && integration::reuse(&files, prefs::Prefs::read()[prefs::instances]) {
+        if !verify_startup
+            && !background
+            && integration::reuse(&files, prefs::Prefs::read()[prefs::instances])
+        {
             return Ok(());
         }
         let class = wide("PvPlayer.Main.1");
@@ -2481,6 +2484,16 @@ fn run() -> Result<(), String> {
         }
         input::playback_keys(win);
         let mut a = App::create(win, files.is_empty())?;
+        // Exercise the same release-only imports, window creation and libmpv
+        // initialization as a real launch. Never reuse or wake another instance.
+        if verify_startup {
+            drop(a);
+            DestroyWindow(win);
+            UnregisterClassW(class.as_ptr(), instance);
+            DestroyIcon(wc.hIcon);
+            DestroyIcon(wc.hIconSm);
+            return Ok(());
+        }
         let target = drop_zone::register(win);
         a.session.open(files);
         if a.prefs.flag(prefs::updates) {
@@ -2521,7 +2534,11 @@ fn run() -> Result<(), String> {
         Ok(())
     }
 }
-fn main() {
+fn main() -> std::process::ExitCode {
+    let verify = std::env::args_os().len() == 2
+        && std::env::args_os()
+            .nth(1)
+            .is_some_and(|v| v == "--verify-startup");
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let mut token = 0;
@@ -2533,7 +2550,8 @@ fn main() {
             },
             null_mut(),
         );
-        if let Err(e) = run() {
+        let result = run(verify);
+        if !verify && let Err(e) = &result {
             MessageBoxW(
                 null_mut(),
                 wide(format!(
@@ -2545,6 +2563,11 @@ fn main() {
             );
         }
         GdiplusShutdown(token);
+        if result.is_ok() {
+            std::process::ExitCode::SUCCESS
+        } else {
+            std::process::ExitCode::FAILURE
+        }
     }
 }
 #[cfg(test)]

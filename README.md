@@ -15,11 +15,9 @@
 
 <p align="center"><sub>同一帧的画面与色彩监看　·　片内时码 00:01:23:06　·　第 4986 帧</sub></p>
 
-## 下载
+## Windows x64 · 1.1.1 启动修复
 
-**Windows x64 · 正式版 v1.1.0**　[下载安装包](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.1.0/PvPlayer-v1.1.0-win-x64-Setup.exe)　·　[独立 MSI](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.1.0/PvPlayer-v1.1.0-win-x64.msi)　·　[下载便携版](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.1.0/PvPlayer-v1.1.0-win-x64.zip)　·　[校验文件](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.1.0/PvPlayer-v1.1.0-win-x64-SHA256.txt)
-
-[查看 v1.1.0 发行说明](https://github.com/Mengj1ng/PvPlayer/releases/tag/v1.1.0)
+如果 1.1.0 启动时提示缺少 `imm32.dll.dll`，请用 **PvPlayer-v1.1.1-win-x64-Setup.exe** 在原目录升级。系统文件无需改动。[修复说明](docs/release-1.1.1.md)
 
 从旧版升级请先从托盘完全退出，再用安装向导在原路径更新。MSI 适合部署，便携版解压后打开 **PvPlayer.exe**。三个包均含 FFmpeg、ffprobe、libmpv 和监看组件，当前未签名。[安装与升级说明](docs/publishing.md)
 

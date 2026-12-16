@@ -20,6 +20,7 @@ $stem="PvPlayer-v$version-win-x64"
 $zip="$dest\$stem.zip"
 $setup="$dest\$stem-Setup.exe"
 $msi="$dest\$stem.msi"
+& "$PSScriptRoot/test-startup.ps1" -Exe "$dir/PvPlayer.exe" -Launch
 & "$PSScriptRoot/checksums.ps1" -OutDir $dir
 & "$PSScriptRoot/msi.ps1" -OutDir $dir -File $msi -Version $version
 & "$PSScriptRoot/flow.ps1" -Target $target -Version $version -Msi $msi -Setup $setup -Formats (Get-Content "$dir/icons/formats.txt")
