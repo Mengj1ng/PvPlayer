@@ -1,4 +1,4 @@
-# Rebuild the checked-in Win32 icon from the same cubic paths as the UI.
+# Build the Win32 icon or a single high-resolution PNG from the UI artwork.
 param([string]$Target="$PSScriptRoot/../assets/PvPlayer.ico",[ValidatePattern("^[a-zA-Z0-9]{0,4}$")][string]$Label="")
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Drawing
@@ -19,7 +19,8 @@ function New-CurvePath([string]$Data) {
 $tile=New-CurvePath $svg.svg.path[0].d
 $play=New-CurvePath $svg.svg.path[1].d
 $colors=@($svg.svg.path[0].fill,$svg.svg.path[1].fill) | ForEach-Object { [Drawing.SolidBrush]::new([Drawing.ColorTranslator]::FromHtml($_)) }
-$sizes=16,20,24,32,40,48,64,96,128,256
+$png=[IO.Path]::GetExtension($Target) -eq '.png'
+$sizes=if($png){256}else{16,20,24,32,40,48,64,96,128,256}
 $streams=@()
 foreach ($n in $sizes) {
     $factor=if($n -le 64){8}else{3}
@@ -70,6 +71,10 @@ foreach ($n in $sizes) {
 }
 $writer=[IO.BinaryWriter]::new([IO.File]::Open($Target,[IO.FileMode]::Create))
 try {
+    if($png){
+        $writer.Write($streams[0].ToArray())
+        return
+    }
     $writer.Write([uint16]0)
     $writer.Write([uint16]1)
     $writer.Write([uint16]$sizes.Count)
@@ -85,5 +90,9 @@ try {
         $writer.Write([uint32]$pos)
         $pos+=$streams[$i].Length
     }
-    foreach($s in $streams){$writer.Write($s.ToArray());$s.Dispose()}
-}finally{$writer.Dispose();$tile.Dispose();$play.Dispose();foreach($brush in $colors){$brush.Dispose()}}
+    foreach($s in $streams){$writer.Write($s.ToArray())}
+}finally{
+    $writer.Dispose();$tile.Dispose();$play.Dispose()
+    foreach($s in $streams){$s.Dispose()}
+    foreach($brush in $colors){$brush.Dispose()}
+}

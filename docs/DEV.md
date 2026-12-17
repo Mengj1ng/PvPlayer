@@ -11,6 +11,7 @@
 - 用 `cargo test --locked --offline --bin pvplayer -- ui_test::active_scope_tab_preserves_zoom ui_test::sidebar_wheel_targets_visible_controls ui_test::shortcut_repeats_do_not_toggle_modes --ignored --nocapture --test-threads=1` 单独复测三个窗口交互问题。
 - 更新截图时设置 `PV_DOC_CLIP` 为本地片源的绝对路径，`MPLAYER_TEST_FRAMES` 为独立输出目录。确保测试程序同目录有 PvScopes.dll、着色器和 libmpv。运行下文的 hidden_window 测试，导出第 4986 和 2826 帧对应的监看视图。仅提交审阅后的界面 PNG。
 - 发布时检查 `source/scripts` 下的 PowerShell、Python、CommonJS 文件路径和内容。缺少内置 FFmpeg 时，正式版不再到其他目录查找副本。
+- 安装器启动卡片与桌面图标共用 `assets/PvPlayer.svg`。启动卡片只绘制打包时生成的 256 像素透明 PNG，Windows 外壳仍用多尺寸 ICO。不要在卡片中用 .NET Framework 的 DrawIcon 绘制包含 PNG 的 ICO，曾在 150% 缩放下出现彩色噪点。`--verify` 在 100%、125%、150%、175%、200%、250%、300%、400% 下复用启动绘制函数，检查背景、蓝底和白色三角形。实机复测用 `--measure-startup`，确认首屏与进入向导前图标均正常。
 
 - 升级依据当前用户的 MSI 产品代码、产品名、发布者和版本。产品代码生成方式须与 `scripts/msi.ps1` 的 Get-PvId 一致。旧版卸载登记只接受 PvPlayer 自己的路径和卸载命令。禁止通过查找可执行文件推断安装目录。
 - 在安装包所在目录运行 `& ./PvPlayer-v1.4.2-win-x64-Setup.exe --verify | Out-String`，只读检查登记、内嵌摘要和向导状态。将参数换成 `--measure-startup`，会短暂显示禁用交互的向导并自行关闭。计时起点为进程创建时间，card_ms 是准备提示绘制完成，ready_ms 是窗口内容已呈现且安装记录读取完毕。计时不覆盖进入进程前的系统检查。

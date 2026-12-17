@@ -266,6 +266,7 @@ sealed class Setup {
         }catch(IOException){}catch(UnauthorizedAccessException){}
     }
     static void Verify(){
+        LaunchCard.VerifyArtwork();
         using(var stream=Resource("PvPlayer.msi"))if(Hash(stream)!=Payload.Sha)throw new IOException("MSI hash mismatch");
         var actual=Detect();
         if(Existing(@"C:\PvPlayer","1.0.0").Action!=Mode.Upgrade ||
@@ -346,23 +347,42 @@ sealed class LaunchCard:IDisposable {
     [DllImport("user32.dll")] static extern int SetWindowRgn(IntPtr w,IntPtr region,bool redraw);
     IntPtr window,bitmap;
     public bool Painted {get;private set;}
+    static void Paint(Drawing.Bitmap image,float scale){
+        // Framework DrawIcon can misinterpret PNG-compressed ICO frames.
+        // Keep the same SVG artwork, decoded as a single RGBA image.
+        using(var g=Drawing.Graphics.FromImage(image))
+        using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Logo.png"))
+        using(var logo=new Drawing.Bitmap(stream))
+        using(var title=new Drawing.Font("Segoe UI",18,Drawing.FontStyle.Bold,Drawing.GraphicsUnit.Pixel))
+        using(var text=new Drawing.Font("Microsoft YaHei UI",12,Drawing.GraphicsUnit.Pixel)){
+            g.Clear(Drawing.Color.FromArgb(20,23,30));
+            g.ScaleTransform(scale,scale);
+            g.InterpolationMode=Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode=Drawing.Drawing2D.PixelOffsetMode.Half;
+            g.DrawImage(logo,new Drawing.Rectangle(22,22,40,40),0,0,logo.Width,logo.Height,Drawing.GraphicsUnit.Pixel);
+            g.PixelOffsetMode=Drawing.Drawing2D.PixelOffsetMode.Default;
+            g.DrawString("PvPlayer",title,Drawing.Brushes.White,75,16);
+            g.DrawString("正在准备安装向导    ·    v"+Payload.Version,text,Drawing.Brushes.LightSteelBlue,76,46);
+        }
+    }
+    public static void VerifyArtwork(){
+        // Probe solid interiors and the transparent corner, away from antialiasing.
+        foreach(float scale in new[]{1f,1.25f,1.5f,1.75f,2f,2.5f,3f,4f}){
+            using(var image=new Drawing.Bitmap((int)(308*scale),(int)(84*scale),Drawing.Imaging.PixelFormat.Format24bppRgb)){
+                Paint(image,scale);
+                Func<int,int,int> rgb=(x,y)=>image.GetPixel((int)(x*scale),(int)(y*scale)).ToArgb()&0xffffff;
+                if(rgb(23,23)!=0x14171e || rgb(30,42)!=0x113e76 || rgb(42,42)!=0xffffff || rgb(56,42)!=0x113e76)
+                    throw new InvalidOperationException("Setup logo rendering failed at scale "+scale);
+            }
+        }
+    }
     public LaunchCard(){
         try{
             SetProcessDPIAware();
             float scale=GetDpiForSystem()/96f;
             int w=(int)(308*scale),h=(int)(84*scale);
             using(var image=new Drawing.Bitmap(w,h,Drawing.Imaging.PixelFormat.Format24bppRgb)){
-                using(var g=Drawing.Graphics.FromImage(image))
-                using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Logo.ico"))
-                using(var icon=new Drawing.Icon(stream,(int)(40*scale),(int)(40*scale)))
-                using(var title=new Drawing.Font("Segoe UI",18,Drawing.FontStyle.Bold,Drawing.GraphicsUnit.Pixel))
-                using(var text=new Drawing.Font("Microsoft YaHei UI",12,Drawing.GraphicsUnit.Pixel)){
-                    g.Clear(Drawing.Color.FromArgb(20,23,30));
-                    g.DrawIcon(icon,new Drawing.Rectangle((int)(22*scale),(int)(22*scale),(int)(40*scale),(int)(40*scale)));
-                    g.ScaleTransform(scale,scale);
-                    g.DrawString("PvPlayer",title,Drawing.Brushes.White,75,16);
-                    g.DrawString("正在准备安装向导    ·    v"+Payload.Version,text,Drawing.Brushes.LightSteelBlue,76,46);
-                }
+                Paint(image,scale);
                 bitmap=image.GetHbitmap();
             }
             // WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, WS_POPUP | SS_BITMAP
