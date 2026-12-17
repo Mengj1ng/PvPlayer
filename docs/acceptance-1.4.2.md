@@ -2,6 +2,56 @@
 
 Windows x64，未签名。[开发与复测](DEV.md) · [上一版说明](release-1.4.1.md)
 
+## 打开视频到看见首帧
+
+2026 年 12 月 18 日，Windows x64，Ryzen 9 9950X，GeForce RTX 3080 Ti。测试使用 v1.4.2 正式包的独立副本，PvPlayer.exe 的 SHA-256 为 `7cd7cba390a8d1351800558fe000145afb17778b926fa92510aa159ae5a8ef04`。仅在测试副本中将关闭行为设为直接退出，未复用托盘进程。
+
+| 本地无声样片 | 有效轮次 | 首帧中位数 | 最快到最慢 |
+| --- | ---: | ---: | ---: |
+| 1080p60 H.264 MP4，8 秒 | 8 / 8 | 396.6 ms | 373.5–420.8 ms |
+| 4K30 ProRes 422 HQ MOV，10 bit，3 秒 | 8 / 8 | 458.9 ms | 424.0–510.0 ms |
+
+用 [open_compare.py](../scripts/open_compare.py) 的 `measure` 函数测量真实桌面。计时从请求创建进程开始，到桌面上属于该进程的可见窗口首次检出视频内左红右蓝两个色块为止。仅检测到播放器窗口不计成功。每段先预热一次，随后交替先后顺序各测 8 次。第 0 轮保留在 [逐次原始读数](open-1.4.2.csv) 中，不参与中位数计算。系统文件缓存保留，未测重启后的第一次磁盘冷读、音频启动或物理屏幕响应。无竞品参与本轮测试。
+
+复测时使用 `python -B scripts/open_compare.py ./bench-local --make` 在新目录生成样片。关闭现有播放器，在独立便携副本的设置中选择关闭后直接退出。保持测试窗口不被遮挡，在仓库根目录以 Python 运行以下代码，替换播放器副本路径。
+
+```python
+from pathlib import Path
+from statistics import median
+from scripts.open_compare import measure
+
+player = Path("D:/bench/PvPlayer-x64/PvPlayer.exe")
+samples = ["hd.mp4", "uhd.mov"]
+results = {name: [] for name in samples}
+for n in range(9):
+    for name in samples[::(-1)**n]:
+        first, _, window = measure(player, Path("bench-local", name).resolve(), False)
+        assert first is not None, (n, name)
+        print(n, name, first, window)
+        if n:
+            results[name].append(first)
+for name, times in results.items():
+    print(name, median(times))
+```
+
+## 原尺寸连续播放
+
+同机运行发布配置下的 [full_size](../tests/playback.rs) 测试。固定使用随包同版本的 libmpv，视频输出区域与片源分辨率相同。播放前后读取解码与视频输出丢帧计数器，以差值统计。每段各跑一轮。
+
+| 样片 | 解码方式 | 实际计时 | 媒体时间 | 解码丢帧 | 输出丢帧 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 3840 × 2160，59.94 fps，HEVC Main 10 MOV | D3D11VA | 30.009 s | 30.030 s | 0 | 0 |
+| 7680 × 4320，24 fps，HEVC Main 10 MP4 | D3D11VA | 30.030 s | 30.042 s | 0 | 0 |
+| 3840 × 2160，24 fps，透明 ProRes 4444 MOV | 软件解码 | 30.029 s | 30.042 s | 0 | 0 |
+
+使用隐藏窗口检查引擎输出，未测 Windows 桌面合成或显示器实际显示的帧数。与上面的可见首帧测试分开进行。样片由 [stress-fixtures.ps1](../scripts/stress-fixtures.ps1) 生成。其他机器、编码、磁盘与后台负载可能得出不同结果。
+
+```powershell
+$env:MPLAYER_BENCH = '1'
+$env:MPLAYER_SECONDS = '30'
+cargo test --release --offline --locked --test playback full_size -- --ignored --nocapture --test-threads=1
+```
+
 ## 在原目录更新
 
 1. 先退出播放器。启用后台驻留时，在托盘图标上右键选择「完全退出」。

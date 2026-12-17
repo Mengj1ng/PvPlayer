@@ -1,10 +1,18 @@
 <h1><img src="assets/PvPlayer.svg" alt="" width="36" align="absmiddle"> PvPlayer</h1>
 
-**为视频设计师打造的 Windows 播放器。** 做游戏 PV、动画和特效时，预览渲染、逐帧卡点、对比版本，都不用重新打开工程。
+**为视频设计师打造的 Windows 播放器。** 快速打开刚导出的成片，逐帧对鼓点，同屏看两版特效。
 
 [**下载安装版**](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.4.2/PvPlayer-v1.4.2-win-x64-Setup.exe)　·　[便携版](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.4.2/PvPlayer-v1.4.2-win-x64.zip)　·　[MSI 与校验值](https://github.com/Mengj1ng/PvPlayer/releases/latest)　·　Windows x64
 
 <p align="center"><img src="docs/pv-player.png" width="65.4%" alt="《原神》茜特菈莉角色预告第 4986 帧，底部可见音频波形和镜头色带"> <img src="docs/pv-scopes.png" width="32.7%" alt="同一帧的 RGB 波形、CIE 色度图、直方图与矢量图"></p>
+
+## 快速预览
+
+- **打开快**　从启动到看见第一帧，1080p MP4 **0.40 秒**，4K ProRes MOV **0.46 秒**。
+- **播放稳**　4K60、8K24 和 4K 透明 MOV 按原尺寸各播放 30 秒，解码和视频输出均为 **0 丢帧**。
+- **找帧快**　拖动时间线时用预览帧找切点，松手自动回到原片，看清动作和特效细节。
+
+<sub>本机实测 · Ryzen 9 9950X + RTX 3080 Ti · 每段预热后独立启动 8 次，取首帧耗时中位数。丢帧数据来自播放器计数器。</sub> [测试方法与原始数据](docs/acceptance-1.4.2.md#打开视频到看见首帧)
 
 ## 动效与合成
 
