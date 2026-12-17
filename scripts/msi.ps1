@@ -68,6 +68,7 @@ $files
 <Component Id="Shell" Guid="188D8F7D-6356-4240-AD0F-8D6DAD3C0902" Win64="yes">
 <RegistryValue Root="HKCU" Key="Software\PvPlayer\Installer" Name="InstallPath" Value="[INSTALLDIR]" Type="string" KeyPath="yes"/>
 <RegistryValue Root="HKCU" Key="Software\PvPlayer\Installer" Name="Product" Value="[ProductCode]" Type="string"/>
+<RegistryValue Root="HKCU" Key="Software\PvPlayer\Installer" Name="Version" Value="[ProductVersion]" Type="string"/>
 <RegistryValue Root="HKCU" Key="Software\RegisteredApplications" Name="PvPlayer" Type="string" Value="Software\PvPlayer\Capabilities"/>
 <RegistryValue Root="HKCU" Key="Software\PvPlayer\Capabilities" Name="ApplicationName" Type="string" Value="PvPlayer"/>
 <RegistryValue Root="HKCU" Key="Software\PvPlayer\Capabilities" Name="ApplicationDescription" Type="string" Value="Video and image sequence review"/>

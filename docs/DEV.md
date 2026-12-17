@@ -4,6 +4,13 @@
 
 在包含 Cargo.toml 的源码根目录执行命令。Windows x64 使用 PowerShell 7。工作区中唯一的开发仓库是 outputs/Mplayer，安装包内的 source 是快照。
 
+## 1.4.2 安装、驻留与序列识别
+
+- 升级依据当前用户的 MSI 产品代码、产品名、发布者和版本。产品代码生成方式须与 `scripts/msi.ps1` 的 Get-PvId 一致。旧版卸载登记只接受 PvPlayer 自己的路径和卸载命令。禁止通过查找可执行文件推断安装目录。
+- 在安装包所在目录运行 `& ./PvPlayer-v1.4.2-win-x64-Setup.exe --verify | Out-String`，只读检查登记、内嵌摘要和向导状态。将参数换成 `--measure-startup`，会短暂显示禁用交互的向导并自行关闭。计时起点为进程创建时间，card_ms 是准备提示绘制完成，ready_ms 是窗口内容已呈现且安装记录读取完毕。计时不覆盖进入进程前的系统检查。
+- Windows 隐藏窗口驻留复测用 `PV_OPEN_FILE=1` 与 `PV_IDLE_PROBE=1` 两个环境变量。执行 `cargo test --locked --offline --bin pvplayer ui_test::hidden_window -- --ignored --nocapture --test-threads=1`。再加 `PV_IDLE_COLD=1` 复测每轮直接从托盘唤醒。测试使用独立命名对象，模拟托盘通知与 15 秒流逝，调用真实的播放器和内存计数器。日志元组依次为私有提交量、工作集（MiB）、GDI 对象、进程句柄数。测试后移除这些环境变量。
+- `cargo test --locked --offline --bin pvplayer -- sequence:: lifecycle::` 覆盖序列归组、单图回退和驻留互斥。更新后的打包测试直接查询 MSI 的 InstallExecuteSequence 顺序，并解包验证版本、产品标识和安装目录读取规则。
+
 ## 1.4.1 交互与交付
 
 - 下载回归在已有的暂存目录运行 `./scripts/integration-package.ps1 -OutDir <暂存目录> -TestTransfers`。默认仅测试合成数据。额外的 `TransferTests.exe` 位于 Cargo 构建缓存，不能随包分发。手动向它传入 `--online` 可下载一次真实正式版到独立临时目录。传入 `--resume <已核对的最新正式版安装包>` 会在测试副本上预留最后 1 MiB，检查真实 Range 响应。两种联网测试都不会启动安装程序。复测后重新计算暂存目录校验清单。

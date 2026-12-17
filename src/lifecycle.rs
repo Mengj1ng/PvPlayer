@@ -8,8 +8,51 @@ use std::{
 };
 pub const TRAY: u32 = WM_APP + 66;
 pub const RESTORE: u32 = WM_APP + 67;
+pub const SLEEPING: &str = "PvPlayer.Sleeping.1";
+
+// Use only the object's lifetime. No thread owns the mutex or waits on it.
+pub struct Resident(HANDLE);
+impl Resident {
+    pub fn reserve() -> Option<Self> {
+        Self::named(if cfg!(test) {
+            r"Local\PvPlayer.Tray.UiTest"
+        } else {
+            r"Local\PvPlayer.Tray.1"
+        })
+    }
+    fn named(name: &str) -> Option<Self> {
+        unsafe {
+            let h =
+                windows_sys::Win32::System::Threading::CreateMutexW(null(), 0, wide(name).as_ptr());
+            if h.is_null() {
+                return None;
+            }
+            let lease = Self(h);
+            (GetLastError() != ERROR_ALREADY_EXISTS).then_some(lease)
+        }
+    }
+}
+impl Drop for Resident {
+    fn drop(&mut self) {
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
+}
+#[test]
+fn one_resident_releases_on_wake_or_exit() {
+    let name = format!(r"Local\PvPlayer.Test.{}", std::process::id());
+    let first = Resident::named(&name).unwrap();
+    assert!(Resident::named(&name).is_none());
+    drop(first);
+    assert!(Resident::named(&name).is_some());
+}
 #[derive(Default)]
 pub struct Lifetime {
+    pub resident: Option<Resident>,
+    cooling: bool,
+    cooled: bool,
+    renderer_releases: u8,
     pub idle: Option<Instant>,
     generation: u64,
     tick: Option<Instant>,
@@ -64,6 +107,9 @@ pub fn startup(on: bool) -> std::io::Result<()> {
 }
 impl App {
     fn tray(&self, on: bool) -> bool {
+        if cfg!(test) {
+            return true;
+        }
         unsafe {
             let mut n = NOTIFYICONDATAW {
                 cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -97,7 +143,10 @@ impl App {
         if self.life.idle.is_some() {
             return;
         }
-        if !self.tray(true) {
+        if self.life.resident.is_none() {
+            self.life.resident = Resident::reserve();
+        }
+        if self.life.resident.is_none() || !self.tray(true) {
             unsafe { PostQuitMessage(0) };
             return;
         }
@@ -113,11 +162,27 @@ impl App {
         self.qc = Default::default();
         self.search = Default::default();
         self.v.query.clear();
-        self.v.matches.clear();
+        self.v.matches = vec![];
+        self.v.marquee = None;
+        self.pan = Default::default();
         self.hide_preview();
         self.popup = None;
         self.compare = None;
+        // Keep just the renderer for a short burst of file opens. Rebuilding
+        // its GPU context on every close costs hundreds of milliseconds.
+        self.life.cooling = self.session.ready || self.session.loading;
+        self.life.cooled = false;
+        if self.life.cooling {
+            self.session
+                .m
+                .set("force-window", &Value::Str("yes".into()));
+        } else if self.life.renderer_releases < 2 {
+            self.session.m.set("force-window", &Value::Str("no".into()));
+        }
         self.session.stop();
+        self.session.delta = None;
+        self.session.delta_at = None;
+        self.session.monitor.probe = None;
         self.session.queue = pvplayer::app::play_queue::PlayQueue::from_paths([]);
         self.session.studio = Default::default();
         self.session.scopes = Default::default();
@@ -126,6 +191,8 @@ impl App {
         self.v.panel = Panel::None;
         self.show_tool(Tool::Scopes, false);
         self.show_tool(Tool::Audio, false);
+        self.displays = Default::default();
+        self.back_buffer = None;
         self.v.banner = None;
         self.v.hidden = false;
         self.v.drag = Blank;
@@ -133,17 +200,59 @@ impl App {
         unsafe {
             ReleaseCapture();
             ShowWindow(self.win, SW_HIDE);
+            SetPropW(self.win, wide(SLEEPING).as_ptr(), self.win);
             SetTimer(self.win, 1, 1000, None);
         }
     }
+    pub fn cool_renderer(&mut self) {
+        if self.life.cooling
+            && self
+                .life
+                .idle
+                .is_some_and(|t| t.elapsed() >= Duration::from_secs(15))
+        {
+            self.life.cooling = false;
+            self.life.cooled = true;
+            // Some drivers retain handles on every device rebuild. Bound
+            // rebuilds even for repeated direct clicks on the same tray icon.
+            if self.life.renderer_releases < 2 {
+                self.life.renderer_releases += 1;
+                self.session.m.set("force-window", &Value::Str("no".into()));
+            }
+        }
+    }
+    // A regular launch already has a fresh process. Once the renderer has
+    // cooled there is no fast path left to reuse. Never interrupt an export
+    // or a download and never retire an active playback window.
+    pub fn yield_cold_window(&mut self) -> bool {
+        if self.life.idle.is_none()
+            || !self.life.cooled
+            || self.v.report.is_some()
+            || Arc::strong_count(&self.jobs.0) != 1
+        {
+            return false;
+        }
+        unsafe {
+            RemovePropW(self.win, wide(SLEEPING).as_ptr());
+            PostQuitMessage(0);
+        }
+        self.life.resident = None;
+        true
+    }
     pub fn wake_window(&mut self) {
         if self.life.idle.take().is_some() {
+            unsafe {
+                RemovePropW(self.win, wide(SLEEPING).as_ptr());
+            }
             self.tray(false);
+            self.life.resident = None;
             unsafe {
                 self.timer = 16;
                 SetTimer(self.win, 1, 16, None);
-                ShowWindow(self.win, SW_SHOW);
-                SetForegroundWindow(self.win);
+                if !cfg!(test) {
+                    ShowWindow(self.win, SW_SHOW);
+                    SetForegroundWindow(self.win);
+                }
             }
             self.restore_layout();
             self.last_move = Instant::now();

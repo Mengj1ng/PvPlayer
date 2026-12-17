@@ -15,7 +15,7 @@
 
 <p align="center"><sub>同一帧的画面与色彩监看　·　片内时码 00:01:23:06　·　第 4986 帧</sub></p>
 
-[1.4.1 本地候选版说明](docs/release-1.4.1.md) · [1.4.0 时间线、监看与均衡器](docs/release-1.4.0.md)
+[1.4.2 原目录更新、图片识别与后台优化](docs/release-1.4.2.md) · [1.4.1 交互与下载更新](docs/release-1.4.1.md) · [1.4.0 时间线、监看与均衡器](docs/release-1.4.0.md)
 
 ## Windows x64 · 1.3.0
 

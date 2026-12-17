@@ -2,9 +2,9 @@
 use super::*;
 use crate::inspect::{Channel, Interpretation};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap},
     fs,
-    io::{BufWriter, Write},
+    io::{BufWriter, Read, Write},
     path::{Path, PathBuf},
     sync::mpsc,
 };
@@ -38,22 +38,140 @@ fn split(path: &Path) -> Option<(Pattern, u64)> {
         .trim_end_matches(|c: char| c.is_ascii_digit())
         .len();
     let number = &stem[start..end];
+    // Chat caches use timestamps, UUIDs, hashes, and "(1)" duplicates. A
+    // frame token must end the stem or precede a delimited pass name.
+    if number.len() > 8
+        || (end < stem.len() && !stem[end..].starts_with(['.', '_', '-']))
+        || (stem.len() >= 16 && stem.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+    {
+        return None;
+    }
+    let prefix = stem[..start].to_lowercase();
+    if [
+        "cache-",
+        "cache_",
+        "imagecache",
+        "screenshot_",
+        "mmexport",
+        "wxid_",
+        "wechat",
+        "weixin",
+        "screenshot",
+        "screen shot",
+        "qq截图",
+        "微信图片",
+        "微信截图",
+        "img_",
+        "dsc_",
+        "pxl_",
+        "mvimg_",
+    ]
+    .iter()
+    .any(|p| prefix.starts_with(p))
+        || (number.len() == 8
+            && (number.starts_with("19") || number.starts_with("20"))
+            && (1..=12).contains(&number[4..6].parse::<u8>().ok()?)
+            && (1..=31).contains(&number[6..].parse::<u8>().ok()?))
+    {
+        return None;
+    }
     let suffix = path.file_name()?.to_str()?[end..].to_lowercase();
     Some((
         Pattern {
             dir: path.parent()?.to_owned(),
-            prefix: stem[..start].to_lowercase(),
+            prefix,
             suffix,
             pad: number.len(),
         },
         number.parse().ok()?,
     ))
 }
+impl Pattern {
+    // Inspect at most four small headers, not every frame of a long render.
+    fn incompatible(&self, paths: [&Path; 4]) -> bool {
+        if !self.suffix.ends_with(".png") {
+            return false;
+        }
+        let mut first = None;
+        for (index, path) in paths.iter().enumerate() {
+            if paths[..index].contains(path) {
+                continue;
+            }
+            let mut header = [0; 24];
+            if fs::File::open(path)
+                .and_then(|mut f| f.read_exact(&mut header))
+                .is_ok()
+                && &header[..16] == b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"
+            {
+                let dims: [u8; 8] = header[16..].try_into().unwrap();
+                if *first.get_or_insert(dims) != dims {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    fn render(&self) -> bool {
+        self.suffix.ends_with(".exr")
+            || self.suffix.ends_with(".dpx")
+            || self.pad >= 3
+                && (self.prefix.ends_with(['.', '_', '-'])
+                    || self.prefix.ends_with("frame")
+                    || self.prefix.ends_with("render"))
+    }
+    fn max_step(&self) -> u64 {
+        if self.render() { 8 } else { 1 }
+    }
+    fn runs(&self, sorted: &[(u64, usize)], mut emit: impl FnMut(&[(u64, usize)])) {
+        let mut first = 0;
+        for end in 1..=sorted.len() {
+            if end == sorted.len()
+                || sorted[end].0.saturating_sub(sorted[end - 1].0) > self.max_step()
+            {
+                let run = &sorted[first..end];
+                let span = run.last().unwrap().0 - run[0].0;
+                let strong = self.render() && run.len() >= 2 && span <= 2 * (run.len() - 1) as u64;
+                if strong || run.len() >= 3 && span == (run.len() - 1) as u64 {
+                    emit(run);
+                }
+                first = end;
+            }
+        }
+    }
+}
 pub fn group(paths: impl Iterator<Item = PathBuf>, enabled: bool) -> Vec<PathBuf> {
-    let mut seen = HashSet::new();
-    paths
-        .filter(|p| !enabled || split(p).is_none_or(|(k, _)| seen.insert(k)))
-        .collect()
+    let mut files: Vec<_> = paths.collect();
+    if !enabled || files.len() < 2 {
+        return files;
+    }
+    let mut keys = HashMap::<Pattern, Vec<(u64, usize)>>::new();
+    for (i, path) in files.iter().enumerate() {
+        if let Some((key, n)) = split(path) {
+            keys.entry(key).or_default().push((n, i));
+        }
+    }
+    let mut keep = vec![true; files.len()];
+    for (key, mut set) in keys {
+        set.sort_unstable();
+        set.dedup_by_key(|p| p.0);
+        key.runs(&set, |run| {
+            let lead = run.iter().map(|p| p.1).min().unwrap();
+            if key.incompatible([
+                &files[run[0].1],
+                &files[run[1].1],
+                &files[run.last().unwrap().1],
+                &files[lead],
+            ]) {
+                return;
+            }
+            for &(_, i) in run {
+                keep[i] = i == lead;
+            }
+        });
+    }
+    let mut flags = keep.into_iter();
+    files.retain(|_| flags.next().unwrap());
+    files
 }
 // Indices are persisted in the INI and in temporary preview paths. Append only.
 macro_rules! rates {
@@ -150,18 +268,36 @@ fn build(file: PathBuf, c: prefs::Prefs) -> Result<Sequence, String> {
         && let Some((key, n)) = split(&file)
     {
         entries.insert(n, file.clone());
-        for e in fs::read_dir(&key.dir).map_err(|e| e.to_string())?.flatten() {
+        // A single numbered picture must remain viewable even without permission
+        // to enumerate the directory. Avoid scanning for common cache names.
+        for e in fs::read_dir(&key.dir).into_iter().flatten().flatten() {
             let p = e.path();
             if let Some((k, i)) = split(&p)
                 && k == key
                 && e.file_type().is_ok_and(|f| f.is_file())
             {
-                entries.insert(i, p);
+                entries.entry(i).or_insert(p);
                 if entries.len() > 500000 {
                     return Err("序列超过 50 万帧，请分段打开".into());
                 }
             }
         }
+        let sorted: Vec<_> = entries.keys().map(|&i| (i, 0)).collect();
+        let mut range = n..=n;
+        key.runs(&sorted, |run| {
+            let candidate = run[0].0..=run.last().unwrap().0;
+            if candidate.contains(&n)
+                && !key.incompatible([
+                    &entries[&run[0].0],
+                    &entries[&run[1].0],
+                    &entries[candidate.end()],
+                    &file,
+                ])
+            {
+                range = candidate;
+            }
+        });
+        entries.retain(|index, _| range.contains(index));
     } else {
         entries.insert(0, file);
     }
@@ -558,6 +694,75 @@ mod tests {
         .map(PathBuf::from);
         assert_eq!(group(f.clone().into_iter(), true).len(), 4);
         assert_eq!(group(f.into_iter(), false).len(), 6);
+    }
+    #[test]
+    fn cache_files_stay_independent_and_groups_preserve_outliers() {
+        let mut files: Vec<_> = (0..5000u64)
+            .map(|i| PathBuf::from(format!("asset-{:08}.png", 30000000 + i * 113)))
+            .collect();
+        files.extend(
+            [
+                "wxid_0001.png",
+                "wxid_0002.png",
+                "wxid_0003.png",
+                "20260102.png",
+                "20260103.png",
+                "20260104.png",
+                "chat(1).jpg",
+                "chat(2).jpg",
+                "scene.1001.exr",
+                "scene.1002.exr",
+                "scene.1004.exr",
+                "scene.9001.exr",
+            ]
+            .map(PathBuf::from),
+        );
+        let output = group(files.into_iter(), true);
+        assert_eq!(output.len(), 5010);
+        assert!(output.ends_with(&[
+            PathBuf::from("scene.1001.exr"),
+            PathBuf::from("scene.9001.exr")
+        ]));
+    }
+    #[test]
+    fn opening_sparse_cache_preserves_selected_image() {
+        let dir = std::env::temp_dir().join(format!(
+            "pv-cache-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let names = ["a.00000001.png", "a.00000002.png", "a.88621301.png"].map(|s| dir.join(s));
+        for file in &names {
+            fs::write(file, []).unwrap();
+        }
+        for mode in 0..=2 {
+            let mut cfg = prefs::Prefs::default();
+            cfg[prefs::img_gap] = mode;
+            let seq = build(names[2].clone(), cfg).unwrap();
+            assert_eq!(seq.files, &names[2..]);
+            assert_eq!(seq.gaps, 0);
+        }
+        for (index, file) in names[..2].iter().enumerate() {
+            let mut header = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+            header.extend((640 + index as u32).to_be_bytes());
+            header.extend(360u32.to_be_bytes());
+            fs::write(file, header).unwrap();
+        }
+        assert_eq!(group(names.clone().into_iter(), true), names);
+        assert_eq!(
+            build(names[1].clone(), prefs::Prefs::default())
+                .unwrap()
+                .files,
+            &names[1..2]
+        );
+        for file in names {
+            fs::remove_file(file).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
     }
 }
 

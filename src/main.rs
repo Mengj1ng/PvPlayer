@@ -168,7 +168,7 @@ struct App {
     qc: review_tools::Quality,
     pan: review_tools::Pan,
     jobs: (
-        std::sync::mpsc::Sender<String>,
+        Arc<std::sync::mpsc::Sender<String>>,
         std::sync::mpsc::Receiver<String>,
     ),
     displays: displays::Displays,
@@ -343,11 +343,12 @@ impl App {
                 }
             }
         });
+        let (tx, rx) = std::sync::mpsc::channel();
         let mut app = Self {
             life: Default::default(),
             qc: Default::default(),
             pan: Default::default(),
-            jobs: std::sync::mpsc::channel(),
+            jobs: (Arc::new(tx), rx),
             displays: Default::default(),
             compare: None,
             input: None,
@@ -503,6 +504,16 @@ impl App {
             InvalidateRect(self.win, null(), 0);
         }
     }
+    fn marquee_region(&self) -> Option<RECT> {
+        let R(x, y, w, h) = self.v.scroll_title()?;
+        let f = |n| (n as f32 * self.v.scale).round() as i32;
+        Some(RECT {
+            left: f(x),
+            top: f(y),
+            right: f(x + w),
+            bottom: f(y + h),
+        })
+    }
     fn refresh_drag(&self) {
         let Some((top, _)) = self.v.transport_update() else {
             return self.refresh();
@@ -520,7 +531,7 @@ impl App {
             let target = BeginPaint(self.win, &mut ps);
             let mut r = RECT::default();
             GetClientRect(self.win, &mut r);
-            if r.right > 0 && r.bottom > 0 {
+            if self.life.idle.is_none() && r.right > 0 && r.bottom > 0 {
                 let size = (r.right, r.bottom);
                 let reusable = self
                     .back_buffer
@@ -531,6 +542,15 @@ impl App {
                 }
                 let c = self.back_buffer.as_ref().unwrap();
                 if reusable
+                    && self.marquee_region().is_some_and(|r| {
+                        ps.rcPaint.left >= r.left
+                            && ps.rcPaint.top >= r.top
+                            && ps.rcPaint.right <= r.right
+                            && ps.rcPaint.bottom <= r.bottom
+                    })
+                {
+                    self.v.paint_scroll_title(c);
+                } else if reusable
                     && let Some((top, n)) = self.v.transport_update()
                     && ps.rcPaint.top >= top
                 {
@@ -843,6 +863,7 @@ impl App {
         self.woken.store(false, Ordering::Relaxed);
         if let Some(t) = self.life.idle {
             self.session.poll();
+            self.cool_renderer();
             if self.prefs[prefs::warm] == 1 && t.elapsed().as_secs() >= 300 {
                 unsafe {
                     PostQuitMessage(0);
@@ -854,6 +875,7 @@ impl App {
         self.watch();
         dirty |= self.qc_tick();
         dirty |= self.report_tick();
+        dirty |= self.live_filter();
         dirty |= self.search_tick();
         if let Ok(msg) = self.jobs.1.try_recv() {
             self.session.notice = Some(msg);
@@ -1052,7 +1074,9 @@ impl App {
             dirty = true;
         }
         self.layout();
-        if self.v.edit_note.is_some() && (sliding || old_banner != self.v.banner) {
+        if (self.v.edit_note.is_some() || self.v.search_active)
+            && (sliding || old_banner != self.v.banner)
+        {
             self.layout_input();
         }
         let chart_changed = self.scopes_tick();
@@ -1060,7 +1084,14 @@ impl App {
         self.update_preview();
         let drop_entering = self.drop_fade.step(self.popup_win, self.v.motion);
         let meters_entering = self.displays.animate_tools(self.v.motion);
-        let interval = if self.session.fading()
+        let marquee = self.marquee_region();
+        if !dirty && let Some(r) = marquee {
+            unsafe {
+                InvalidateRect(self.win, &r, 0);
+            }
+        }
+        let interval = if marquee.is_some()
+            || self.session.fading()
             || drop_entering
             || meters_entering
             || self.popup.is_some()
@@ -1078,6 +1109,8 @@ impl App {
             || self.v.drag != Blank
         {
             16
+        } else if self.v.search_active {
+            48
         } else if self.displays.scopes.open {
             if self.session.st.pause { 48 } else { 16 }
         } else if self.session.strip_enabled && self.session.strip.busy() {
@@ -2362,7 +2395,11 @@ impl App {
                 SetCursor(LoadCursorW(null_mut(), IDC_ARROW));
             }
         }
-        if self.v.full && self.v.drag == Blank && self.v.edit_note.is_none() {
+        if self.v.full
+            && self.v.drag == Blank
+            && self.v.edit_note.is_none()
+            && !self.v.search_active
+        {
             let y = self.v.mouse.1;
             let top = (0..if self.v.topbar { 46 } else { 6 }).contains(&y);
             let bottom =
@@ -2462,6 +2499,9 @@ impl App {
                     return Some(0);
                 }
                 lifecycle::RESTORE => {
+                    if self.yield_cold_window() {
+                        return Some(0);
+                    }
                     if self.life.idle.is_some() {
                         self.wake_window();
                         return Some(1);
@@ -2618,6 +2658,7 @@ impl App {
                     self.receive(paths, client, pt);
                     self.refresh();
                 }
+                WM_RBUTTONUP if self.leave_annotation_tool() => (),
                 WM_RBUTTONUP | WM_NCRBUTTONUP => self.action(Menu),
                 WM_MOUSEMOVE => {
                     // Moving a child video HWND can synthesize WM_MOUSEMOVE at a stationary pointer.
@@ -2670,12 +2711,22 @@ impl App {
                     if self.input.is_some() {
                         self.mouse(l, w, false);
                         let to = self.v.hit();
+                        let search = self.v.search_active;
                         self.end_input(true);
                         // Never replay a destructive click after the edited list reflows.
                         if matches!(
                             to,
-                            Tab(_) | Hide | Play | EditNote(_) | NoteRow(_) | WriteNotes
-                        ) {
+                            Tab(_)
+                                | Hide
+                                | Play
+                                | EditNote(_)
+                                | NoteRow(_)
+                                | WriteNotes
+                                | Pen(_)
+                                | PenColor(_)
+                        ) || (search
+                            && matches!(to,Pick(i) if i<self.session.queue.len() && (self.v.query.is_empty() || self.v.matches.contains(&i))))
+                        {
                             self.action(to);
                         }
                         return Some(0);
@@ -2895,6 +2946,14 @@ fn run(verify_startup: bool) -> Result<(), String> {
     unsafe {
         let mut args = std::env::args_os().skip(1).peekable();
         let background = args.next_if(|v| v == "--background").is_some();
+        let resident = if background {
+            let Some(slot) = lifecycle::Resident::reserve() else {
+                return Ok(());
+            };
+            Some(slot)
+        } else {
+            None
+        };
         // Test and portable launches can opt out of an older tray instance.
         let independent = !background && args.next_if(|v| v == "--new-window").is_some();
         let files: Vec<_> = args
@@ -2946,7 +3005,8 @@ fn run(verify_startup: bool) -> Result<(), String> {
             return Err(std::io::Error::last_os_error().to_string());
         }
         input::playback_keys(win);
-        let mut a = App::create(win, files.is_empty())?;
+        let mut a = App::create(win, files.is_empty() && !background)?;
+        a.life.resident = resident;
         // Exercise the same release-only imports, window creation and libmpv
         // initialization as a real launch. Never reuse or wake another instance.
         if verify_startup {

@@ -17,6 +17,15 @@ pub struct Input {
     font: HFONT,
     pub field: Field,
     pub generation: u64,
+    prior_filter: String,
+    pending_filter: Option<(String, Instant)>,
+}
+impl Input {
+    fn value(&self) -> String {
+        let mut buf = [0u16; 4096];
+        let n = unsafe { GetWindowTextW(self.hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+        String::from_utf16_lossy(&buf[..n as usize])
+    }
 }
 impl Drop for Input {
     fn drop(&mut self) {
@@ -77,18 +86,19 @@ fn annotation_result(result: std::io::Result<()>, remember: bool) -> String {
 }
 impl App {
     pub fn begin_input(&mut self, field: Field) {
-        if !self.session.ready {
+        let search = matches!(field, Field::Search);
+        if !self.session.ready && !(search && !self.session.queue.is_empty()) {
             return;
         }
-        if !matches!(field, Field::Search) {
+        if !search {
             self.session.m.set("pause", &Value::Flag(true));
         }
         let note = match field {
             Field::Note(f) | Field::Boxed(f, _) | Field::Range(f, _) => Some(f),
             _ => None,
         };
-        if note.is_some() {
-            self.select_panel(Panel::Notes);
+        if note.is_some() || search {
+            self.select_panel(if search { Panel::Queue } else { Panel::Notes });
             self.layout();
             self.hide_preview();
         } else {
@@ -109,10 +119,7 @@ impl App {
                     .unwrap_or_default(),
                 String::new(),
             ),
-            Field::Search => (
-                self.v.query.clone(),
-                "播放列表搜索   名称 / 4K / 60fps / hevc   ·   留空清除".into(),
-            ),
+            Field::Search => (self.v.query.clone(), String::new()),
             Field::Offset => (
                 self.compare
                     .as_ref()
@@ -124,7 +131,7 @@ impl App {
             let ctrl = CreateWindowExW(
                 0,
                 wide("EDIT").as_ptr(),
-                wide(text).as_ptr(),
+                null(),
                 WS_CHILD | ES_AUTOHSCROLL as u32,
                 0,
                 0,
@@ -140,7 +147,14 @@ impl App {
                 return;
             }
             let font = CreateFontW(
-                -((if note.is_some() { 14. } else { 16. }) * self.v.scale).round() as i32,
+                -((if search {
+                    13.
+                } else if note.is_some() {
+                    14.
+                } else {
+                    16.
+                }) * self.v.scale)
+                    .round() as i32,
                 0,
                 0,
                 0,
@@ -165,28 +179,77 @@ impl App {
             if matches!(field, Field::Label(..)) {
                 SendMessageW(ctrl, windows_sys::Win32::UI::Controls::EM_LIMITTEXT, 120, 0);
             }
-            SendMessageW(ctrl, EM_SETSEL, 0, -1);
             self.v.edit_note = note;
-            self.v.input = note
-                .is_none()
-                .then_some((caption, matches!(field, Field::Label(..))));
+            self.v.search_active = search;
+            self.v.input =
+                (note.is_none() && !search).then_some((caption, matches!(field, Field::Label(..))));
             self.input = Some(Input {
                 hwnd: ctrl,
                 font,
                 field,
                 generation: self.session.generation,
+                prior_filter: self.v.query.clone(),
+                pending_filter: None,
             });
 
             self.layout_input();
+            // Initialise the edit buffer at its real width, not in a 1x1 control.
+            SetWindowTextW(ctrl, wide(&text).as_ptr());
             ShowWindow(ctrl, SW_SHOW);
             SetFocus(ctrl);
+            let end = GetWindowTextLengthW(ctrl) as usize;
+            SendMessageW(
+                ctrl,
+                EM_SETSEL,
+                if note.is_some() { end } else { 0 },
+                end as isize,
+            );
+            SendMessageW(ctrl, windows_sys::Win32::UI::Controls::EM_SCROLLCARET, 0, 0);
+            InvalidateRect(ctrl, null(), 0);
         }
         self.refresh();
+    }
+    pub fn live_filter(&mut self) -> bool {
+        let Some(input) = self
+            .input
+            .as_mut()
+            .filter(|i| matches!(i.field, Field::Search))
+        else {
+            return false;
+        };
+        if input.generation != self.session.generation || composing(input.hwnd) {
+            input.pending_filter = None;
+            return false;
+        }
+        let text = input.value();
+        if text.trim().to_lowercase() == self.v.query {
+            input.pending_filter = None;
+            return false;
+        }
+        if !text.is_empty() {
+            match &input.pending_filter {
+                Some((pending, at)) if pending == &text => {
+                    if at.elapsed() < Duration::from_millis(120) {
+                        return false;
+                    }
+                }
+                _ => {
+                    input.pending_filter = Some((text, Instant::now()));
+                    return false;
+                }
+            }
+        }
+        input.pending_filter = None;
+        self.filter_queue(text);
+        true
     }
     pub fn layout_input(&self) {
         if let Some(input) = &self.input {
             let f = |n: i32| (n as f32 * self.v.scale).round() as i32;
-            let (x, y, w) = if let Some(R(x, y, w, _)) = self.v.editor_box(&self.session) {
+            let (x, y, w) = if matches!(input.field, Field::Search) {
+                let R(x, y, w, _) = self.v.search_box();
+                (x + 10, y + 5, (w - 20).max(1))
+            } else if let Some(R(x, y, w, _)) = self.v.editor_box(&self.session) {
                 (x, y, w)
             } else if let Field::Label(_, point, _) = input.field {
                 let R(x, y, w, h) = self.v.viewport();
@@ -210,7 +273,13 @@ impl App {
                     f(x),
                     f(y),
                     f(w),
-                    f(if self.v.edit_note.is_some() { 24 } else { 28 }),
+                    f(if self.v.search_active {
+                        20
+                    } else if self.v.edit_note.is_some() {
+                        24
+                    } else {
+                        28
+                    }),
                     SWP_NOACTIVATE,
                 );
             }
@@ -222,10 +291,22 @@ impl App {
         };
         self.v.input = None;
         self.v.edit_note = None;
-        if commit && self.session.generation == input.generation {
-            let mut buf = [0u16; 4096];
-            let n = unsafe { GetWindowTextW(input.hwnd, buf.as_mut_ptr(), buf.len() as i32) };
-            let text = String::from_utf16_lossy(&buf[..n as usize]);
+        self.v.search_active = false;
+        if matches!(input.field, Field::Search) && self.session.generation == input.generation {
+            let query = if commit {
+                input.value()
+            } else {
+                input.prior_filter.clone()
+            };
+            if query.trim().to_lowercase() != self.v.query {
+                self.filter_queue(query);
+            }
+        }
+        if commit
+            && self.session.generation == input.generation
+            && !matches!(input.field, Field::Search)
+        {
+            let text = input.value();
             self.session.notice = Some(match input.field {
                 Field::Label(frame, p, ink) => {
                     let mut m = ink::Mark::new(ink::Tool::Text, ink, p);
@@ -239,10 +320,7 @@ impl App {
                         )
                     }
                 }
-                Field::Search => {
-                    self.filter_queue(text);
-                    "已更新列表筛选".into()
-                }
+                Field::Search => unreachable!(),
                 // Dismissing the editor without typing must not erase a drawing-only
                 // note, create a synthetic caption, or discard its redo stack.
                 Field::Note(frame)

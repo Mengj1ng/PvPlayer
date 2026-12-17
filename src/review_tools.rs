@@ -844,6 +844,29 @@ impl App {
             ink::Tool::Cursor
         }
     }
+    pub fn leave_annotation_tool(&mut self) -> bool {
+        if self.tool() == ink::Tool::Cursor && self.pan.mark.is_none() {
+            return false;
+        }
+        if matches!(
+            self.input.as_ref().map(|i| &i.field),
+            Some(input::Field::Label(..))
+        ) {
+            self.end_input(false);
+        }
+        self.pan.mark = None;
+        self.pan.deselect();
+        self.v.pen = ink::Tool::Cursor;
+        self.before_click = None;
+        unsafe {
+            if GetCapture() == self.win {
+                ReleaseCapture();
+            }
+            SetCursor(LoadCursorW(null_mut(), IDC_ARROW));
+        }
+        self.refresh();
+        true
+    }
     pub fn pan_event(&mut self, msg: u32, w: usize, l: isize) -> bool {
         if matches!(msg, WM_CANCELMODE | WM_CAPTURECHANGED | WM_KILLFOCUS) {
             self.pan.last = None;

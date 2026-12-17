@@ -223,7 +223,16 @@ fn review_tools(app: &mut App, dir: &std::path::Path) {
             app.event(WM_LBUTTONUP, 0, at(63, 58));
         }
     }
-    app.action(Pen(ink::Tool::Cursor));
+    let before_right = app.session.notes.items.clone();
+    app.event(WM_RBUTTONUP, 0, at(55, 55));
+    assert!(app.popup.is_none() && app.tool() == ink::Tool::Cursor);
+    app.action(Pen(ink::Tool::Arrow));
+    app.event(WM_LBUTTONDOWN, 1, at(33, 35));
+    app.event(WM_MOUSEMOVE, 1, at(44, 44));
+    app.event(WM_RBUTTONUP, 1, at(44, 44));
+    app.event(WM_LBUTTONUP, 0, at(48, 49));
+    assert!(app.popup.is_none() && app.tool() == ink::Tool::Cursor);
+    assert_eq!(before_right, app.session.notes.items);
     assert_eq!(app.annotations().unwrap().1.len(), 6);
     app.shortcut(90, false, true, false, false);
     assert_eq!(app.annotations().unwrap().1.len(), 5);
@@ -292,8 +301,40 @@ fn review_tools(app: &mut App, dir: &std::path::Path) {
     app.event(WM_LBUTTONDBLCLK, 1, l);
     assert_eq!(app.v.edit_note, Some(n.frame));
     assert!(app.v.input.is_none());
+    let editor = app.input.as_ref().unwrap().hwnd;
+    let mut original = [0u16; 256];
+    let used = unsafe { GetWindowTextW(editor, original.as_mut_ptr(), 256) };
+    assert_eq!(String::from_utf16_lossy(&original[..used as usize]), n.text);
+    let mut selection = [0u32; 2];
+    unsafe {
+        SendMessageW(
+            editor,
+            windows_sys::Win32::UI::Controls::EM_GETSEL,
+            selection.as_mut_ptr() as usize,
+            selection.as_mut_ptr().add(1) as isize,
+        );
+    }
+    assert_eq!(
+        selection, [used as u32; 2],
+        "reopening must not select and overwrite existing text"
+    );
     let field = app.v.editor_box(&app.session).unwrap();
     assert!(field.0 >= row.0 && field.1 >= row.1 && field.1 + field.3 <= row.1 + row.3);
+    unsafe {
+        SendMessageW(editor, WM_CHAR, '！' as usize, 0);
+    }
+    let len = unsafe { GetWindowTextW(editor, original.as_mut_ptr(), 256) };
+    assert_eq!(
+        String::from_utf16_lossy(&original[..len as usize]),
+        format!("{}！", n.text)
+    );
+    app.end_input(false);
+    assert_eq!(app.session.notes.items[0], n);
+    app.action(EditNote(n.frame));
+    assert_eq!(
+        unsafe { GetWindowTextLengthW(app.input.as_ref().unwrap().hwnd) },
+        used
+    );
     unsafe {
         SetWindowTextW(app.input.as_ref().unwrap().hwnd, wide("复核边缘").as_ptr());
     }
@@ -1471,6 +1512,14 @@ fn run_hidden(reference: Option<PathBuf>) {
         )
         .unwrap();
         eprintln!("create_us={}", create.elapsed().as_micros());
+        if std::env::var_os("PV_IDLE_PROBE").is_some() {
+            resident_cycles(&mut app);
+            app.shutdown();
+            drop(app);
+            DestroyWindow(hwnd);
+            GdiplusShutdown(token);
+            return;
+        }
         if std::env::var_os("PV_EDGE_TEST").is_some() {
             measure_edge(app);
             DestroyWindow(hwnd);
@@ -1860,9 +1909,47 @@ fn run_hidden(reference: Option<PathBuf>) {
                 .iter()
                 .any(|(r, a)| *a == Pick(0) && (30..=38).contains(&r.3))
         );
+        let row = rect(Pick(0));
+        let old_motion = app.v.motion;
+        app.v.motion = true;
+        app.v.mouse = row.mid();
+        app.v.hover_changed(Blank);
+        render(&mut app, "queue-hover");
+        assert!(app.v.marquee.is_some());
+        app.v.motion = old_motion;
         app.session.queue = original;
         app.session.title = title;
         app.v.tc_mode = 0;
+        app.v.mouse = (-1, -1);
+        render(&mut app, "queue");
+        app.v.mouse = app.v.hits.iter().find(|p| p.1 == Pick(0)).unwrap().0.mid();
+        app.v.hover_changed(Blank);
+        render(&mut app, "queue-short");
+        assert!(app.v.marquee.is_none());
+        do_click(&mut app, FilterQueue);
+        assert!(app.v.search_active && app.v.input.is_none());
+        let search = app.input.as_ref().unwrap().hwnd;
+        let mut bounds = RECT::default();
+        GetWindowRect(search, &mut bounds);
+        let mut origin = POINT {
+            x: bounds.left,
+            y: bounds.top,
+        };
+        ScreenToClient(app.win, &mut origin);
+        let box_rect = app.v.search_box();
+        assert!(box_rect.hit((
+            (origin.x as f32 / app.v.scale) as i32,
+            (origin.y as f32 / app.v.scale) as i32
+        )));
+        SetWindowTextW(search, wide("alpha").as_ptr());
+        wait_for(&mut app, |a| {
+            a.v.query == "alpha" && a.v.matches.contains(&0)
+        });
+        app.end_input(false);
+        assert!(app.v.query.is_empty() && !app.v.search_active);
+        app.shortcut(70, false, true, false, false);
+        assert!(app.v.search_active);
+        app.end_input(true);
         app.v.mouse = (-1, -1);
         render(&mut app, "queue");
         let mut files = wide(dir.join("h264-aac.mp4"));
@@ -2592,6 +2679,68 @@ fn stress_layout(app: &mut App, folder: PathBuf) {
     }
 }
 
+fn resident_cycles(a: &mut App) {
+    use windows_sys::Win32::System::{ProcessStatus::*, Threading::*};
+    let measure = || unsafe {
+        let mut m = PROCESS_MEMORY_COUNTERS_EX::default();
+        let size = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+        let proc = GetCurrentProcess();
+        assert_ne!(
+            GetProcessMemoryInfo(
+                proc,
+                (&mut m as *mut PROCESS_MEMORY_COUNTERS_EX).cast(),
+                size
+            ),
+            0
+        );
+        let mut handles = 0;
+        assert_ne!(GetProcessHandleCount(proc, &mut handles), 0);
+        (
+            m.PrivateUsage / 1048576,
+            m.WorkingSetSize / 1048576,
+            GetGuiResources(proc, GR_GDIOBJECTS),
+            handles,
+        )
+    };
+    let mut cfg = a.prefs;
+    cfg[prefs::pause] = 1;
+    cfg[prefs::strip] = 0;
+    cfg[prefs::remember] = 0;
+    a.apply_prefs(cfg, false);
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("samples");
+    let mut base = (0, 0, 0, 0);
+    for i in 0..16 {
+        let start = Instant::now();
+        a.wake_window();
+        a.session
+            .open(vec![dir.join(["alpha-4444.mov", "h264-aac.mp4"][i % 2])]);
+        wait_for(a, |p| {
+            p.session.ready && p.session.settled() && p.session.st.w > 0 && p.session.st.pause
+        });
+        let ms = start.elapsed().as_millis();
+        let playing = measure();
+        a.sleep_window();
+        assert!(a.life.idle.is_some());
+        assert!(!a.yield_cold_window());
+        if std::env::var_os("PV_IDLE_COLD").is_some() || i == 15 {
+            a.life.idle = Some(Instant::now() - Duration::from_secs(16));
+        }
+        let wait = Instant::now();
+        wait_for(a, |_| wait.elapsed().as_millis() >= 450);
+        let idle = measure();
+        eprintln!("IDLE {} wake_ms={ms} open={playing:?} idle={idle:?}", i + 1);
+        if i == 5 {
+            base = idle;
+        }
+        if i == 15 {
+            assert!(idle.0 <= base.0 + 48 && idle.2 <= base.2 + 8 && idle.3 <= base.3 + 12);
+            let job = a.jobs.0.clone();
+            assert!(!a.yield_cold_window());
+            drop(job);
+            assert!(a.yield_cold_window());
+        }
+    }
+}
 fn soak(a: &mut App, dir: &std::path::Path) {
     use windows_sys::Win32::System::{ProcessStatus::*, Threading::*};
     let measure = || unsafe {

@@ -68,15 +68,35 @@ struct Transfer {
 const MAGIC: usize = 0x50565037;
 pub fn reuse(paths: &[PathBuf], mode: usize) -> bool {
     unsafe {
-        let w = FindWindowW(wide("PvPlayer.Main.1").as_ptr(), std::ptr::null());
+        let class = wide("PvPlayer.Main.1");
+        let sleeping = wide(lifecycle::SLEEPING);
+        let mut w = null_mut();
+        // An unrelated visible window may be first in Z order. Keep the
+        // requested "new window" policy but reuse the idle host if present.
+        loop {
+            w = FindWindowExW(null_mut(), w, class.as_ptr(), std::ptr::null());
+            if w.is_null()
+                || !GetPropW(w, sleeping.as_ptr()).is_null()
+                || (!paths.is_empty() && mode != 0 && IsWindowVisible(w) != 0)
+            {
+                break;
+            }
+        }
         if w.is_null() {
             return false;
         }
         if paths.is_empty() {
-            return IsWindowVisible(w) == 0 && SendMessageW(w, lifecycle::RESTORE, 0, 0) == 1;
-        }
-        if mode == 0 && IsWindowVisible(w) != 0 {
-            return false;
+            let mut ok = 0;
+            SendMessageTimeoutW(
+                w,
+                lifecycle::RESTORE,
+                0,
+                0,
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                1000,
+                &mut ok,
+            );
+            return ok == 1;
         }
         let data = paths
             .iter()
@@ -131,6 +151,9 @@ pub unsafe fn accept(l: isize, app: &mut App) -> isize {
                 && p.is_file()
         })
     {
+        return 0;
+    }
+    if app.yield_cold_window() {
         return 0;
     }
     app.wake_window();

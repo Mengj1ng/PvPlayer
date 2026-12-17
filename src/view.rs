@@ -144,9 +144,47 @@ pub enum Panel {
     Quality,
     Notes,
 }
+pub(crate) struct Marquee {
+    index: usize,
+    rect: R,
+    text: String,
+    width: i32,
+    fg: u32,
+    bg: u32,
+    since: Instant,
+}
+impl Marquee {
+    fn offset(width: i32, seconds: f32) -> i32 {
+        let period = width + 32;
+        let cycle = seconds % (period as f32 / 44. + 0.8);
+        ((cycle - 0.8).max(0.) * 44.).round() as i32
+    }
+    fn draw(&self, c: &Canvas, clear: bool) {
+        let R(x, y, w, h) = self.rect;
+        let shift = Self::offset(self.width, self.since.elapsed().as_secs_f32());
+        c.with_clip(self.rect, || {
+            if clear {
+                c.rect(self.rect, self.bg);
+            }
+            for start in [x - shift, x - shift + self.width + 32] {
+                if start < x + w && start + self.width > x {
+                    c.raw_text(
+                        R(start, y, self.width + 4, h),
+                        &self.text,
+                        MONO,
+                        self.fg,
+                        false,
+                    );
+                }
+            }
+        });
+    }
+}
 #[derive(Default)]
 pub struct View {
     pub edit_note: Option<u64>,
+    pub search_active: bool,
+    pub(crate) marquee: Option<Marquee>,
     pub hide_ink: bool,
     pub topbar: bool,
     pub bottom: bool,
@@ -256,6 +294,24 @@ impl View {
             }
         }
     }
+    pub fn search_box(&self) -> R {
+        let R(_, top, vw, _) = self.viewport();
+        R(vw + 12, top + 52, (self.side() - 24).max(1), 30)
+    }
+    pub fn scroll_title(&self) -> Option<R> {
+        let title = self.marquee.as_ref()?;
+        (self.motion
+            && self.panel == Panel::Queue
+            && self.hover.is_some()
+            && self.hit() == Action::Pick(title.index)
+            && title.since.elapsed().as_millis() >= 800)
+            .then_some(title.rect)
+    }
+    pub fn paint_scroll_title(&self, c: &Canvas) {
+        if let Some(title) = &self.marquee {
+            title.draw(c, true);
+        }
+    }
     pub fn controls(&mut self, hide: bool) -> bool {
         let target = if hide { 1. } else { 0. };
         let prev = self.slide;
@@ -347,6 +403,7 @@ impl View {
     }
     // Preserve the current intensity when reversing across adjacent buttons.
     pub(crate) fn hover_changed(&mut self, old: Action) {
+        self.marquee = None;
         let current = self.hit();
         let back = self.afterglow(current);
         self.last_hot = self.motion.then(|| (old, self.reveal, Instant::now()));
@@ -497,6 +554,7 @@ impl View {
         qc: &mut crate::review_tools::Quality,
     ) {
         self.hits.clear();
+        let previous_title = self.marquee.take();
         let (w, h) = (self.w, self.h);
         let area = self.viewport();
         let R(_, top, vw, vh) = area;
@@ -853,7 +911,7 @@ impl View {
                 }
                 let items = s.queue.items();
                 let text_w = sw - 72;
-                let search = R(vw + 12, top + 52, sw - 24, 30);
+                let search = self.search_box();
                 self.hits.push((search, FilterQueue));
                 c.round(search, 7, c.p.layer);
                 let full = self.query.is_empty();
@@ -864,7 +922,7 @@ impl View {
                 };
                 let badge_w = c.text_width(&badge, 12, true) + XS;
                 let field = R(vw + 22, top + 52, (sw - 44 - badge_w - SM).max(1), 30);
-                if full {
+                if full && !self.search_active {
                     let helper = crate::locale::tr("搜索名称、分辨率、帧率、编码");
                     let placeholder = if c.text_width(&helper, 12, false) <= field.2 {
                         helper
@@ -873,8 +931,10 @@ impl View {
                     };
                     c.raw_text(field, &placeholder, 12, c.p.dim, false);
                 } else {
-                    c.raw_text(field, &self.query, 12, c.p.ink, false);
-                    if self.matches.is_empty() && !items.is_empty() {
+                    if !self.search_active {
+                        c.raw_text(field, &self.query, 12, c.p.ink, false);
+                    }
+                    if !full && self.matches.is_empty() && !items.is_empty() {
                         c.text(
                             R(vw + SM, top + 96, sw - 2 * SM, 34),
                             "没有匹配的文件",
@@ -884,13 +944,15 @@ impl View {
                         );
                     }
                 }
-                c.mono(
-                    R(w - 22 - badge_w, top + 52, badge_w, 30),
-                    &badge,
-                    12,
-                    c.p.dim,
-                    true,
-                );
+                if !self.search_active {
+                    c.mono(
+                        R(w - 22 - badge_w, top + 52, badge_w, 30),
+                        &badge,
+                        12,
+                        c.p.dim,
+                        true,
+                    );
+                }
                 let count = self.queue_count(items.len());
                 let available = (vh - 93).max(1);
                 let row_h = |_: usize| 38;
@@ -927,12 +989,36 @@ impl View {
                         if active { c.p.accent } else { c.p.dim },
                         true,
                     );
-                    c.name(
-                        R(vw + 52, y + XS, text_w, height - 2 * XS - XXS),
-                        &p.file_name().unwrap_or_default().to_string_lossy(),
-                        MONO,
-                        col,
-                    );
+                    let name = p.file_name().unwrap_or_default().to_string_lossy();
+                    let rect = R(vw + 52, y + XS, text_w, height - 2 * XS - XXS);
+                    if self.motion
+                        && self.hover.is_some()
+                        && R(vw + SM, y, sw - LG, height - XXS).hit(self.mouse)
+                        && let width = c.text_width(&name, MONO, false)
+                        && width > text_w
+                    {
+                        let since = previous_title
+                            .as_ref()
+                            .filter(|a| a.index == i && a.rect == rect && a.text == name)
+                            .map_or_else(Instant::now, |a| a.since);
+                        let title = Marquee {
+                            index: i,
+                            rect,
+                            text: name.into_owned(),
+                            width,
+                            fg: col,
+                            since,
+                            bg: if active {
+                                blend(c.p.active, c.p.accent, 0.10)
+                            } else {
+                                c.p.hot
+                            },
+                        };
+                        title.draw(c, false);
+                        self.marquee = Some(title);
+                    } else {
+                        c.name(rect, &name, MONO, col);
+                    }
                     y += height;
                     visible += 1;
                 }

@@ -9,5 +9,5 @@ static class Payload {
     public const string Version="$Version", Sha="$hash", Formats="$($Formats -join ',')";
 }
 "@)
-& "$fx\csc.exe" /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ "/out:$Setup" "/r:$fx\WPF\WindowsBase.dll" "/r:$fx\WPF\PresentationCore.dll" "/r:$fx\WPF\PresentationFramework.dll" "/r:$fx\System.Xaml.dll" "/win32icon:$PSScriptRoot\..\assets\PvPlayer.ico" "/resource:$Msi,PvPlayer.msi" "/resource:$PSScriptRoot\Setup.xaml,Setup.xaml" "$PSScriptRoot\Flow.cs" "$PSScriptRoot\Folder.cs" "$PSScriptRoot\Setup.cs" "$PSScriptRoot\PlayerDialog.cs" "$Target\PvPayload.cs"
+& "$fx\csc.exe" /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ "/out:$Setup" "/r:$fx\WPF\WindowsBase.dll" "/r:$fx\WPF\PresentationCore.dll" "/r:$fx\WPF\PresentationFramework.dll" "/r:$fx\System.Xaml.dll" "/win32icon:$PSScriptRoot\..\assets\PvPlayer.ico" "/resource:$Msi,PvPlayer.msi" "/resource:$PSScriptRoot\..\assets\PvPlayer.ico,Logo.ico" "/r:$fx\System.Drawing.dll" "/resource:$PSScriptRoot\Setup.xaml,Setup.xaml" "$PSScriptRoot\Flow.cs" "$PSScriptRoot\Folder.cs" "$PSScriptRoot\Setup.cs" "$PSScriptRoot\PlayerDialog.cs" "$Target\PvPayload.cs"
 if($LASTEXITCODE){throw 'Setup compiler failed'}
