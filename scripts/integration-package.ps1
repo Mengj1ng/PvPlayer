@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$OutDir)
+param([Parameter(Mandatory)][string]$OutDir,[switch]$TestTransfers)
 $ErrorActionPreference='Stop'
 $dest=(Get-Item -LiteralPath $OutDir).FullName
 $code=Get-Content "$PSScriptRoot\../src/app/media_ext.rs" -Raw
@@ -12,6 +12,17 @@ foreach($ext in $extensions) {
 }
 $compiler="$env:SystemRoot/Microsoft.NET/Framework64/v4.0.30319/csc.exe"
 $fx=Split-Path -Parent $compiler
-& $compiler /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ /r:System.Web.Extensions.dll "/r:$fx\WPF\WindowsBase.dll" "/r:$fx\WPF\PresentationCore.dll" "/r:$fx\WPF\PresentationFramework.dll" "/r:$fx\System.Xaml.dll" "/win32icon:$PSScriptRoot\..\assets\PvPlayer.ico" "/out:$dest\PvIntegration.exe" "$PSScriptRoot\Integration.cs" "$PSScriptRoot\PlayerDialog.cs"
+$sources=@("$PSScriptRoot\Integration.cs","$PSScriptRoot\Transfer.cs","$PSScriptRoot\PlayerDialog.cs")
+$refs=@('/r:System.Web.Extensions.dll',"/r:$fx\WPF\WindowsBase.dll","/r:$fx\WPF\PresentationCore.dll","/r:$fx\WPF\PresentationFramework.dll","/r:$fx\System.Xaml.dll")
+& $compiler /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ @refs "/win32icon:$PSScriptRoot\..\assets\PvPlayer.ico" "/out:$dest\PvIntegration.exe" @sources
 if($LASTEXITCODE){throw 'Integration build failed'}
+if($TestTransfers){
+    $target=(& cargo metadata --manifest-path "$PSScriptRoot/../Cargo.toml" --offline --no-deps --format-version 1 --locked | ConvertFrom-Json).target_directory
+    if(!$target){throw 'Missing target directory'}
+    $test=Join-Path $target 'TransferTests.exe'
+    & $compiler /nologo /codepage:65001 /target:exe /main:TransferTests /platform:x64 /optimize+ @refs "/out:$test" @sources "$PSScriptRoot\..\tests\TransferTests.cs"
+    if($LASTEXITCODE){throw 'Transfer test build failed'}
+    & $test
+    if($LASTEXITCODE){throw 'Transfer regression failed'}
+}
 $extensions|Set-Content "$dest\icons/formats.txt" -Encoding ascii

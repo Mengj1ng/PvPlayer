@@ -156,17 +156,95 @@ const UNREACHABLE: &str = "无法连接 GitHub";
 const TIMEOUT: &str = "连接超时";
 const LIMITED: &str = "检查次数受限，请稍后重试";
 const SERVICE: &str = "GitHub 暂时不可用";
+#[derive(Clone, Copy, Debug)]
+enum Phase {
+    Connect,
+    Receiving(u64),
+    Retry(u64),
+    Verify,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct Progress {
+    done: u64,
+    total: u64,
+    phase: Phase,
+    at: Instant,
+}
+impl Progress {
+    pub fn parse(line: &str) -> Option<Self> {
+        let mut fields = line.split_ascii_whitespace();
+        let kind = fields.next()?;
+        let done = fields.next()?.parse().ok()?;
+        let total = fields.next()?.parse().ok()?;
+        if total == 0 || total > 1 << 30 || done > total {
+            return None;
+        }
+        let phase = match kind {
+            "connect" => Phase::Connect,
+            "progress" => Phase::Receiving(fields.next()?.parse().ok()?),
+            "verify" if done == total => Phase::Verify,
+            "retry" => Phase::Retry(
+                fields
+                    .next()?
+                    .parse()
+                    .ok()
+                    .filter(|v| (1..=3).contains(v))?,
+            ),
+            _ => return None,
+        };
+        fields.next().is_none().then(|| Self {
+            done,
+            total,
+            phase,
+            at: Instant::now(),
+        })
+    }
+    pub fn fraction(self) -> f32 {
+        self.done as f32 / self.total as f32
+    }
+    pub fn volume(self) -> String {
+        format!(
+            "{:.1} / {:.1} MiB",
+            self.done as f64 / 1048576.,
+            self.total as f64 / 1048576.
+        )
+    }
+    pub fn detail(self) -> String {
+        let rate = match self.phase {
+            Phase::Connect => locale::tr("正在连接").into_owned(),
+            Phase::Verify => locale::tr("正在校验").into_owned(),
+            Phase::Retry(n) => format!("{} {n}/3", locale::tr("重试中")),
+            Phase::Receiving(_) if self.at.elapsed() >= Duration::from_secs(3) => {
+                locale::tr("等待网络").into_owned()
+            }
+            Phase::Receiving(0) => "— KiB/s".to_owned(),
+            Phase::Receiving(v) if v < 1024 => format!("{v} B/s"),
+            Phase::Receiving(v) if v < 1048576 => format!("{:.1} KiB/s", v as f64 / 1024.),
+            Phase::Receiving(v) => format!("{:.1} MiB/s", v as f64 / 1048576.),
+        };
+        format!("{}%   ·   {rate}", self.done * 100 / self.total)
+    }
+}
 #[derive(Clone, Default)]
 pub struct UpdateState {
     pub status: Option<String>,
     pub latest: Option<String>,
+    pub progress: Option<Progress>,
 }
 static STATE: std::sync::Mutex<UpdateState> = std::sync::Mutex::new(UpdateState {
     status: None,
     latest: None,
+    progress: None,
 });
 pub fn snapshot() -> UpdateState {
     STATE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+#[cfg(test)]
+pub fn with_sample_progress(draw: impl FnOnce()) {
+    let saved = snapshot();
+    STATE.lock().unwrap().progress = Progress::parse("progress 84279214 147275264 475648");
+    draw();
+    *STATE.lock().unwrap() = saved;
 }
 impl UpdateState {
     fn begin(&mut self) -> bool {
@@ -174,10 +252,14 @@ impl UpdateState {
             return false;
         }
         self.latest = None;
+        self.progress = None;
         self.status = Some(CHECKING.into());
         true
     }
     pub fn about_text(&self) -> String {
+        if let Some(progress) = self.progress {
+            return format!("{}    {}", progress.volume(), progress.detail());
+        }
         if let Some(tag) = &self.latest {
             return format!("{}  {tag}   ›", locale::tr("发现新版本"));
         }
@@ -194,7 +276,11 @@ impl UpdateState {
     }
 }
 pub fn update_status() -> Option<String> {
-    snapshot().status
+    let state = snapshot();
+    if state.progress.is_some() {
+        return Some(state.about_text());
+    }
+    state.status
 }
 fn run_updater(
     exe: &std::path::Path,
@@ -210,9 +296,21 @@ fn run_updater(
         .creation_flags(0x08000000)
         .spawn()
         .map_err(|_| FAILED)?;
-    // DNS and proxy discovery can outlive the HTTP timeout. Only bound the
-    // metadata helper here; a download owns a partial file and cleans it up.
-    if !download {
+    // Drain the helper pipe during downloads so progress cannot block the writer.
+    // Keep network reads and process waits off the UI thread.
+    let mut final_line = None;
+    if download {
+        use std::io::{BufRead, BufReader};
+        let pipe = child.stdout.take().ok_or(FAILED)?;
+        for line in BufReader::new(pipe).lines() {
+            let line = line.map_err(|_| FAILED)?;
+            if let Some(progress) = Progress::parse(&line) {
+                STATE.lock().map_err(|_| FAILED)?.progress = Some(progress);
+            } else {
+                final_line = Some(line);
+            }
+        }
+    } else {
         let started = Instant::now();
         while child.try_wait().map_err(|_| FAILED)?.is_none() {
             if started.elapsed() >= Duration::from_secs(12) {
@@ -225,6 +323,7 @@ fn run_updater(
     }
     let result = child.wait_with_output().map_err(|_| FAILED)?;
     match result.status.code() {
+        Some(0) if download => final_line.ok_or(FAILED),
         Some(0) => Ok(String::from_utf8(result.stdout)
             .map_err(|_| FAILED)?
             .trim()
@@ -234,6 +333,31 @@ fn run_updater(
         Some(4) => Err(LIMITED),
         Some(5) => Err(SERVICE),
         _ => Err(FAILED),
+    }
+}
+#[test]
+fn download_progress_updates_speed_and_rejects_invalid_ranges() {
+    let mut p = Progress::parse("progress 524288 1048576 2097152").unwrap();
+    assert_eq!(p.fraction(), 0.5);
+    assert_eq!(p.volume(), "0.5 / 1.0 MiB");
+    assert!(p.detail().contains("2.0 MiB/s"));
+    p.at -= Duration::from_secs(4);
+    assert!(!p.detail().contains("MiB/s"));
+    assert!(
+        Progress::parse("retry 10 42 2")
+            .unwrap()
+            .detail()
+            .ends_with("2/3")
+    );
+    for line in [
+        "progress 1 0 1",
+        "progress 7 6 88",
+        "verify 2 3",
+        "retry 1 2 8",
+        "connect 0 2 2",
+        "current",
+    ] {
+        assert!(Progress::parse(line).is_none());
     }
 }
 fn describe(state: &mut UpdateState, status: &str, download: bool, manual: bool) -> Option<String> {

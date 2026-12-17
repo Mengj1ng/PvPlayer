@@ -784,6 +784,11 @@ RGB 分量	RGB parade	RGB パレード	RGB 퍼레이드
 从 GitHub 下载并校验 SHA-256	Verify SHA-256 from GitHub	GitHub から取得し SHA-256 を検証	GitHub 다운로드 및 SHA-256 검증
 检查并下载	Check and download	確認と取得	확인 후 다운로드
 正在后台检查更新	Checking for updates	バックグラウンドで更新を確認中	업데이트 확인 중
+正在下载	Downloading	ダウンロード中	다운로드 중
+正在连接	Connecting	接続中	연결 중
+正在校验	Verifying	検証中	검증 중
+重试中	Retrying	再試行中	다시 시도 중
+等待网络	Waiting for network	通信待ち	네트워크 대기 중
 已是最新版本	Up to date	最新バージョンです	최신 버전입니다
 更新包已校验	Installer verified	インストーラーを検証済み	설치 파일 검증 완료
 更新检查或校验失败	Could not check or verify update	更新の確認または検証に失敗	업데이트 확인 또는 검증 실패

@@ -5,7 +5,6 @@ using System.Linq;
 using System.Text;
 using System.Net;
 using System.Diagnostics;
-using System.Security.Cryptography;
 using System.Web.Script.Serialization;
 using Microsoft.Win32;
 using System.Collections.Generic;
@@ -63,7 +62,6 @@ class Integration {
     public class Asset{public string name,state,browser_download_url,digest;public long size;}
     public class Release{public bool draft,prerelease;public string tag_name;public Asset[] assets;}
     #pragma warning restore 0649
-    static string Hash(string p){using(var s=File.OpenRead(p))using(var h=SHA256.Create())return BitConverter.ToString(h.ComputeHash(s)).Replace("-","").ToLowerInvariant();}
     sealed class ReleaseClient:WebClient{
         // A proxy may accept the TLS tunnel request and never answer, before
         // HttpWebRequest starts its own read timeout. Bound that phase too.
@@ -82,7 +80,7 @@ class Integration {
             return request;
         }
     }
-    static string Check(string current,bool download){
+    internal static string Check(string current,bool download,string folder,Action<string> report){
         ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
         using(var web=new ReleaseClient()){
             web.Headers[HttpRequestHeader.UserAgent]="PvPlayer/"+current;
@@ -96,21 +94,24 @@ class Integration {
             var a=r.assets.Single(x=>x.name==name);
             if(a.state!="uploaded"||a.size<=0||a.size>1073741824||a.browser_download_url!="https://github.com/Mengj1ng/PvPlayer/releases/download/"+tag+"/"+name||
             !System.Text.RegularExpressions.Regex.IsMatch(a.digest,@"\Asha256:[a-f0-9]{64}\z"))throw new InvalidDataException();
-            var folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PvPlayer","Updates");
             Directory.CreateDirectory(folder);
             string target=Path.Combine(folder,name);
-            if(!File.Exists(target)){
-                var temp=target+"."+Guid.NewGuid().ToString("N")+".part";
-                try{
-                    using(var s=web.Connect(()=>web.OpenRead(a.browser_download_url),30000))using(var output=File.Open(temp,FileMode.CreateNew)){
-                        var buffer=new byte[65536];int n;
-                        while((n=s.Read(buffer,0,buffer.Length))>0){if(output.Length+n>a.size)throw new InvalidDataException();output.Write(buffer,0,n);}
-                    }
-                    if(new FileInfo(temp).Length!=a.size||"sha256:"+Hash(temp)!=a.digest)throw new InvalidDataException();
-                    File.Move(temp,target);
-                }finally{if(File.Exists(temp))File.Delete(temp);}
-            }
-            if(new FileInfo(target).Length!=a.size||"sha256:"+Hash(target)!=a.digest)throw new InvalidDataException();
+            Transfer.Get(target,a.size,a.digest,offset=>{
+                var request=(HttpWebRequest)WebRequest.Create(a.browser_download_url);
+                request.Timeout=30000;
+                request.ReadWriteTimeout=30000;
+                request.UserAgent="PvPlayer/"+current;
+                if(offset>0)request.AddRange(offset);
+                var response=web.Connect(()=>(HttpWebResponse)request.GetResponse(),30000);
+                if(response.ResponseUri.Scheme!=Uri.UriSchemeHttps){
+                    response.Close();
+                    throw new InvalidDataException("Invalid release redirect");
+                }
+                return new Transfer.Reply {
+                    Body=response.GetResponseStream(), Status=(int)response.StatusCode,
+                    Range=response.Headers["Content-Range"], Length=response.ContentLength
+                };
+            },report,System.Threading.Thread.Sleep);
             return "ready "+tag;
         }
     }
@@ -118,8 +119,12 @@ class Integration {
         try{
             if(args.Length==2&&(args[0]=="check"||args[0]=="download")){
                 try{
-                    var text=Encoding.UTF8.GetBytes(Check(args[1],args[0]=="download"));
-                    Console.OpenStandardOutput().Write(text,0,text.Length);return 0;
+                    var folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PvPlayer","Updates");
+                    using(var output=new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false))){
+                        output.AutoFlush=true;
+                        output.WriteLine(Check(args[1],args[0]=="download",folder,output.WriteLine));
+                    }
+                    return 0;
                 }catch(WebException ex){
                     using(var response=ex.Response as HttpWebResponse){
                         if(response!=null){

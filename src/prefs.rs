@@ -8,6 +8,14 @@ pub const ABOUT: usize = 13;
 const WIDTH: i32 = 820;
 const HEIGHT: i32 = 610;
 
+fn transfer_bar(c: &Canvas, r: R, progress: integration::Progress) {
+    c.pill(r, c.p.track);
+    let fill = (r.2 as f32 * progress.fraction()).round() as i32;
+    if fill > 0 {
+        c.pill(R(r.0, r.1, fill.max(r.3).min(r.2), r.3), c.p.accent);
+    }
+}
+
 const PAGES: [(&str, &str); 13] = [
     ("基本", "界面与窗口"),
     ("鼠标与键盘", "常用操作"),
@@ -1408,6 +1416,9 @@ impl Editor {
                 .into_iter()
                 .enumerate()
             {
+                if i == 1 && state.progress.is_some() {
+                    continue;
+                }
                 let focus = self.focus == Some(i);
                 if focus || r.hit(self.mouse) || (i == 1 && tag.is_some()) {
                     c.round(
@@ -1423,6 +1434,11 @@ impl Editor {
                 self.hits.push((r, a));
             }
             c.raw_text(link, integration::PROJECT, 14, c.p.accent, true);
+            if let Some(p) = state.progress {
+                c.raw_text(R(16, 184, w - 32, 26), &title, 13, c.p.ink, true);
+                transfer_bar(c, R(42, 218, w - 84, 4), p);
+                return;
+            }
             c.raw_text(
                 status,
                 &title,
@@ -1554,6 +1570,34 @@ impl Editor {
                     c.rect(R(x + 14, y, width - 28, 1), c.p.chip);
                 }
                 let center = y + height / 2;
+                if i == fetch_update as usize
+                    && let Some(progress) = integration::snapshot().progress
+                {
+                    c.text(
+                        R(x + 15, center - 21, cx - x - 23, 22),
+                        "正在下载",
+                        -14,
+                        c.p.ink,
+                        false,
+                    );
+                    c.raw_text(
+                        R(x + 15, center, cx - x - 23, 20),
+                        &progress.volume(),
+                        12,
+                        c.p.dim,
+                        false,
+                    );
+                    c.raw_text(
+                        R(cx, center - 19, control_w, 22),
+                        &progress.detail(),
+                        13,
+                        c.p.accent,
+                        true,
+                    );
+                    transfer_bar(c, R(cx + 8, center + 9, control_w - 16, 4), progress);
+                    y += height;
+                    continue;
+                }
                 let detail = if i == refresh_ao as usize {
                     ACTUAL.with(|a| a.borrow().clone())
                 } else if i == fetch_update as usize {
@@ -2086,6 +2130,17 @@ pub(super) fn validate_layout(dc: HDC, folder: Option<&std::ffi::OsStr>) {
         about.paint(&c);
         crate::prompt::snapshot(dc, PathBuf::from(path));
         c.save_frame(PathBuf::from(path).join("about.bgr"));
+        integration::with_sample_progress(|| {
+            about.paint(&c);
+            c.save_frame(PathBuf::from(path).join("about-download.bgr"));
+            let mut e = Editor::new(Prefs::default(), 0, 1.);
+            e.anim = false;
+            let canvas = Canvas::new(dc, (WIDTH, HEIGHT), 1.);
+            e.paint(&canvas);
+            e.target = e.max as f32;
+            e.paint(&canvas);
+            canvas.save_frame(PathBuf::from(path).join("download.bgr"));
+        });
         for lang in 1..4 {
             locale::select(lang);
             let mut e = Editor::new(Prefs::default(), 12, 1.);
