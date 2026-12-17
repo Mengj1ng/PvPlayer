@@ -773,6 +773,10 @@ impl Session {
         // A live hwdec switch discards the reference frames of a paused long GOP.
         // mpv restores the previous file-local option before the next load.
         if crate::sequence::image(path) {
+            // Keep the embedded output alive across the stop/index/load gap,
+            // including when the first file came from Explorer. The tray
+            // lifecycle still releases the renderer after idle.
+            self.m.set("force-window", &Value::Str("yes".into()));
             self.m.command(1, &["stop"]);
             self.scan = Some(crate::sequence::scan(path.to_owned(), self.audio_cfg));
             return;

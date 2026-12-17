@@ -44,23 +44,30 @@ impl Drop for Process {
 }
 pub fn ffmpeg() -> Option<PathBuf> {
     let dir = std::env::current_exe().ok()?.parent()?.to_owned();
-    [
-        dir.join("ffmpeg.exe"),
-        PathBuf::from(r"C:\ffmpeg\bin\ffmpeg.exe"),
-    ]
-    .into_iter()
-    .chain(
-        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-            .filter(|p| p.is_absolute())
-            .map(|p| p.join("ffmpeg.exe")),
-    )
-    .find(|p| p.is_file())
+    let bundled = dir.join("ffmpeg.exe");
+    if bundled.is_file() {
+        return Some(bundled);
+    }
+    // A broken distribution must not silently execute an unrelated program.
+    if !cfg!(any(test, debug_assertions)) {
+        return None;
+    }
+    [PathBuf::from(r"C:\ffmpeg\bin\ffmpeg.exe")]
+        .into_iter()
+        .chain(
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                .filter(|p| p.is_absolute())
+                .map(|p| p.join("ffmpeg.exe")),
+        )
+        .find(|p| p.is_file())
 }
 pub fn command(file: &Path) -> io::Result<Command> {
     decoder(file, "2", 0.)
 }
 fn decoder(file: &Path, threads: &str, start: f64) -> io::Result<Command> {
-    let mut c = Command::new(ffmpeg().ok_or_else(|| io::Error::other("找不到 ffmpeg.exe"))?);
+    let mut c = Command::new(
+        ffmpeg().ok_or_else(|| io::Error::other("缺少 ffmpeg.exe，请修复安装或完整解压便携包"))?,
+    );
     c.creation_flags(0x08004000)
         .stdin(Stdio::null())
         .stderr(Stdio::null())

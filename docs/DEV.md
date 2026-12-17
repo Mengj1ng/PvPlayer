@@ -6,6 +6,12 @@
 
 ## 1.4.2 安装、驻留与序列识别
 
+[从仓库构建](guide.md#从仓库构建) · [验收记录](acceptance-1.4.2.md) · [历史性能](benchmarks-history.md)
+
+- 用 `cargo test --locked --offline --bin pvplayer -- ui_test::active_scope_tab_preserves_zoom ui_test::sidebar_wheel_targets_visible_controls ui_test::shortcut_repeats_do_not_toggle_modes --ignored --nocapture --test-threads=1` 单独复测三个窗口交互问题。
+- 更新截图时设置 `PV_DOC_CLIP` 为本地片源的绝对路径，`MPLAYER_TEST_FRAMES` 为独立输出目录。确保测试程序同目录有 PvScopes.dll、着色器和 libmpv。运行下文的 hidden_window 测试，导出第 4986 和 2826 帧对应的监看视图。仅提交审阅后的界面 PNG。
+- 发布时检查 `source/scripts` 下的 PowerShell、Python、CommonJS 文件路径和内容。缺少内置 FFmpeg 时，正式版不再到其他目录查找副本。
+
 - 升级依据当前用户的 MSI 产品代码、产品名、发布者和版本。产品代码生成方式须与 `scripts/msi.ps1` 的 Get-PvId 一致。旧版卸载登记只接受 PvPlayer 自己的路径和卸载命令。禁止通过查找可执行文件推断安装目录。
 - 在安装包所在目录运行 `& ./PvPlayer-v1.4.2-win-x64-Setup.exe --verify | Out-String`，只读检查登记、内嵌摘要和向导状态。将参数换成 `--measure-startup`，会短暂显示禁用交互的向导并自行关闭。计时起点为进程创建时间，card_ms 是准备提示绘制完成，ready_ms 是窗口内容已呈现且安装记录读取完毕。计时不覆盖进入进程前的系统检查。
 - Windows 隐藏窗口驻留复测用 `PV_OPEN_FILE=1` 与 `PV_IDLE_PROBE=1` 两个环境变量。执行 `cargo test --locked --offline --bin pvplayer ui_test::hidden_window -- --ignored --nocapture --test-threads=1`。再加 `PV_IDLE_COLD=1` 复测每轮直接从托盘唤醒。测试使用独立命名对象，模拟托盘通知与 15 秒流逝，调用真实的播放器和内存计数器。日志元组依次为私有提交量、工作集（MiB）、GDI 对象、进程句柄数。测试后移除这些环境变量。

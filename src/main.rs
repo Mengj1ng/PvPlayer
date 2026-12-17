@@ -1526,7 +1526,11 @@ impl App {
                 s.scopes.frozen = !s.scopes.frozen;
                 s.scopes.invalidate();
             }
-            ScopeSelect(k) => s.scopes.select(k),
+            ScopeSelect(k) => {
+                if s.scopes.single != k {
+                    s.scopes.select(k);
+                }
+            }
             SequenceRate => {
                 let items = menu::sequence_rates(s);
                 self.show_menu(items)
@@ -2056,36 +2060,25 @@ impl App {
         self.shortcut(key, repeat, down(17), down(16), down(18));
     }
     fn shortcut(&mut self, key: usize, repeat: bool, ctrl: bool, shift: bool, alt: bool) {
-        if repeat
-            && !matches!(
-                key,
-                37..=40
-                    | 68
-                    | 70
-                    | 87
-                    | 69
-                    | 82
-                    | 84
-                    | 89
-                    | 85
-                    | 73
-                    | 79
-                    | 88
-                    | 67
-                    | 188
-                    | 190
-                    | 219
-                    | 221
-            )
-        {
-            return;
-        }
-        self.last_move = Instant::now();
         let key = if !shift && !ctrl && !alt {
             self.prefs.remap(key)
         } else {
             key
         };
+        // Repetition belongs to the resolved action. R adjusts contrast,
+        // but Shift+R toggles looping and must fire only once.
+        let continuous = matches!(key, 37..=40 | 219 | 221)
+            || (!ctrl
+                && !alt
+                && !shift
+                && matches!(
+                    key,
+                    68 | 70 | 87 | 69 | 82 | 84 | 89 | 85 | 73 | 79 | 88 | 67 | 188 | 190
+                ));
+        if repeat && !continuous {
+            return;
+        }
+        self.last_move = Instant::now();
         let s = &mut self.session;
         if self.prefs[prefs::control] == 1 && !shift && !ctrl && !alt && matches!(key, 74..=76) {
             if key != 75 {
@@ -2234,12 +2227,7 @@ impl App {
             }
             13 if ctrl => Full,
             _ if ctrl => return,
-            87 if shift && !ctrl && !alt => {
-                if repeat {
-                    return;
-                }
-                StudioToggle(prefs::waveform)
-            }
+            87 if shift && !ctrl && !alt => StudioToggle(prefs::waveform),
             77 if shift && !ctrl && !alt => AudioDock,
             121 if shift => Menu,
             66 if shift => CompareOpen,
@@ -2804,30 +2792,26 @@ impl App {
                 WM_MOUSEWHEEL if self.v.edit_note.is_some() => return Some(0),
                 WM_MOUSEWHEEL => {
                     let d = (w >> 16) as i16 as i32;
-                    if self.v.panel == Panel::Media && self.v.mouse.0 >= self.v.w - self.v.side() {
-                        self.v.info_scroll =
-                            (self.v.info_scroll as i32 - d.signum() * 2).max(0) as usize;
-                        self.refresh()
-                    } else if self.v.hit() == Seek && w & 8 != 0 {
+                    let R(_, top, video_width, height) = self.v.viewport();
+                    let over_sidebar = R(video_width, top, self.v.side(), height).hit(self.v.mouse);
+                    if self.v.hit() == Seek && w & 8 != 0 {
                         self.zoom_time(d);
                     } else if self.v.hit() == Seek {
                         self.action(if d > 0 { ForwardFrame } else { BackFrame })
-                    } else if self.v.panel == Panel::Notes
-                        && self.v.mouse.0 >= self.v.w - self.v.side()
-                    {
+                    } else if self.v.panel == Panel::Media && over_sidebar {
+                        self.v.info_scroll =
+                            (self.v.info_scroll as i32 - d.signum() * 2).max(0) as usize;
+                        self.refresh()
+                    } else if self.v.panel == Panel::Notes && over_sidebar {
                         self.v.note_offset = self
                             .v
                             .note_offset
                             .saturating_add_signed(-2 * d.signum() as isize);
                         self.refresh()
-                    } else if self.v.panel == Panel::Quality
-                        && self.v.mouse.0 >= self.v.w - self.v.side()
-                    {
+                    } else if self.v.panel == Panel::Quality && over_sidebar {
                         self.qc.scroll(d > 0);
                         self.refresh()
-                    } else if self.v.panel == Panel::Queue
-                        && self.v.mouse.0 >= self.v.w - self.v.side()
-                    {
+                    } else if self.v.panel == Panel::Queue && over_sidebar {
                         self.v.reveal_current = false;
                         let step = self.v.rows().clamp(1, 3);
                         self.v.offset = if d > 0 {

@@ -27,19 +27,19 @@ if (!$PackageOnly) {
 if (!$Package) { return }
 $dir=(Get-Item -LiteralPath $Package).FullName
 $files=Get-ChildItem -LiteralPath $dir -Force -File -Recurse
-# Only the build sources ship PowerShell. Reject stray test helpers and stale copies.
+# Only tracked build sources ship scripts. Reject stray helpers and stale copies.
 $repo=(Resolve-Path "$PSScriptRoot/..").Path
 if (Test-Path -LiteralPath "$repo/.git") {
-    $scripts=@(& git -C $repo ls-files -- 'scripts/*.ps1')
+    $scripts=@(& git -C $repo ls-files -- 'scripts/*.ps1' 'scripts/*.cjs' 'scripts/*.py')
     if ($LASTEXITCODE -or !$scripts.Count) { throw 'Unable to verify tracked build scripts' }
 } else {
     # Rebuild from a source distribution without Git metadata.
-    $scripts=@(Get-ChildItem -LiteralPath $PSScriptRoot -File -Filter '*.ps1' | ForEach-Object { "scripts/$($_.Name)" })
+    $scripts=@(Get-ChildItem -LiteralPath $PSScriptRoot -File | Where-Object Extension -In '.ps1','.py','.cjs' | ForEach-Object { "scripts/$($_.Name)" })
 }
 foreach ($file in $files) {
-    if ($file.Extension -notin '.ps1','.psm1','.psd1','.cmd','.bat','.js','.vbs','.wsf','.hta') { continue }
+    if ($file.Extension -notin '.ps1','.psm1','.psd1','.cmd','.bat','.js','.vbs','.wsf','.hta','.cjs','.py','.pyw','.mjs','.vbe','.jse','.wsh','.lnk','.url') { continue }
     $relative=[IO.Path]::GetRelativePath($dir,$file.FullName).Replace('\','/')
-    if ($relative -cnotmatch '^source/(scripts/[^/]+\.ps1)$' -or $Matches[1] -cnotin $scripts) {
+    if ($relative -cnotmatch '^source/(scripts/[^/]+\.(?:ps1|py|cjs))$' -or $Matches[1] -cnotin $scripts) {
         throw "Unexpected script in package: $relative"
     }
     $source=Join-Path $repo $Matches[1]

@@ -527,6 +527,48 @@ fn review_tools(app: &mut App, dir: &std::path::Path) {
     app.session.stop();
 }
 
+// Generate the monitor panes paired with the two existing README stills.
+// The supplied clip stays outside the repository and the distribution.
+fn capture_documentation(app: &mut App, path: PathBuf) {
+    let mut prefs = app.prefs;
+    prefs[prefs::appearance] = 2;
+    prefs[prefs::pause] = 1;
+    prefs[prefs::strip] = 0;
+    prefs[prefs::remember] = 0;
+    app.apply_prefs(prefs, false);
+    app.session.open(vec![path]);
+    wait_for(app, |a| {
+        a.session.ready && a.session.st.pause && a.session.settled() && a.session.st.w > 0
+    });
+    assert!((app.session.st.fps - 60.).abs() < 0.01);
+    for (frame, name) in [(4986, "monitor"), (2826, "false-color")] {
+        app.session.seek(frame as f64 / 60.);
+        wait_for(app, |a| {
+            a.session.settled()
+                && !a.session.st.seeking
+                && (a.session.st.time() * 60.).round() as usize == frame
+        });
+        app.action(Scopes);
+        if app.session.scopes.legacy != (frame == 2826) {
+            app.action(ScopeEngine);
+        }
+        app.action(ScopeSelect(if frame == 2826 { 5 } else { 0 }));
+        app.displays.scopes.view.mouse = (-1, -1);
+        let revision = app.session.scopes.revision;
+        wait_for(app, |a| {
+            a.session.scopes.revision > revision && a.session.scopes.native() == (frame == 4986)
+        });
+        let since = Instant::now();
+        wait_for(app, |_| since.elapsed() > Duration::from_millis(1300));
+        eprintln!(
+            "README {} {}",
+            name,
+            app.session.st.tc_label(app.session.st.time())
+        );
+        render(app, name);
+        app.action(Scopes);
+    }
+}
 fn render(app: &mut App, name: &str) {
     unsafe {
         let dc = GetDC(app.win);
@@ -1512,6 +1554,23 @@ fn run_hidden(reference: Option<PathBuf>) {
         )
         .unwrap();
         eprintln!("create_us={}", create.elapsed().as_micros());
+        if let Some(file) = std::env::var_os("PV_DOC_CLIP") {
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                0,
+                0,
+                1152,
+                808,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER,
+            );
+            app.layout();
+            capture_documentation(&mut app, file.into());
+            drop(app);
+            DestroyWindow(hwnd);
+            GdiplusShutdown(token);
+            return;
+        }
         if std::env::var_os("PV_IDLE_PROBE").is_some() {
             resident_cycles(&mut app);
             app.shutdown();
@@ -2895,4 +2954,141 @@ fn measure_edge(mut app: App) {
     if let Err(e) = result {
         std::panic::resume_unwind(e);
     }
+}
+
+fn hidden_control_probe<T>(probe: impl FnOnce(&mut App) -> T) -> T {
+    unsafe {
+        let mut token = 0;
+        GdiplusStartup(
+            &mut token,
+            &GdiplusStartupInput {
+                GdiplusVersion: 1,
+                ..Default::default()
+            },
+            null_mut(),
+        );
+        let hwnd = CreateWindowExW(
+            0,
+            wide("STATIC").as_ptr(),
+            null(),
+            STYLE,
+            0,
+            0,
+            1100,
+            710,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+        );
+        assert!(!hwnd.is_null());
+        let mut app = App::create(hwnd, false).unwrap();
+        let result = probe(&mut app);
+        assert_eq!(IsWindowVisible(hwnd), 0);
+        drop(app);
+        DestroyWindow(hwnd);
+        GdiplusShutdown(token);
+        result
+    }
+}
+
+/// A sidebar should consume wheel input only inside its actual content bounds.
+#[test]
+#[ignore = "requires hidden Win32 window and the pinned libmpv DLL"]
+fn sidebar_wheel_targets_visible_controls() {
+    let failures = hidden_control_probe(|app| unsafe {
+        let hwnd = app.win;
+        let dc = GetDC(hwnd);
+        let mut failures = vec![];
+        app.session.ready = true;
+        app.session.st.fps = 60.;
+        app.session.st.dur = 180.;
+        app.v.motion = false;
+        for width in [640, 1100] {
+            let c = Canvas::new(dc, (width, 640), 1.);
+            for panel in [Panel::None, Panel::Notes, Panel::Quality, Panel::Media] {
+                app.v.panel = panel;
+                app.v.w = width;
+                app.v.h = 640;
+                app.v.scale = 1.;
+                app.v.info_scroll = 0;
+                app.v.timeline = Default::default();
+                app.v.paint(&c, &app.session, &app.displays, &mut app.qc);
+                let (r, _) = app.v.hits.iter().find(|(_, a)| *a == Seek).unwrap();
+                let (x, y) = (r.0 + r.2 - 32, r.mid().1);
+                app.v.mouse = (x, y);
+                assert_eq!(app.v.hit(), Seek);
+                let mut pt = POINT { x, y };
+                ClientToScreen(hwnd, &mut pt);
+                let at = ((pt.y as isize) << 16) | (pt.x as u16 as isize);
+                app.event(WM_MOUSEWHEEL, (120 << 16) | 8, at);
+                let zoomed = app.v.timeline.zoomed();
+                eprintln!("SIDEBAR width={width} panel={panel:?} point=({x},{y}) zoomed={zoomed}");
+                if !zoomed {
+                    failures.push((width, panel));
+                }
+            }
+        }
+        ReleaseDC(hwnd, dc);
+        failures
+    });
+    assert!(failures.is_empty(), "Ctrl+wheel misrouted: {failures:?}");
+}
+
+/// Holding a toggle key must not undo the first press on auto-repeat.
+#[test]
+#[ignore = "requires hidden Win32 window and the pinned libmpv DLL"]
+fn shortcut_repeats_do_not_toggle_modes() {
+    let failures = hidden_control_probe(|app| {
+        let mut failures = vec![];
+        for key in [82, 84] {
+            let snapshot = |a: &App| (a.session.repeat, a.v.tc_mode);
+            let old = snapshot(app);
+            app.shortcut(key, false, false, true, false);
+            let first = snapshot(app);
+            app.shortcut(key, true, false, true, false);
+            let held = snapshot(app);
+            eprintln!("TOGGLE Shift+{key} before={old:?} down={first:?} repeat={held:?}");
+            if first == old || first != held {
+                failures.push(key);
+            }
+        }
+        failures
+    });
+    assert!(
+        failures.is_empty(),
+        "auto-repeat toggled modes: {failures:?}"
+    );
+}
+
+/// Re-selecting a scope tab should preserve zoom and pan.
+#[test]
+#[ignore = "requires hidden Win32 window and the pinned libmpv DLL"]
+fn active_scope_tab_preserves_zoom() {
+    let failures = hidden_control_probe(|app| {
+        let mut failures = vec![];
+        for k in 1..=4 {
+            let scopes = &mut app.session.scopes;
+            let saved = scopes.workspace();
+            let native = saved
+                .split_whitespace()
+                .skip(11)
+                .collect::<Vec<_>>()
+                .join(" ");
+            scopes.restore(&format!("scope 1 {k} 0 12 85 552 410 2 113 97 {native}"));
+            let before = scopes.workspace();
+            app.action(ScopeSelect(k));
+            let after = app.session.scopes.workspace();
+            eprintln!(
+                "SCOPE tab={k} before={} after={}",
+                before.trim(),
+                after.trim()
+            );
+            if before != after {
+                failures.push(k);
+            }
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "re-selected scope reset: {failures:?}");
 }

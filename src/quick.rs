@@ -79,7 +79,7 @@ const PAGES: usize = 4;
 const STILL: Duration = Duration::from_millis(140);
 
 // A memory budget is per decoder (including both active and retained pages).
-// Never run a whole second pass over a long clip or a 4K camera original.
+// Never run a whole second pass over a long clip or a ProRes camera original.
 #[derive(Clone, Copy, PartialEq)]
 struct Plan {
     fps: f64,
@@ -119,8 +119,16 @@ impl Plan {
             return None;
         }
         let frames = (s.dur * s.fps).round() as usize;
-        let paged =
-            s.dur > 300. || frames > 18_000 || s.w * s.h > 2560 * 1440 || s.bytes > 1_073_741_824;
+        let large = s.w * s.h > 2560 * 1440;
+        let short_delivery = large
+            && !remux
+            && matches!(s.codec.as_str(), "hevc" | "h264")
+            && s.dur <= 90.
+            && frames <= 5400
+            && (1..=2_147_483_648).contains(&s.bytes)
+            && quality > 0;
+        let paged = !short_delivery
+            && (s.dur > 300. || frames > 18_000 || large || s.bytes > 1_073_741_824);
         if transport && paged {
             return None;
         }
@@ -143,10 +151,16 @@ impl Plan {
         let start = focus.saturating_sub(len / 2).min(self.frames - len);
         start..start + len
     }
+    fn high_resolution(self) -> bool {
+        self.source[0] * self.source[1] > 2560 * 1440
+    }
     fn can_fill(self, paused: bool, ready: bool, dragging: bool) -> bool {
         // The short-clip worker reads its own stream, independent of mpv seeks.
         // Waiting for a settled seek during a drag starves both cold A/B caches.
         // Paged jobs need a stable focus and must never chase a moving pointer.
+        if self.high_resolution() && !paused {
+            return false;
+        }
         if dragging {
             return paused && !self.paged;
         }
@@ -200,7 +214,13 @@ impl Buffer {
             std::thread::available_parallelism().map_or(1, usize::from),
             dual,
         );
-        let remaining = AtomicUsize::new(plan.budget());
+        let used: usize = self
+            .slots
+            .iter()
+            .filter_map(Slot::get)
+            .map(|bytes| bytes.len())
+            .sum();
+        let remaining = AtomicUsize::new(plan.budget().saturating_sub(used));
         std::thread::scope(|scope| {
             let mut parts = self.slots.chunks(self.slots.len().div_ceil(lanes));
             let first = parts.next().unwrap();
@@ -224,6 +244,13 @@ impl Buffer {
         slots: &[Slot],
         remaining: &AtomicUsize,
     ) -> io::Result<()> {
+        // Playback can interrupt a high-resolution pass. Resume at the first
+        // missing frame in each lane without discarding published previews.
+        let Some(first) = slots.iter().position(|slot| slot.get().is_none()) else {
+            return Ok(());
+        };
+        let slots = &slots[first..];
+        let offset = offset + first;
         let quality = plan.quality;
         if self.stop.load(Ordering::Acquire) {
             return Ok(());
@@ -327,6 +354,9 @@ impl Buffer {
             if !bytes.starts_with(&[0xff, 0xd8]) {
                 break;
             }
+            if slot.get().is_some() {
+                continue;
+            }
             // Keep compatibility with Rust 1.88 (renamed in 1.95).
             #[allow(deprecated)]
             if remaining
@@ -425,11 +455,19 @@ impl Quick {
         // Reads are lock-free. Only the UI rotates complete windows, and
         // never while either side of a paired seek still needs its image.
         if let Some(b) = &self.buffer {
-            if plan.paged && !paused && self.worker.as_ref().is_some_and(|w| !w.is_finished()) {
+            let busy = self.worker.as_ref().is_some_and(|w| !w.is_finished());
+            if (plan.paged || plan.high_resolution()) && !paused && busy {
                 b.stop.store(true, Ordering::Release);
             }
             b.pause.store(!available, Ordering::Relaxed);
             if !plan.paged {
+                if available
+                    && !busy
+                    && plan.high_resolution()
+                    && b.stop.swap(false, Ordering::AcqRel)
+                {
+                    self.start_worker(path, plan, dual, b.clone());
+                }
                 return;
             }
         }
@@ -475,6 +513,9 @@ impl Quick {
         page.start = range.start;
         let b = Arc::new(page);
         self.buffer = Some(b.clone());
+        self.start_worker(path, plan, dual, b);
+    }
+    fn start_worker(&mut self, path: &Path, plan: Plan, dual: bool, b: Arc<Buffer>) {
         let file = path.to_owned();
         self.worker = std::thread::Builder::new()
             .name("timeline-preview".into())
@@ -698,6 +739,20 @@ mod tests {
         s.w = 3840;
         s.h = 2160;
         assert!(eligible("a.MOV", &s).unwrap().paged);
+        s.bytes = 1_500_000_000;
+        for codec in ["hevc", "h264"] {
+            s.codec = codec.into();
+            let plan = eligible("a.MOV", &s).unwrap();
+            assert!(!plan.paged && !plan.can_fill(false, true, false));
+            assert!(plan.can_fill(true, true, false) && plan.can_fill(true, false, true));
+            assert_eq!(plan.budget(), 256 * 1024 * 1024);
+            assert!(Plan::for_file(Path::new("a.mp4"), &s, 0).unwrap().paged);
+            s.dur = 91.;
+            assert!(eligible("a.mp4", &s).unwrap().paged);
+            s.dur = 16.;
+        }
+        s.codec = "prores".into();
+        assert!(eligible("a.mov", &s).unwrap().paged);
         for gamma in ["pq", "hlg", ""] {
             s.gamma = gamma.into();
             assert!(eligible("a.mp4", &s).is_none());

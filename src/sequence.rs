@@ -47,35 +47,38 @@ fn split(path: &Path) -> Option<(Pattern, u64)> {
         return None;
     }
     let prefix = stem[..start].to_lowercase();
-    if [
-        "cache-",
-        "cache_",
-        "imagecache",
-        "screenshot_",
-        "mmexport",
-        "wxid_",
-        "wechat",
-        "weixin",
-        "screenshot",
-        "screen shot",
-        "qq截图",
-        "微信图片",
-        "微信截图",
-        "img_",
-        "dsc_",
-        "pxl_",
-        "mvimg_",
-    ]
-    .iter()
-    .any(|p| prefix.starts_with(p))
-        || (number.len() == 8
-            && (number.starts_with("19") || number.starts_with("20"))
-            && (1..=12).contains(&number[4..6].parse::<u8>().ok()?)
-            && (1..=31).contains(&number[6..].parse::<u8>().ok()?))
+    let suffix = path.file_name()?.to_str()?[end..].to_lowercase();
+    let render_format = suffix.ends_with(".exr") || suffix.ends_with(".dpx");
+    if !render_format
+        && ([
+            "attachment-",
+            "attachment_",
+            "cache-",
+            "cache_",
+            "imagecache",
+            "mmexport",
+            "wxid_",
+            "wechat",
+            "weixin",
+            "screenshot",
+            "screen shot",
+            "qq截图",
+            "微信图片",
+            "微信截图",
+            "img_",
+            "dsc_",
+            "pxl_",
+            "mvimg_",
+        ]
+        .iter()
+        .any(|p| prefix.starts_with(p))
+            || (number.len() == 8
+                && (number.starts_with("19") || number.starts_with("20"))
+                && (1..=12).contains(&number[4..6].parse::<u8>().ok()?)
+                && (1..=31).contains(&number[6..].parse::<u8>().ok()?)))
     {
         return None;
     }
-    let suffix = path.file_name()?.to_str()?[end..].to_lowercase();
     Some((
         Pattern {
             dir: path.parent()?.to_owned(),
@@ -86,27 +89,109 @@ fn split(path: &Path) -> Option<(Pattern, u64)> {
         number.parse().ok()?,
     ))
 }
+// Read only metadata, never decode pixels to decide whether to group frames.
+fn dimensions(path: &Path, ext: &str) -> Option<(u32, u32)> {
+    use std::io::{Seek as _, SeekFrom};
+    let mut file = fs::File::open(path).ok()?;
+    if matches!(ext, "jpg" | "jpeg") {
+        use zune_jpeg::{JpegDecoder, zune_core::bytestream::ZCursor};
+        let mut data = Vec::new();
+        file.take(65536).read_to_end(&mut data).ok()?;
+        let mut decoder = JpegDecoder::new(ZCursor::new(data.as_slice()));
+        decoder.decode_headers().ok()?;
+        let info = decoder.info()?;
+        return Some((info.width as u32, info.height as u32));
+    }
+    let mut b = [0; 26];
+    let count = match ext {
+        "tga" => 18,
+        "bmp" => 26,
+        "tif" | "tiff" => 8,
+        _ => 24,
+    };
+    file.read_exact(&mut b[..count]).ok()?;
+    match ext {
+        "png" if &b[..16] == b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" => Some((
+            u32::from_be_bytes(b[16..20].try_into().ok()?),
+            u32::from_be_bytes(b[20..24].try_into().ok()?),
+        )),
+        "tga" => Some((
+            u16::from_le_bytes([b[12], b[13]]) as u32,
+            u16::from_le_bytes([b[14], b[15]]) as u32,
+        )),
+        "bmp" if &b[..2] == b"BM" => Some((
+            u32::from_le_bytes(b[18..22].try_into().ok()?),
+            i32::from_le_bytes(b[22..26].try_into().ok()?).unsigned_abs(),
+        )),
+        "tif" | "tiff" => {
+            let little = match &b[..4] {
+                b"II*\0" => true,
+                b"MM\0*" => false,
+                _ => return None,
+            };
+            let short = |a| {
+                if little {
+                    u16::from_le_bytes(a)
+                } else {
+                    u16::from_be_bytes(a)
+                }
+            };
+            let long = |a| {
+                if little {
+                    u32::from_le_bytes(a)
+                } else {
+                    u32::from_be_bytes(a)
+                }
+            };
+            file.seek(SeekFrom::Start(long(b[4..8].try_into().ok()?) as u64))
+                .ok()?;
+            let mut buf = std::io::BufReader::with_capacity(1024, file);
+            buf.read_exact(&mut b[..2]).ok()?;
+            let mut dims = [0; 2];
+            for _ in 0..short([b[0], b[1]]).min(64) {
+                buf.read_exact(&mut b[..12]).ok()?;
+                let tag = short([b[0], b[1]]);
+                if matches!(tag, 256 | 257) && long(b[4..8].try_into().ok()?) == 1 {
+                    dims[(tag - 256) as usize] = match short([b[2], b[3]]) {
+                        3 => short([b[8], b[9]]) as u32,
+                        4 => long(b[8..12].try_into().ok()?),
+                        _ => return None,
+                    };
+                    let [w, h] = dims;
+                    if w > 0 && h > 0 {
+                        return Some((w, h));
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
 impl Pattern {
-    // Inspect at most four small headers, not every frame of a long render.
-    fn incompatible(&self, paths: [&Path; 4]) -> bool {
-        if !self.suffix.ends_with(".png") {
+    fn incompatible<'a>(
+        &self,
+        run: &[(u64, usize)],
+        chosen: &Path,
+        path: impl Fn((u64, usize)) -> &'a Path,
+    ) -> bool {
+        let Some((_, ext)) = self.suffix.rsplit_once('.') else {
+            return false;
+        };
+        if matches!(ext, "exr" | "dpx") {
             return false;
         }
-        let mut first = None;
-        for (index, path) in paths.iter().enumerate() {
-            if paths[..index].contains(path) {
-                continue;
-            }
-            let mut header = [0; 24];
-            if fs::File::open(path)
-                .and_then(|mut f| f.read_exact(&mut header))
-                .is_ok()
-                && &header[..16] == b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"
+        // Small groups need a complete check. Spread a bounded number of
+        // probes across long shots, always including the selected file.
+        let count = run.len().min(16);
+        let mut first = dimensions(chosen, ext);
+        for idx in 0..count {
+            let p = path(run[idx * (run.len() - 1) / (count - 1)]);
+            if p != chosen
+                && let Some(dims) = dimensions(p, ext)
+                && *first.get_or_insert(dims) != dims
             {
-                let dims: [u8; 8] = header[16..].try_into().unwrap();
-                if *first.get_or_insert(dims) != dims {
-                    return true;
-                }
+                return true;
             }
         }
         false
@@ -156,12 +241,7 @@ pub fn group(paths: impl Iterator<Item = PathBuf>, enabled: bool) -> Vec<PathBuf
         set.dedup_by_key(|p| p.0);
         key.runs(&set, |run| {
             let lead = run.iter().map(|p| p.1).min().unwrap();
-            if key.incompatible([
-                &files[run[0].1],
-                &files[run[1].1],
-                &files[run.last().unwrap().1],
-                &files[lead],
-            ]) {
+            if key.incompatible(run, &files[lead], |(_, i)| &files[i]) {
                 return;
             }
             for &(_, i) in run {
@@ -286,14 +366,7 @@ fn build(file: PathBuf, c: prefs::Prefs) -> Result<Sequence, String> {
         let mut range = n..=n;
         key.runs(&sorted, |run| {
             let candidate = run[0].0..=run.last().unwrap().0;
-            if candidate.contains(&n)
-                && !key.incompatible([
-                    &entries[&run[0].0],
-                    &entries[&run[1].0],
-                    &entries[candidate.end()],
-                    &file,
-                ])
-            {
+            if candidate.contains(&n) && !key.incompatible(run, &file, |(i, _)| &entries[&i]) {
                 range = candidate;
             }
         });
@@ -723,6 +796,64 @@ mod tests {
             PathBuf::from("scene.1001.exr"),
             PathBuf::from("scene.9001.exr")
         ]));
+    }
+    #[test]
+    fn camera_and_attachment_names_do_not_hide_professional_renders() {
+        for prefix in ["IMG_", "attachment-", "screenshot_"] {
+            for (ext, count) in [("jpg", 3), ("png", 3), ("exr", 1), ("dpx", 1)] {
+                let paths = (1..=3).map(|i| PathBuf::from(format!("{prefix}{i:04}.{ext}")));
+                assert_eq!(group(paths, true).len(), count);
+            }
+        }
+    }
+    #[test]
+    fn inconsistent_middle_frame_keeps_batch_and_single_open_in_sync() {
+        let dir = std::env::temp_dir().join(format!(
+            "pv-size-check-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        for ext in ["png", "bmp", "tga"] {
+            let paths: Vec<_> = (1..=6)
+                .map(|i| dir.join(format!("inbox.{i:04}.{ext}")))
+                .collect();
+            for (i, path) in paths.iter().enumerate() {
+                let mut header = [0u8; 26];
+                let width: u32 = if i == 3 { 560 } else { 440 };
+                match ext {
+                    "bmp" => {
+                        header[..2].copy_from_slice(b"BM");
+                        header[18..22].copy_from_slice(&width.to_le_bytes());
+                        header[22..26].copy_from_slice(&180u32.to_le_bytes());
+                    }
+                    "tga" => {
+                        header[12..14].copy_from_slice(&(width as u16).to_le_bytes());
+                        header[14..16].copy_from_slice(&180u16.to_le_bytes());
+                    }
+                    _ => {
+                        header[..16].copy_from_slice(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR");
+                        header[16..20].copy_from_slice(&width.to_be_bytes());
+                        header[20..24].copy_from_slice(&180u32.to_be_bytes());
+                    }
+                }
+                fs::write(path, header).unwrap();
+            }
+            assert_eq!(group(paths.clone().into_iter(), true), paths);
+            for p in &paths {
+                assert_eq!(
+                    build(p.clone(), prefs::Prefs::default()).unwrap().files,
+                    std::slice::from_ref(p)
+                );
+            }
+            for p in paths {
+                fs::remove_file(p).unwrap();
+            }
+        }
+        fs::remove_dir(dir).unwrap();
     }
     #[test]
     fn opening_sparse_cache_preserves_selected_image() {
