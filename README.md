@@ -2,7 +2,7 @@
 
 **为视频设计师打造的 Windows 播放器。** 快速打开刚导出的成片，逐帧对鼓点，同屏看两版特效。
 
-[**下载安装版**](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.4.2/PvPlayer-v1.4.2-win-x64-Setup.exe)　·　[便携版](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.4.2/PvPlayer-v1.4.2-win-x64.zip)　·　[MSI 与校验值](https://github.com/Mengj1ng/PvPlayer/releases/latest)　·　Windows x64
+[**下载安装版**](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.4.3/PvPlayer-v1.4.3-win-x64-Setup.exe)　·　[便携版](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.4.3/PvPlayer-v1.4.3-win-x64.zip)　·　[MSI 与校验值](https://github.com/Mengj1ng/PvPlayer/releases/latest)　·　Windows x64
 
 <p align="center"><img src="docs/pv-player.png" width="65.4%" alt="《原神》茜特菈莉角色预告第 4986 帧，底部可见音频波形和镜头色带"> <img src="docs/pv-scopes.png" width="32.7%" alt="同一帧的 RGB 波形、CIE 色度图、直方图与矢量图"></p>
 
@@ -12,7 +12,7 @@
 - **播放稳**　4K60、8K24 和 4K 透明 MOV 按原尺寸各播放 30 秒，解码和视频输出均为 **0 丢帧**。
 - **找帧快**　拖动时间线时用预览帧找切点，松手自动回到原片，看清动作和特效细节。
 
-<sub>本机实测 · Ryzen 9 9950X + RTX 3080 Ti · 每段预热后独立启动 8 次，取首帧耗时中位数。丢帧数据来自播放器计数器。</sub> [测试方法与原始数据](docs/acceptance-1.4.2.md#打开视频到看见首帧)
+<sub>v1.4.2 本机实测 · Ryzen 9 9950X + RTX 3080 Ti · 每段预热后独立启动 8 次，取首帧耗时中位数。丢帧数据来自播放器计数器。</sub> [测试方法与原始数据](docs/acceptance-1.4.2.md#打开视频到看见首帧)
 
 ## 动效与合成
 
@@ -33,14 +33,10 @@
 [使用手册](docs/guide.md) · [开发与构建](docs/DEV.md) · [AGPL-3.0-or-later](notices/Argus-AGPL-3.0.txt) · [第三方声明](THIRD_PARTY.md)
 
 <details>
-<summary><strong>v1.4.2 更新详情</strong></summary>
+<summary><strong>v1.4.3 更新详情</strong></summary>
 
-- 安装向导识别已安装版本和目录，支持原地更新。便携版仍可单独使用。
-- 切图时复用视频输出，减少缓存图片的误合并。短 4K、8K 片段暂停时会预先准备拖动预览。
-- 播放列表可直接搜索，长文件名悬停滚动。双击批注保留原文，右键退出绘制。
-- 全屏控制栏移到边缘才出现。监看区分素材位深和输出变换，重复选择同一标签会保留缩放。
-- 更新下载可查看速度与进度，网络中断后可重试。安装包未签名，请核对发布页的 SHA-256。
+修复安装向导启动时图标短暂显示彩色噪点的问题。播放功能不变，已安装 1.4.2 的用户无需重新安装。
 
-[完整更新说明](docs/release-1.4.2.md) · [实机验证](docs/acceptance-1.4.2.md) · [历次更新](CHANGELOG.md)
+[完整更新说明](docs/release-1.4.3.md) · [历次更新](CHANGELOG.md)
 
 </details>
