@@ -1,5 +1,7 @@
 <h1><img src="assets/PvPlayer.svg" alt="" width="36" align="absmiddle"> PvPlayer</h1>
 
+**简体中文**　|　[English](README.en.md)
+
 **为视频设计师打造的 Windows 播放器。** 快速打开刚导出的成片，逐帧对鼓点，同屏看两版特效。
 
 [**下载安装版**](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.4.3/PvPlayer-v1.4.3-win-x64-Setup.exe)　·　[便携版](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.4.3/PvPlayer-v1.4.3-win-x64.zip)　·　[MSI 与校验值](https://github.com/Mengj1ng/PvPlayer/releases/latest)　·　Windows x64

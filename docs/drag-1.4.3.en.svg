@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="405" viewBox="0 0 1000 405" role="img" aria-labelledby="drag-title drag-desc">
+  <title id="drag-title">Scrubbing accuracy · PvPlayer 1.4.3 vs PotPlayer 26.07.01</title>
+  <desc id="drag-desc">1080p60 · MP4 / H.264 PvPlayer Drag after 1 second 99.6%, Drag after 4.5 seconds 98.6%. 1080p60 · MP4 / H.264 PotPlayer Drag after 1 second 1.8%, Drag after 4.5 seconds 1.8%. 4K30 · MOV / ProRes 422 HQ PvPlayer Drag after 1 second 13.1%, Drag after 4.5 seconds 14.7%. 4K30 · MOV / ProRes 422 HQ PotPlayer Drag after 1 second 0.0%, Drag after 4.5 seconds 0.0%</desc>
+  <rect x="0" y="0" width="1000" height="405" rx="16" fill="#11161f"/>
+  <g font-family="Segoe UI,Microsoft YaHei,PingFang SC,sans-serif" fill="#e7edf7">
+    <path d="M177 139V218 M177 274V353" stroke="#2a374b"/>
+    <path d="M246.25 139V218 M246.25 274V353" stroke="#2a374b"/>
+    <path d="M315.5 139V218 M315.5 274V353" stroke="#2a374b"/>
+    <path d="M384.75 139V218 M384.75 274V353" stroke="#2a374b"/>
+    <path d="M454 139V218 M454 274V353" stroke="#2a374b"/>
+    <path d="M594 139V218 M594 274V353" stroke="#2a374b"/>
+    <path d="M663.25 139V218 M663.25 274V353" stroke="#2a374b"/>
+    <path d="M732.5 139V218 M732.5 274V353" stroke="#2a374b"/>
+    <path d="M801.75 139V218 M801.75 274V353" stroke="#2a374b"/>
+    <path d="M871 139V218 M871 274V353" stroke="#2a374b"/>
+    <rect x="177" y="140" width="275.85" height="25" rx="5" fill="#80bdff"/>
+    <rect x="594" y="140" width="273.15" height="25" rx="5" fill="#80bdff"/>
+    <rect x="177" y="182" width="5" height="25" rx="2.5" fill="#8297b1"/>
+    <rect x="594" y="182" width="5" height="25" rx="2.5" fill="#8297b1"/>
+    <rect x="177" y="275" width="36.16" height="25" rx="5" fill="#80bdff"/>
+    <rect x="594" y="275" width="40.78" height="25" rx="5" fill="#80bdff"/>
+    <text x="34" y="44" fill="#f4f8ff" font-size="25" font-weight="600" text-anchor="start">Scrubbing accuracy</text>
+    <text x="966" y="43" fill="#b2bfd3" font-size="17" font-weight="400" text-anchor="end">Within one frame · Higher is better</text>
+    <text x="177" y="88" fill="#cddcf1" font-size="18" font-weight="600" text-anchor="start">Drag after 1 second</text>
+    <text x="177" y="382" fill="#a5b7d0" font-size="14" font-weight="400" text-anchor="middle">0%</text>
+    <text x="246.25" y="382" fill="#a5b7d0" font-size="14" font-weight="400" text-anchor="middle">25%</text>
+    <text x="315.5" y="382" fill="#a5b7d0" font-size="14" font-weight="400" text-anchor="middle">50%</text>
+    <text x="384.75" y="382" fill="#a5b7d0" font-size="14" font-weight="400" text-anchor="middle">75%</text>
+    <text x="454" y="382" fill="#a5b7d0" font-size="14" font-weight="400" text-anchor="middle">100%</text>
+    <text x="594" y="88" fill="#cddcf1" font-size="18" font-weight="600" text-anchor="start">Drag after 4.5 seconds</text>
+    <text x="594" y="382" fill="#a5b7d0" font-size="14" font-weight="400" text-anchor="middle">0%</text>
+    <text x="663.25" y="382" fill="#a5b7d0" font-size="14" font-weight="400" text-anchor="middle">25%</text>
+    <text x="732.5" y="382" fill="#a5b7d0" font-size="14" font-weight="400" text-anchor="middle">50%</text>
+    <text x="801.75" y="382" fill="#a5b7d0" font-size="14" font-weight="400" text-anchor="middle">75%</text>
+    <text x="871" y="382" fill="#a5b7d0" font-size="14" font-weight="400" text-anchor="middle">100%</text>
+    <text x="34" y="123" fill="#adbfda" font-size="16" font-weight="600" text-anchor="start">1080p60 · MP4 / H.264</text>
+    <text x="34" y="160" fill="#e7edf7" font-size="18" font-weight="500" text-anchor="start">PvPlayer</text>
+    <text x="462.85" y="160" fill="#95c9ff" font-size="18" font-weight="600" text-anchor="start">99.6%</text>
+    <text x="877.15" y="160" fill="#95c9ff" font-size="18" font-weight="600" text-anchor="start">98.6%</text>
+    <text x="34" y="202" fill="#e7edf7" font-size="18" font-weight="500" text-anchor="start">PotPlayer</text>
+    <text x="192" y="202" fill="#d5e0ef" font-size="18" font-weight="600" text-anchor="start">1.8%</text>
+    <text x="609" y="202" fill="#d5e0ef" font-size="18" font-weight="600" text-anchor="start">1.8%</text>
+    <text x="34" y="258" fill="#adbfda" font-size="16" font-weight="600" text-anchor="start">4K30 · MOV / ProRes 422 HQ</text>
+    <text x="34" y="295" fill="#e7edf7" font-size="18" font-weight="500" text-anchor="start">PvPlayer</text>
+    <text x="223.16" y="295" fill="#95c9ff" font-size="18" font-weight="600" text-anchor="start">13.1%</text>
+    <text x="644.78" y="295" fill="#95c9ff" font-size="18" font-weight="600" text-anchor="start">14.7%</text>
+    <text x="34" y="337" fill="#e7edf7" font-size="18" font-weight="500" text-anchor="start">PotPlayer</text>
+    <text x="187" y="337" fill="#d5e0ef" font-size="18" font-weight="600" text-anchor="start">0.0%</text>
+    <text x="604" y="337" fill="#d5e0ef" font-size="18" font-weight="600" text-anchor="start">0.0%</text>
+  </g>
+</svg>

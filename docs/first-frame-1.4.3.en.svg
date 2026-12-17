@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="405" viewBox="0 0 1000 405" role="img" aria-labelledby="open-title open-desc">
+  <title id="open-title">Time to first frame · PvPlayer 1.4.3 vs PotPlayer 26.07.01</title>
+  <desc id="open-desc">1080p60 · MP4 / H.264 PvPlayer First launch in this test 426.0 ms, Warm · Median of 8 launches 363.3 ms. 1080p60 · MP4 / H.264 PotPlayer First launch in this test 2623.1 ms, Warm · Median of 8 launches 2625.2 ms. 4K30 · MOV / ProRes 422 HQ PvPlayer First launch in this test 400.7 ms, Warm · Median of 8 launches 398.3 ms. 4K30 · MOV / ProRes 422 HQ PotPlayer First launch in this test 2738.0 ms, Warm · Median of 8 launches 2725.1 ms</desc>
+  <rect x="0" y="0" width="1000" height="405" rx="16" fill="#11161f"/>
+  <g font-family="Segoe UI,Microsoft YaHei,PingFang SC,sans-serif" fill="#e7edf7">
+    <path d="M177 139V218 M177 274V353" stroke="#2a374b"/>
+    <path d="M269.33 139V218 M269.33 274V353" stroke="#2a374b"/>
+    <path d="M361.67 139V218 M361.67 274V353" stroke="#2a374b"/>
+    <path d="M454 139V218 M454 274V353" stroke="#2a374b"/>
+    <path d="M594 139V218 M594 274V353" stroke="#2a374b"/>
+    <path d="M686.33 139V218 M686.33 274V353" stroke="#2a374b"/>
+    <path d="M778.67 139V218 M778.67 274V353" stroke="#2a374b"/>
+    <path d="M871 139V218 M871 274V353" stroke="#2a374b"/>
+    <rect x="177" y="140" width="39.34" height="25" rx="5" fill="#80bdff"/>
+    <rect x="594" y="140" width="33.55" height="25" rx="5" fill="#80bdff"/>
+    <rect x="177" y="182" width="242.2" height="25" rx="5" fill="#8297b1"/>
+    <rect x="594" y="182" width="242.39" height="25" rx="5" fill="#8297b1"/>
+    <rect x="177" y="275" width="37" height="25" rx="5" fill="#80bdff"/>
+    <rect x="594" y="275" width="36.77" height="25" rx="5" fill="#80bdff"/>
+    <rect x="177" y="317" width="252.81" height="25" rx="5" fill="#8297b1"/>
+    <rect x="594" y="317" width="251.62" height="25" rx="5" fill="#8297b1"/>
+    <text x="34" y="44" fill="#f4f8ff" font-size="25" font-weight="600" text-anchor="start">Time to first frame</text>
+    <text x="966" y="43" fill="#b2bfd3" font-size="17" font-weight="400" text-anchor="end">Milliseconds · Lower is better</text>
+    <text x="177" y="88" fill="#cddcf1" font-size="18" font-weight="600" text-anchor="start">First launch in this test</text>
+    <text x="177" y="382" fill="#a5b7d0" font-size="14" font-weight="400" text-anchor="middle">0</text>
+    <text x="269.33" y="382" fill="#a5b7d0" font-size="14" font-weight="400" text-anchor="middle">1000</text>
+    <text x="361.67" y="382" fill="#a5b7d0" font-size="14" font-weight="400" text-anchor="middle">2000</text>
+    <text x="454" y="382" fill="#a5b7d0" font-size="14" font-weight="400" text-anchor="middle">3000</text>
+    <text x="594" y="88" fill="#cddcf1" font-size="18" font-weight="600" text-anchor="start">Warm · Median of 8 launches</text>
+    <text x="594" y="382" fill="#a5b7d0" font-size="14" font-weight="400" text-anchor="middle">0</text>
+    <text x="686.33" y="382" fill="#a5b7d0" font-size="14" font-weight="400" text-anchor="middle">1000</text>
+    <text x="778.67" y="382" fill="#a5b7d0" font-size="14" font-weight="400" text-anchor="middle">2000</text>
+    <text x="871" y="382" fill="#a5b7d0" font-size="14" font-weight="400" text-anchor="middle">3000</text>
+    <text x="34" y="123" fill="#adbfda" font-size="16" font-weight="600" text-anchor="start">1080p60 · MP4 / H.264</text>
+    <text x="34" y="160" fill="#e7edf7" font-size="18" font-weight="500" text-anchor="start">PvPlayer</text>
+    <text x="226.34" y="160" fill="#95c9ff" font-size="18" font-weight="600" text-anchor="start">426.0</text>
+    <text x="637.55" y="160" fill="#95c9ff" font-size="18" font-weight="600" text-anchor="start">363.3</text>
+    <text x="34" y="202" fill="#e7edf7" font-size="18" font-weight="500" text-anchor="start">PotPlayer</text>
+    <text x="429.2" y="202" fill="#d5e0ef" font-size="18" font-weight="600" text-anchor="start">2623.1</text>
+    <text x="846.39" y="202" fill="#d5e0ef" font-size="18" font-weight="600" text-anchor="start">2625.2</text>
+    <text x="34" y="258" fill="#adbfda" font-size="16" font-weight="600" text-anchor="start">4K30 · MOV / ProRes 422 HQ</text>
+    <text x="34" y="295" fill="#e7edf7" font-size="18" font-weight="500" text-anchor="start">PvPlayer</text>
+    <text x="224" y="295" fill="#95c9ff" font-size="18" font-weight="600" text-anchor="start">400.7</text>
+    <text x="640.77" y="295" fill="#95c9ff" font-size="18" font-weight="600" text-anchor="start">398.3</text>
+    <text x="34" y="337" fill="#e7edf7" font-size="18" font-weight="500" text-anchor="start">PotPlayer</text>
+    <text x="439.81" y="337" fill="#d5e0ef" font-size="18" font-weight="600" text-anchor="start">2738.0</text>
+    <text x="855.62" y="337" fill="#d5e0ef" font-size="18" font-weight="600" text-anchor="start">2725.1</text>
+  </g>
+</svg>

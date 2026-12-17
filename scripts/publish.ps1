@@ -63,7 +63,7 @@ try{
     if(!$tagged){git tag -a $tag -m "PvPlayer $tag";if($LASTEXITCODE){throw 'Cannot tag release'}}
     git push --atomic --set-upstream origin main "refs/tags/$tag"
     if($LASTEXITCODE){throw 'Push failed'}
-    & gh release create $tag @assets $manifest --repo $repo --verify-tag --title "PvPlayer $tag" --notes-file $notes
+    & gh release create $tag @assets $manifest --repo $repo --verify-tag --title $tag --notes-file $notes
     if($LASTEXITCODE){throw 'Release not uploaded. Check existing releases before retrying.'}
     & gh release view $tag --repo $repo --json url,assets --jq '{url,assets:[.assets[].name]}'
     if($LASTEXITCODE){throw 'Could not verify published assets'}

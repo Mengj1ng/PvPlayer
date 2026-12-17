@@ -12,6 +12,8 @@
 
 ## 发布流程
 
+GitHub Release 标题只用版本标签（如 `v1.4.3`），功能介绍和变更写在发布正文。发版时同步核对 [中文主页](../README.md) 与 [英文主页](../README.en.md) 的下载链接、图表和折叠更新说明。
+
 完整打包需要 .NET Framework 4.x 及 [WiX 3.14.1](https://github.com/wixtoolset/wix3/releases/tag/wix3141rtm) 的 candle、light、dark。设置环境变量 PV_WIX 指向工具目录。构建时使用的 wix314-binaries.zip 的 SHA-256 为 6AC824E1642D6F7277D0ED7EA09411A508F6116BA6FAE0AA5F2C7DAA2FF43D31。
 
 [GitHub CLI](https://cli.github.com/) 和 Git 使用各自的本机登录。播放器的启动检查默认关闭，开启后通过 GitHub 公开接口读取最新发行版本，使用者无需登录或安装 GitHub CLI。原有的开启状态沿用“仅提醒”。可选择“自动下载”，也可点“检查并下载”手动获取并打开目录。只接受仓库正式发布的更高版本安装器，按精确文件名、地址、文件长度和发布资产 SHA-256 检查，不运行下载的程序。文件位于 %LOCALAPPDATA%\PvPlayer\Updates。缺少摘要、预览版、同版和降级都不会触发下载。若本地同名文件校验失败，请先核对后移走该文件。GitHub Releases 按钮可直接访问发行页。

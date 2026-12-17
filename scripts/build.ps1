@@ -49,7 +49,7 @@ try {
         foreach ($file in '709-tv.mkv','709-pc.mkv','2020-pq.mkv','2020-hlg.mkv','meter.csv'){
             Copy-Item -LiteralPath (Join-Path 'samples/charts' $file) -Destination $charts -Force
         }
-        Copy-Item $dll,'assets/PvPlayer.ico','README.md','THIRD_PARTY.md' $OutDir -Force
+        Copy-Item $dll,'assets/PvPlayer.ico','README.md','README.en.md','THIRD_PARTY.md' $OutDir -Force
         & "$PSScriptRoot/ffmpeg.ps1" -OutDir $OutDir
         & "$PSScriptRoot/integration-package.ps1" -OutDir $OutDir
         foreach ($dir in 'notices','docs') {
@@ -60,7 +60,7 @@ try {
         # Include the exact application sources being built. Do not copy media, local settings or Git data.
         $source = Join-Path $OutDir 'source'
         New-Item -ItemType Directory -Force $source | Out-Null
-        Copy-Item 'Cargo.toml','Cargo.lock','skills-lock.json','build.rs','README.md','CHANGELOG.md','THIRD_PARTY.md','.gitignore','.gitattributes' $source -Force
+        Copy-Item 'Cargo.toml','Cargo.lock','skills-lock.json','build.rs','README.md','README.en.md','CHANGELOG.md','THIRD_PARTY.md','.gitignore','.gitattributes' $source -Force
         foreach ($dir in 'src','assets','examples','native','tests','proptest-regressions','scripts','notices','docs') {
             $to = Join-Path $source $dir
             New-Item -ItemType Directory -Force $to | Out-Null
