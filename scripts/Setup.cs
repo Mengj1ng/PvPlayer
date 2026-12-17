@@ -57,7 +57,7 @@ sealed class Setup {
         Button("Browse").Click+=delegate{
             try{var folder=PvFolder.Pick(new WindowInteropHelper(w).Handle,path.Text,"选择安装位置 · 自动添加 PvPlayer 子文件夹","选择文件夹");
                 if(folder!=null){path.Text=folder;path.CaretIndex=folder.Length;path.ScrollToEnd();}}
-            catch(Exception e){MessageBox.Show(w,e.Message,"无法选择文件夹");}
+            catch(Exception e){Show(5,"无法选择文件夹。"+e.Message);}
         };
         Button("Next").Click+=delegate{
             switch(page){
@@ -167,6 +167,6 @@ sealed class Setup {
                 return 0;
             }
             new Setup().w.ShowDialog();return 0;
-        }catch(Exception e){if(args.Length==0)MessageBox.Show(e.Message,"PvPlayer");else Console.Error.WriteLine(e);return 1;}
+        }catch(Exception e){if(args.Length==0)PlayerDialog.Error("无法启动安装向导",e.Message);else Console.Error.WriteLine(e);return 1;}
     }
 }

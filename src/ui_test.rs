@@ -189,7 +189,7 @@ fn review_tools(app: &mut App, dir: &std::path::Path) {
     }
     app.end_input(true);
     assert!(app.session.notes.items[0].region().is_some());
-    app.shortcut(78, false, true, false, false);
+    app.action(Tab(Panel::Notes));
     assert!(app.annotations().is_some());
     assert!(app.v.panel == Panel::Notes);
     render(app, "tools-13");
@@ -273,14 +273,44 @@ fn review_tools(app: &mut App, dir: &std::path::Path) {
     wait_for(app, |a| {
         a.session.st.a.is_none() && a.session.st.b.is_none()
     });
-    app.action(Reply(n.frame));
+    app.action(Tab(Panel::Notes));
+    assert!(app.v.panel == Panel::Notes);
+    let row = app
+        .v
+        .hits
+        .iter()
+        .find(|p| p.1 == NoteRow(n.frame))
+        .unwrap()
+        .0;
+    let (x, y) = row.mid();
+    let l = pack(
+        (x as f32 * app.v.scale) as i32,
+        (y as f32 * app.v.scale) as i32,
+    );
+    app.event(WM_LBUTTONDOWN, 1, l);
+    app.event(WM_LBUTTONUP, 0, l);
+    app.event(WM_LBUTTONDBLCLK, 1, l);
+    assert_eq!(app.v.edit_note, Some(n.frame));
+    assert!(app.v.input.is_none());
+    let field = app.v.editor_box(&app.session).unwrap();
+    assert!(field.0 >= row.0 && field.1 >= row.1 && field.1 + field.3 <= row.1 + row.3);
     unsafe {
         SetWindowTextW(app.input.as_ref().unwrap().hwnd, wide("复核边缘").as_ptr());
     }
     app.end_input(true);
-    render(app, "review-thread");
-    assert_eq!(app.session.notes.items[0].replies, ["复核边缘"]);
-    assert!(app.v.hits.iter().any(|(_, a)| *a == LoopNote(n.frame)));
+    render(app, "review-inline");
+    assert_eq!(app.session.notes.items[0].text, "复核边缘");
+    assert!(app.v.hits.iter().any(|(_, a)| *a == DeleteNote(n.frame)));
+    app.action(DeleteNote(n.frame));
+    assert!(
+        app.session
+            .notes
+            .items
+            .iter()
+            .all(|item| item.frame != n.frame)
+    );
+    app.action(History(false));
+    assert_eq!(app.session.notes.items[0].text, "复核边缘");
     app.action(NotesPanel);
     app.action(NoteAt(n.frame));
     wait_for(app, |a| {
@@ -1391,6 +1421,9 @@ fn motion_bench(app: &mut App) {
 }
 fn run_hidden(reference: Option<PathBuf>) {
     unsafe {
+        if std::env::var_os("PV_EDGE_TEST").is_some() {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
         let mut token = 0;
         GdiplusStartup(
             &mut token,
@@ -1438,6 +1471,12 @@ fn run_hidden(reference: Option<PathBuf>) {
         )
         .unwrap();
         eprintln!("create_us={}", create.elapsed().as_micros());
+        if std::env::var_os("PV_EDGE_TEST").is_some() {
+            measure_edge(app);
+            DestroyWindow(hwnd);
+            GdiplusShutdown(token);
+            return;
+        }
         if let Some(dir) = std::env::var_os("PV_LAYOUT_FIXTURES") {
             stress_layout(&mut app, PathBuf::from(dir));
             drop(app);
@@ -2613,4 +2652,98 @@ fn soak(a: &mut App, dir: &std::path::Path) {
         peak.1 <= base.1 + 64 && peak.0 <= base.0 + 256,
         "base={base:?} peak={peak:?}"
     );
+}
+
+// Optional foreground measurement. No global hooks or injected desktop input.
+// Count distinct transport positions after WM_PAINT on this test window.
+fn measure_edge(mut app: App) {
+    let win = app.win;
+    app.session.pause_on_start = true;
+    app.session.open(vec![
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("samples/h264-aac.mp4"),
+    ]);
+    wait_for(&mut app, |a| {
+        a.session.ready && a.session.st.w > 0 && a.session.settled()
+    });
+    app.v.motion = true;
+    app.v.panel = Panel::None;
+    app.v.deck = 0;
+    unsafe {
+        ShowWindow(win, SW_SHOWNOACTIVATE);
+    }
+    app.fullscreen();
+    app.layout();
+    let host = app.host;
+    let rect = monitor(win).rcMonitor;
+    let height = rect.bottom - rect.top;
+    let width = rect.right - rect.left;
+    eprintln!("CHROME {}x{} dpi_scale={}", width, height, app.v.scale);
+    APP.with(|c| c.replace(Some(app)));
+    let result = std::panic::catch_unwind(|| unsafe {
+        for trial in 0..=8 {
+            let open = trial % 2 == 1;
+            if trial == 5 {
+                APP.with(|cell| cell.borrow_mut().as_mut().unwrap().action(Play));
+            }
+            let t = Instant::now();
+            let y = if open { height - 2 } else { height / 2 };
+            let point = ((y as isize) << 16) | ((width / 2) as isize);
+            APP.with(|cell| cell.borrow_mut().as_mut().unwrap().mouse(point, 0, false));
+            let mut positions = Vec::new();
+            let mut msg = MSG::default();
+            while t.elapsed() < Duration::from_millis(340) {
+                if PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) == 0 {
+                    MsgWaitForMultipleObjects(0, null(), 0, 10, QS_ALLINPUT);
+                    continue;
+                }
+                if msg.message == WM_QUIT
+                    || msg.message == WM_CLOSE
+                    || (msg.message == WM_KEYDOWN && msg.wParam == 27)
+                {
+                    return;
+                }
+                if msg.hwnd == win && (msg.message == WM_MOUSEMOVE || msg.message == MOUSE_LEAVE) {
+                    continue;
+                }
+                DispatchMessageW(&msg);
+                if msg.hwnd == win && msg.message == WM_PAINT {
+                    APP.with(|cell| {
+                        let borrow = cell.borrow();
+                        let a = borrow.as_ref().unwrap();
+                        assert!(a.host == host);
+                        let exposed = a.v.h - a.v.viewport().3;
+                        if positions.last().is_none_or(|&(_, prev)| prev != exposed) {
+                            positions.push((t.elapsed().as_millis(), exposed));
+                        }
+                    });
+                }
+            }
+            if trial > 0 {
+                let max = positions
+                    .windows(2)
+                    .map(|win| win[1].0 - win[0].0)
+                    .max()
+                    .unwrap_or_default();
+                eprintln!(
+                    "CHROME trial={trial} open={open} positions={} max_ms={max} {positions:?}",
+                    positions.len()
+                );
+                assert!(positions.len() >= 3);
+                assert!(positions.windows(2).all(|w| if open {
+                    w[1].1 > w[0].1
+                } else {
+                    w[1].1 < w[0].1
+                }));
+                assert_eq!(positions.last().unwrap().1, if open { 84 } else { 0 });
+            }
+        }
+    });
+    let mut app = APP.with(|c| c.take()).unwrap();
+    unsafe {
+        ShowWindow(win, SW_HIDE);
+    }
+    app.shutdown();
+    if let Err(e) = result {
+        std::panic::resume_unwind(e);
+    }
 }

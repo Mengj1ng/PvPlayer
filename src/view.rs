@@ -47,8 +47,10 @@ pub enum Action {
     Pen(crate::ink::Tool),
     PenColor(usize),
     History(bool),
-    Thread(u64),
-    Reply(u64),
+    Tab(Panel),
+    NoteRow(u64),
+    DeleteNote(u64),
+    Marker(u64),
     ReviewFile(bool),
     NoteRange,
     EditNote(u64),
@@ -133,7 +135,7 @@ pub enum Action {
     Size(i32),
 }
 use Action::*;
-#[derive(Clone, Copy, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Panel {
     #[default]
     None,
@@ -144,6 +146,7 @@ pub enum Panel {
 }
 #[derive(Default)]
 pub struct View {
+    pub edit_note: Option<u64>,
     pub hide_ink: bool,
     pub topbar: bool,
     pub bottom: bool,
@@ -263,7 +266,9 @@ impl View {
             let dt = self
                 .slide_at
                 .replace(now)
-                .map_or(0.016, |t| now.duration_since(t).as_secs_f32().min(0.05));
+                .map_or(if self.full { 0.004 } else { 0.016 }, |t| {
+                    now.duration_since(t).as_secs_f32().min(0.05)
+                });
             self.slide = (prev + (target - prev).signum() * dt / if hide { 0.18 } else { 0.135 })
                 .clamp(0., 1.);
         }
@@ -275,7 +280,14 @@ impl View {
     }
     fn offset(&self) -> i32 {
         let t = self.slide;
-        ((84 + self.deck) as f32 * theme::ease_move(t)).round() as i32
+        // A control revealed from the edge should move immediately. The same
+        // continuous position is used when the pointer reverses mid-flight.
+        let offset = if self.full {
+            t * t
+        } else {
+            theme::ease_move(t)
+        };
+        ((84 + self.deck) as f32 * offset).round() as i32
     }
     pub fn viewport(&self) -> R {
         let top = if (self.full || self.frameless) && !self.topbar {
@@ -301,8 +313,15 @@ impl View {
         self.rows_visible.max(1)
     }
     pub fn focus_row(&mut self, s: &Session) {
-        self.offset = s.queue.cursor();
-        self.reveal_current = true;
+        self.reveal_current = if self.query.is_empty() {
+            self.offset = s.queue.cursor();
+            true
+        } else if let Some(index) = self.matches.iter().position(|&i| i == s.queue.cursor()) {
+            self.offset = index;
+            true
+        } else {
+            false
+        };
     }
     pub fn hit(&self) -> Action {
         self.hits
@@ -787,12 +806,12 @@ impl View {
                 Panel::Media => 1,
                 _ => 0,
             };
-            for (i, act) in [List, Info, QualityPanel, NotesPanel]
+            for (i, act) in [Panel::Queue, Panel::Media, Panel::Quality, Panel::Notes]
                 .into_iter()
                 .enumerate()
             {
                 let r = R(vw + 10 + tw * i as i32, top + 4, tw, 40);
-                self.hits.push((r, act));
+                self.hits.push((r, Tab(act)));
                 let sel = i as i32 == selected;
                 c.text(
                     r,
@@ -872,14 +891,12 @@ impl View {
                     c.p.dim,
                     true,
                 );
-                let count = if full {
-                    items.len()
-                } else {
-                    self.matches.len()
-                };
+                let count = self.queue_count(items.len());
                 let available = (vh - 93).max(1);
                 let row_h = |_: usize| 38;
-                self.offset = self.offset.min(count.saturating_sub(1));
+                self.offset = self
+                    .offset
+                    .min(count.saturating_sub((available / 38).max(1) as usize));
                 if self.reveal_current && !items.is_empty() {
                     self.reveal_current = false;
                     let mut used = row_h(self.offset);
@@ -896,7 +913,7 @@ impl View {
                 let mut visible = 0;
                 for row in self.offset..count {
                     let i = if full { row } else { self.matches[row] };
-                    let p = &items[i];
+                    let Some(p) = items.get(i) else { continue };
                     let height = row_h(i);
                     if y + height > top + vh - XS {
                         break;
@@ -1262,7 +1279,6 @@ impl View {
                 }
             }
         }
-        let mut note_tip = None;
         if t.dur > 0.
             && let Some(tc) = t.timeline()
         {
@@ -1286,10 +1302,7 @@ impl View {
                 }
                 c.round(R(x - 3, y + 7, 6, 10), 3, color);
                 let r = R(x - 6, y + 5, 12, 15);
-                self.hits.push((r, NoteAt(note.frame)));
-                if r.hit(self.mouse) {
-                    note_tip = Some(note.summary());
-                }
+                self.hits.push((r, Marker(note.frame)));
             }
         }
         let half = 2 + (self.seek_hover * 2.).round() as i32;
@@ -1515,10 +1528,6 @@ impl View {
                 c.p.ink,
                 true,
             );
-        } else if let Some(text) = note_tip {
-            let x = (self.mouse.0 - 125).clamp(12, (w - 262).max(12));
-            c.round(R(x, h - 82, 250, 30), 9, c.p.active);
-            c.text(R(x + 10, h - 82, 230, 30), text, 13, c.p.ink, false);
         } else if let Some((s, at)) = &self.toast {
             let exit = if self.motion {
                 theme::feedback_exit((at.elapsed().as_secs_f32() - 1.43) / 0.17)
@@ -1539,6 +1548,26 @@ impl View {
             );
         }
     }
+    pub fn bubble_bounds(&self, r: R, width: i32, marker: bool) -> R {
+        let x = (r.mid().0 - width / 2).clamp(SM, (self.w - width - SM).max(SM));
+        let y = if marker {
+            // Float above the entire transport, including its waveform.
+            let view = self.viewport();
+            (view.1 + view.3).min(self.h - 84 - self.deck) - SM - XXL
+        } else if r.1 < self.h / 2 {
+            r.1 + r.3 + SM
+        } else {
+            r.1 - SM - XXL
+        };
+        R(x, y.clamp(SM, (self.h - SM - XXL).max(SM)), width, XXL)
+    }
+    pub fn queue_count(&self, total: usize) -> usize {
+        if self.query.is_empty() {
+            total
+        } else {
+            self.matches.len()
+        }
+    }
     pub fn hint(&self) -> Option<(R, &'static str)> {
         use Action::*;
         if !self.tips || self.hidden && !self.topbar || self.entry.is_some() || self.drag != Blank {
@@ -1549,6 +1578,8 @@ impl View {
             History(true) => "恢复刚撤销的操作  Ctrl+Shift+Z",
             WriteNotes => "保存当前批注  Ctrl+S",
             DeleteNotes => "清空当前素材的所有批注",
+            DeleteNote(_) => "删除这条批注",
+            EditNote(_) => "编辑批注",
             CompareEnd => "关闭对比",
             Pin => "窗口置顶  Ctrl+T",
             Min => "最小化",
@@ -1676,167 +1707,227 @@ fn neighbouring_hints_and_idle_repaint_are_bounded() {
 }
 
 impl View {
+    pub fn review_grid(&self) -> ReviewGrid {
+        let R(_, top, vw, vh) = self.viewport();
+        ReviewGrid::new(R(vw, top + 54, self.side(), vh - 54))
+    }
+    pub fn editing_row(&self, s: &Session) -> Option<usize> {
+        let f = self.edit_note?;
+        Some(s.notes.items.partition_point(|n| n.frame < f))
+    }
+    pub fn editor_box(&self, s: &Session) -> Option<R> {
+        let grid = self.review_grid();
+        let index = self.editing_row(s)?;
+        let count = s.notes.items.len()
+            + usize::from(s.notes.items.get(index).map(|n| n.frame) != self.edit_note);
+        let offset = grid.reveal(self.note_offset.min(count.saturating_sub(grid.rows)), index);
+        let R(x, y, w, _) = grid.row(index.saturating_sub(offset));
+        Some(R(x + 12, y + 31, w - 24, 24))
+    }
     fn review_panel(&mut self, c: &Canvas, s: &Session, R(x, y, w, h): R) {
         let book = &s.notes;
+        let grid = self.review_grid();
         let count = book.items.len();
-        let span = book
-            .start
-            .map_or_else(|| "标记区间".to_string(), |f| format!("结束 #{f}"));
-        let cells = [
-            (AddNote, "帧批注", false),
-            (NoteRange, &span, book.start.is_some()),
-        ];
-        let bw = (w - 20) / 2;
-        for (i, (action, title, active)) in cells.into_iter().enumerate() {
-            let r = R(x + 8 + i as i32 * (bw + 4), y, bw, 28);
-            c.round(r, 5, c.p.layer);
-            let col = if s.ready {
-                self.button(c, r, action, active)
-            } else {
-                c.p.faint
-            };
-            c.text(r, title, 12, col, true);
-        }
-        if h < 72 {
-            return;
-        }
-        let (y, h) = if h >= 236 {
-            let col = (w - 16) / 6;
-            for (i, (tool, label)) in crate::ink::Tool::ALL.into_iter().enumerate() {
-                let r = R(x + 8 + col * i as i32, y + 35, col - 1, 28);
-                let active = self.pen == tool;
-                let fg = self.button(c, r, Pen(tool), active);
-                c.text(r, label, if col < 54 { 11 } else { 12 }, fg, true);
-            }
-            let step = ((w - 144) / 5).clamp(16, 35);
-            for (i, &color) in crate::ink::COLORS.iter().enumerate() {
-                let r = R(x + 9 + step * i as i32, y + 68, step, 24);
-                let (cx, cy) = r.mid();
-                self.button(c, r, PenColor(i), false);
-                c.circle(cx, cy, 8, if i == self.ink { c.p.ink } else { c.p.track });
-                c.circle(cx, cy, 7, c.p.floor);
-                c.circle(cx, cy, if i == self.ink { 5 } else { 6 }, color);
-            }
-            for (i, label) in ["撤销", "恢复上一步"].into_iter().enumerate() {
-                let r = if i == 0 {
-                    R(x + w - 137, y + 67, 47, 25)
-                } else {
-                    R(x + w - 88, y + 67, 80, 25)
-                };
-                let fg = if book.can(i == 1) {
-                    self.button(c, r, History(i == 1), false)
+        let editing = self.editing_row(s);
+        let extra = self
+            .edit_note
+            .is_some_and(|f| !book.items.iter().any(|n| n.frame == f));
+        let len = count + usize::from(extra);
+        if grid.header > 0 {
+            let span = book
+                .start
+                .map_or_else(|| "标记区间".to_string(), |f| format!("结束 #{f}"));
+            let cells = [
+                (AddNote, "帧批注", false),
+                (NoteRange, &span, book.start.is_some()),
+            ];
+            let bw = (w - 20) / 2;
+            for (i, (action, title, active)) in cells.into_iter().enumerate() {
+                let r = R(x + 8 + i as i32 * (bw + 4), y, bw, 28);
+                c.round(r, 5, c.p.layer);
+                let col = if s.ready {
+                    self.button(c, r, action, active)
                 } else {
                     c.p.faint
                 };
-                c.text(r, label, 12, fg, true);
+                c.text(r, title, 12, col, true);
             }
-            (y + 68, h - 68)
-        } else {
-            (y, h)
-        };
-        let eye = R(x + w - 153, y + 34, 76, 24);
-        let fg = self.button(c, eye, ShowInk, self.hide_ink);
-        c.text(
-            eye,
-            if self.hide_ink {
-                "显示标注"
+            if h < 72 {
+                return;
+            }
+            let (y, _h) = if grid.header >= 132 {
+                let col = (w - 16) / 6;
+                for (i, (tool, label)) in crate::ink::Tool::ALL.into_iter().enumerate() {
+                    let r = R(x + 8 + col * i as i32, y + 35, col - 1, 28);
+                    let active = self.pen == tool;
+                    let fg = self.button(c, r, Pen(tool), active);
+                    c.text(r, label, if col < 54 { 11 } else { 12 }, fg, true);
+                }
+                let step = ((w - 144) / 5).clamp(16, 35);
+                for (i, &color) in crate::ink::COLORS.iter().enumerate() {
+                    let r = R(x + 9 + step * i as i32, y + 68, step, 24);
+                    let (cx, cy) = r.mid();
+                    self.button(c, r, PenColor(i), false);
+                    c.circle(cx, cy, 8, if i == self.ink { c.p.ink } else { c.p.track });
+                    c.circle(cx, cy, 7, c.p.floor);
+                    c.circle(cx, cy, if i == self.ink { 5 } else { 6 }, color);
+                }
+                for (i, label) in ["撤销", "恢复上一步"].into_iter().enumerate() {
+                    let r = if i == 0 {
+                        R(x + w - 137, y + 67, 47, 25)
+                    } else {
+                        R(x + w - 88, y + 67, 80, 25)
+                    };
+                    let fg = if book.can(i == 1) {
+                        self.button(c, r, History(i == 1), false)
+                    } else {
+                        c.p.faint
+                    };
+                    c.text(r, label, 12, fg, true);
+                }
+                (y + 68, h - 68)
             } else {
-                "隐藏标注"
-            },
-            12,
-            fg,
-            true,
-        );
-        let stats = format!("{}   {count}", crate::locale::tr("批注"));
-        c.text(R(x + 12, y + 34, w - 90, 24), &stats, 12, c.p.dim, false);
-        for (i, next) in [false, true].into_iter().enumerate() {
-            let r = R(x + w - 74 + i as i32 * 34, y + 34, 30, 24);
-            let col = if count > 0 {
-                self.button(c, r, StepNote(next), false)
-            } else {
-                c.p.faint
+                (y, h)
             };
-            c.text(r, if next { "↓" } else { "↑" }, 14, col, true);
+            let eye = R(x + w - 153, y + 34, 76, 24);
+            let fg = self.button(c, eye, ShowInk, self.hide_ink);
+            c.text(
+                eye,
+                if self.hide_ink {
+                    "显示标注"
+                } else {
+                    "隐藏标注"
+                },
+                12,
+                fg,
+                true,
+            );
+            let stats = format!("{}   {count}", crate::locale::tr("批注"));
+            c.text(R(x + 12, y + 34, w - 90, 24), &stats, 12, c.p.dim, false);
+            for (i, next) in [false, true].into_iter().enumerate() {
+                let r = R(x + w - 74 + i as i32 * 34, y + 34, 30, 24);
+                let col = if count > 0 {
+                    self.button(c, r, StepNote(next), false)
+                } else {
+                    c.p.faint
+                };
+                c.text(r, if next { "↓" } else { "↑" }, 14, col, true);
+            }
         }
-        let rows = ((h - 108) / 84).max(0) as usize;
-        self.note_offset = self.note_offset.min(count.saturating_sub(rows));
+        let rows = grid.rows;
+        self.note_offset = self.note_offset.min(len.saturating_sub(rows));
+        if let Some(index) = editing {
+            self.note_offset = grid.reveal(self.note_offset, index);
+        }
         let Some(tc) = s.st.timeline().filter(|_| s.ready) else {
             return;
         };
         let frame = tc.frame(s.st.time());
-        if count == 0 && rows > 0 {
+        if len == 0 && rows > 0 {
             c.text(
-                R(x + 8, y + 74, w - 16, 28),
+                grid.row(0),
                 "按 N 批注 · Ctrl 拖框标记",
-                14,
+                TEXT,
                 c.p.dim,
                 true,
             );
         }
-        for (i, n) in book
-            .items
-            .iter()
-            .skip(self.note_offset)
-            .take(rows)
-            .enumerate()
-        {
-            let r = R(x + 8, y + 64 + i as i32 * 84, w - 16, 80);
+        let stamp = |f| tc.relative().format(tc.seconds(f));
+        for i in self.note_offset..(self.note_offset + rows).min(len) {
+            let r = grid.row(i - self.note_offset);
+            let active = editing == Some(i);
+            if active {
+                c.round(r, 6, c.p.active);
+                let f = self.edit_note.unwrap();
+                let hint = format!("#{}    {}", f, crate::locale::tr("Enter 保存 · Esc 取消"));
+                c.raw_text(
+                    R(r.0 + MD, r.1 + XS, r.2 - XL, 22),
+                    &hint,
+                    CAPTION,
+                    c.p.accent,
+                    false,
+                );
+                c.round(R(r.0 + SM, r.1 + 28, r.2 - LG, 30), 4, c.p.layer);
+                continue;
+            }
+            let index = i - usize::from(extra && editing.is_some_and(|a| i > a));
+            let n = &book.items[index];
             let current = (n.frame..=n.end).contains(&frame);
-            c.round(r, 6, if current { c.p.active } else { c.p.layer });
-            let left = R(r.0, r.1, r.2 - 58, 54);
-            let col = self.button(c, left, NoteAt(n.frame), current);
-            let stamp = |f| tc.relative().format(tc.seconds(f));
-            let time = if n.frame == n.end {
-                format!("{}   #{}", stamp(n.frame), n.frame)
-            } else if w < 290 {
-                format!("#{} – #{}", n.frame, n.end)
+            let left = R(r.0, r.1, r.2 - 44, r.3);
+            let over = left.hit(self.mouse);
+            c.round(
+                r,
+                6,
+                if current {
+                    c.p.active
+                } else if over {
+                    c.p.hot
+                } else {
+                    c.p.layer
+                },
+            );
+            self.hits.push((left, NoteRow(n.frame)));
+            let range = n.frame != n.end;
+            let right = r.0 + r.2;
+            let time = if range {
+                let both = format!("{} – {}", stamp(n.frame), stamp(n.end));
+                if c.text_width(&both, 12, true) > left.2 - 70 {
+                    format!("#{} – #{}", n.frame, n.end)
+                } else {
+                    both
+                }
             } else {
-                format!("{} – {}", stamp(n.frame), stamp(n.end))
+                format!("{}   #{}", stamp(n.frame), n.frame)
             };
             c.mono(
-                R(left.0 + 9, left.1 + 5, left.2 - 14, 20),
+                R(
+                    r.0 + MD,
+                    r.1 + 6,
+                    (left.2 - if range { 70 } else { 16 }).max(1),
+                    22,
+                ),
                 &time,
-                12,
-                c.p.mint,
+                CAPTION,
+                if current { c.p.accent } else { c.p.dim },
                 false,
             );
             c.raw_text(
-                R(left.0 + 9, left.1 + 26, left.2 - 14, 27),
+                R(r.0 + MD, r.1 + 29, left.2 - LG, 26),
                 n.summary(),
-                13,
-                col,
+                TEXT,
+                c.p.ink,
                 false,
             );
-            let thread = R(r.0 + 5, r.1 + 53, r.2 - 64, 24);
-            if !n.replies.is_empty() {
-                let hint = format!("{} {}  ›", n.replies.len(), crate::locale::tr("跟进"));
-                let col = self.button(c, thread, Thread(n.frame), false);
-                c.text(
-                    R(thread.0 + 5, thread.1, thread.2 - 5, thread.3),
-                    &hint,
-                    12,
-                    if thread.hit(self.mouse) { col } else { c.p.dim },
-                    false,
-                );
+            let edit = R(right - 44, r.1 + 3, 40, 28);
+            let fg = self.button(c, edit, EditNote(n.frame), false);
+            c.text(edit, "编辑", CAPTION, fg, true);
+            let del = R(right - 44, r.1 + 32, 40, 28);
+            self.hits.push((del, DeleteNote(n.frame)));
+            if del.hit(self.mouse) {
+                c.round(del, 5, c.p.hot);
             }
-            let action = |dy| R(r.0 + r.2 - 55, r.1 + dy, 51, 24);
-            let reply = action(53);
-            let ink = self.button(c, reply, Reply(n.frame), false);
-            c.text(reply, "跟进", 12, ink, true);
-            let range = n.end > n.frame;
-            let edit = action(3);
-            let ink = self.button(c, edit, EditNote(n.frame), false);
-            c.text(edit, "编辑", 11, ink, true);
+            let (cx, cy) = del.mid();
+            c.glyph(
+                icons::CLOSE,
+                cx,
+                cy,
+                12,
+                if del.hit(self.mouse) {
+                    c.p.danger
+                } else {
+                    c.p.dim
+                },
+            );
             if range {
-                let r = action(28);
+                let button = R(right - 96, r.1 + 3, 50, 28);
                 let looping = s.st.a.zip(s.st.b).is_some_and(|(a, b)| {
                     tc.frame(a) == n.frame && tc.frame(b) == n.end.saturating_add(1)
                 });
-                let col = self.button(c, r, LoopNote(n.frame), looping);
-                c.text(r, if looping { "停止" } else { "循环" }, 11, col, true);
+                let col = self.button(c, button, LoopNote(n.frame), looping);
+                c.text(button, if looping { "停止" } else { "循环" }, 12, col, true);
             }
         }
-        if h >= 108 {
+        if grid.footer {
             let bw = (w - 28) / 4;
             let export = self.report.as_ref().map_or_else(
                 || "图文报告".to_owned(),
@@ -1863,6 +1954,67 @@ impl View {
                 };
                 c.text(r, t, 12, ink, true);
             }
+        }
+    }
+}
+
+// The inline EDIT control and painted cards share these bounds at every DPI.
+pub struct ReviewGrid {
+    area: R,
+    header: i32,
+    footer: bool,
+    rows: usize,
+}
+impl ReviewGrid {
+    const STEP: i32 = 68;
+    fn new(area: R) -> Self {
+        let footer = area.3 >= Self::STEP + 40;
+        let usable = area.3 - if footer { 40 } else { 0 };
+        let header = if usable >= Self::STEP + 132 {
+            132
+        } else if usable >= Self::STEP + 64 {
+            64
+        } else {
+            0
+        };
+        Self {
+            area,
+            header,
+            footer,
+            rows: ((usable - header) / Self::STEP).max(1) as usize,
+        }
+    }
+    fn row(&self, i: usize) -> R {
+        let R(x, y, w, _) = self.area;
+        R(
+            x + SM,
+            y + self.header + i as i32 * Self::STEP,
+            w - LG,
+            Self::STEP - XS,
+        )
+    }
+    fn reveal(&self, offset: usize, i: usize) -> usize {
+        offset.min(i).max((i + 1).saturating_sub(self.rows))
+    }
+}
+
+#[cfg(test)]
+mod interaction_tests {
+    use super::*;
+    proptest::proptest! {
+        #[test]
+        fn marker_popup_above_transport(w in 640i32..4000,h in 408i32..2161,deck in 0i32..120,x in 0i32..4000,width in 36i32..389) {
+            let v=View{w,h,deck,..Default::default()};
+            let r=v.bubble_bounds(R(x.min(w),h-60,12,15),width,true);
+            proptest::prop_assert!(r.0>=0 && r.0+r.2<=w && r.1+r.3<=v.viewport().1+v.viewport().3-SM);
+        }
+        #[test]
+        fn note_editor_stays_in_grid(h in 64i32..1400,item in 0usize..500,scroll in 0usize..500) {
+            let grid=ReviewGrid::new(R(0,0,320,h));
+            let offset=grid.reveal(scroll,item);
+            let r=grid.row(item-offset);
+            proptest::prop_assert!(offset<=item && item-offset<grid.rows);
+            let limit=h-if grid.footer{40}else{0};proptest::prop_assert!(r.1>=grid.header && r.1+r.3<=limit);
         }
     }
 }

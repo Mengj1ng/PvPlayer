@@ -140,13 +140,7 @@ pub fn choices(app: &App, a: Action) -> Vec<Item> {
             .map(|(i, p)| cmd(p.description(), SetColor(i)).mark(*p == s.profile))
             .chain([
                 sep(),
-                cmd("音频波形\tShift+W", StudioToggle(prefs::waveform))
-                    .icon(icons::LINE_CHART)
-                    .mark(app.prefs.flag(prefs::waveform)),
-                cmd("响度与频谱\tShift+M", AudioDock)
-                    .icon(icons::SOUND)
-                    .mark(app.displays.audio.open),
-                cmd("色彩监看\tF9", Scopes),
+                cmd("色彩监看\tF9", Scopes).mark(app.displays.scopes.open),
                 group("监看 LUT", lut_tools(s)),
                 charts(),
             ])
@@ -555,6 +549,13 @@ pub fn root(app: &App) -> Vec<Item> {
                 cmd("减小音量\t↓", Gain(-1)),
                 cmd("静音\tM", Mute).mark(s.st.mute),
                 sep(),
+                cmd("音频波形\tShift+W", StudioToggle(prefs::waveform))
+                    .icon(icons::LINE_CHART)
+                    .mark(app.prefs.flag(prefs::waveform)),
+                cmd("响度与频谱\tShift+M", AudioDock)
+                    .icon(icons::SOUND)
+                    .mark(app.displays.audio.open),
+                sep(),
                 cmd("声音设置…", Options(7)),
             ],
         )
@@ -953,6 +954,11 @@ pub fn test_tree(app: &App, dc: HDC, folder: Option<&std::ffi::OsStr>) {
     let tree = root(app);
     assert!(tree.iter().any(|i| i.action == Options(0)));
     assert!(tree.iter().any(|i| i.action == List));
+    let sound = tree.iter().find(|i| i.name == "声音").unwrap();
+    for action in [StudioToggle(prefs::waveform), AudioDock] {
+        assert!(!choices(app, Color).iter().any(|i| i.action == action));
+        assert_eq!(sound.child.iter().filter(|i| i.action == action).count(), 1);
+    }
     let mut popup = Popup::open(app.win, tree.clone(), true).unwrap();
     unsafe {
         let win = popup.levels[0].hwnd;

@@ -11,6 +11,7 @@ foreach($ext in $extensions) {
     & "$PSScriptRoot\export-icon.ps1" -Target "$dest\icons/$ext.ico" -Label $ext
 }
 $compiler="$env:SystemRoot/Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-& $compiler /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll "/win32icon:$PSScriptRoot\..\assets\PvPlayer.ico" "/out:$dest\PvIntegration.exe" "$PSScriptRoot\Integration.cs"
+$fx=Split-Path -Parent $compiler
+& $compiler /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ /r:System.Web.Extensions.dll "/r:$fx\WPF\WindowsBase.dll" "/r:$fx\WPF\PresentationCore.dll" "/r:$fx\WPF\PresentationFramework.dll" "/r:$fx\System.Xaml.dll" "/win32icon:$PSScriptRoot\..\assets\PvPlayer.ico" "/out:$dest\PvIntegration.exe" "$PSScriptRoot\Integration.cs" "$PSScriptRoot\PlayerDialog.cs"
 if($LASTEXITCODE){throw 'Integration build failed'}
 $extensions|Set-Content "$dest\icons/formats.txt" -Encoding ascii

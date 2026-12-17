@@ -27,6 +27,26 @@ if (!$PackageOnly) {
 if (!$Package) { return }
 $dir=(Get-Item -LiteralPath $Package).FullName
 $files=Get-ChildItem -LiteralPath $dir -Force -File -Recurse
+# Only the build sources ship PowerShell. Reject stray test helpers and stale copies.
+$repo=(Resolve-Path "$PSScriptRoot/..").Path
+if (Test-Path -LiteralPath "$repo/.git") {
+    $scripts=@(& git -C $repo ls-files -- 'scripts/*.ps1')
+    if ($LASTEXITCODE -or !$scripts.Count) { throw 'Unable to verify tracked build scripts' }
+} else {
+    # Rebuild from a source distribution without Git metadata.
+    $scripts=@(Get-ChildItem -LiteralPath $PSScriptRoot -File -Filter '*.ps1' | ForEach-Object { "scripts/$($_.Name)" })
+}
+foreach ($file in $files) {
+    if ($file.Extension -notin '.ps1','.psm1','.psd1','.cmd','.bat','.js','.vbs','.wsf','.hta') { continue }
+    $relative=[IO.Path]::GetRelativePath($dir,$file.FullName).Replace('\','/')
+    if ($relative -cnotmatch '^source/(scripts/[^/]+\.ps1)$' -or $Matches[1] -cnotin $scripts) {
+        throw "Unexpected script in package: $relative"
+    }
+    $source=Join-Path $repo $Matches[1]
+    if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne (Get-FileHash -LiteralPath $source).Hash) {
+        throw "Build script mismatch: $relative"
+    }
+}
 $allowedClips='alpha-4444.mov','charts/709-tv.mkv','charts/709-pc.mkv','charts/2020-pq.mkv','charts/2020-hlg.mkv'
 $required='PvPlayer.exe','PvCheck.exe','PvIntegration.exe','PvScopes.dll','libmpv-2.dll','ffmpeg.exe','ffprobe.exe'
 $checks=@{}

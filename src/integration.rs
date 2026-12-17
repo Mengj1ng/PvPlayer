@@ -31,6 +31,14 @@ fn manage() -> String {
     }
     if std::process::Command::new(script)
         .arg("formats")
+        .env(
+            "PVPLAYER_UI_THEME",
+            if skin::current().dark {
+                "dark"
+            } else {
+                "light"
+            },
+        )
         .creation_flags(0x08000000)
         .spawn()
         .is_err()
@@ -42,6 +50,14 @@ fn manage() -> String {
 }
 
 use super::*;
+pub const PROJECT: &str = "https://github.com/Mengj1ng/PvPlayer";
+pub fn check_about() {
+    if !cfg!(test) {
+        std::thread::spawn(|| {
+            updates(false, false);
+        });
+    }
+}
 use std::os::windows::ffi::OsStrExt;
 #[repr(C)]
 struct Transfer {
@@ -134,45 +150,102 @@ fn version(v: &str) -> Option<[u32; 3]> {
     ];
     it.next().is_none().then_some(nums)
 }
-static STATE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-pub fn update_status() -> Option<String> {
-    STATE.lock().ok()?.clone()
+const CHECKING: &str = "正在后台检查更新";
+const FAILED: &str = "更新检查或校验失败";
+const UNREACHABLE: &str = "无法连接 GitHub";
+const TIMEOUT: &str = "连接超时";
+const LIMITED: &str = "检查次数受限，请稍后重试";
+const SERVICE: &str = "GitHub 暂时不可用";
+#[derive(Clone, Default)]
+pub struct UpdateState {
+    pub status: Option<String>,
+    pub latest: Option<String>,
 }
-fn run_updater(options: &str) -> Option<String> {
-    let exe = std::env::current_exe()
-        .ok()?
-        .with_file_name("PvIntegration.exe");
-    let result = std::process::Command::new(exe)
-        .args([
-            if options == "-Download" {
-                "download"
-            } else {
-                "check"
-            },
-            env!("CARGO_PKG_VERSION"),
-        ])
-        .creation_flags(0x08000000)
-        .output()
-        .ok()?;
-    if !result.status.success() {
-        #[cfg(test)]
-        eprintln!(
-            "{:?} {}",
-            result.status,
-            String::from_utf8_lossy(&result.stderr)
-        );
-        return None;
+static STATE: std::sync::Mutex<UpdateState> = std::sync::Mutex::new(UpdateState {
+    status: None,
+    latest: None,
+});
+pub fn snapshot() -> UpdateState {
+    STATE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+impl UpdateState {
+    fn begin(&mut self) -> bool {
+        if self.status.as_deref() == Some(CHECKING) {
+            return false;
+        }
+        self.latest = None;
+        self.status = Some(CHECKING.into());
+        true
     }
-    Some(String::from_utf8(result.stdout).ok()?.trim().to_string())
+    pub fn about_text(&self) -> String {
+        if let Some(tag) = &self.latest {
+            return format!("{}  {tag}   ›", locale::tr("发现新版本"));
+        }
+        locale::tr(match self.status.as_deref() {
+            Some("已是最新版本") => "已是最新版本",
+            Some(UNREACHABLE) => "无法连接 GitHub，点击重试",
+            Some(TIMEOUT) => "连接超时，点击重试",
+            Some(LIMITED) => LIMITED,
+            Some(SERVICE) => "GitHub 暂时不可用，点击重试",
+            Some(FAILED) => "检查失败，点击重试",
+            _ => "正在检查更新…",
+        })
+        .into_owned()
+    }
 }
-fn fetch(download: bool, manual: bool) -> Option<String> {
-    let status = run_updater(if download { "-Download" } else { "" })?;
+pub fn update_status() -> Option<String> {
+    snapshot().status
+}
+fn run_updater(
+    exe: &std::path::Path,
+    download: bool,
+    current: &str,
+) -> Result<String, &'static str> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(exe)
+        .args([if download { "download" } else { "check" }, current])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(0x08000000)
+        .spawn()
+        .map_err(|_| FAILED)?;
+    // DNS and proxy discovery can outlive the HTTP timeout. Only bound the
+    // metadata helper here; a download owns a partial file and cleans it up.
+    if !download {
+        let started = Instant::now();
+        while child.try_wait().map_err(|_| FAILED)?.is_none() {
+            if started.elapsed() >= Duration::from_secs(12) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(TIMEOUT);
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    }
+    let result = child.wait_with_output().map_err(|_| FAILED)?;
+    match result.status.code() {
+        Some(0) => Ok(String::from_utf8(result.stdout)
+            .map_err(|_| FAILED)?
+            .trim()
+            .to_string()),
+        Some(2) => Err(UNREACHABLE),
+        Some(3) => Err(TIMEOUT),
+        Some(4) => Err(LIMITED),
+        Some(5) => Err(SERVICE),
+        _ => Err(FAILED),
+    }
+}
+fn describe(state: &mut UpdateState, status: &str, download: bool, manual: bool) -> Option<String> {
     if status == "current" {
         return Some("已是最新版本".into());
     }
     let (phase, tag) = status.split_once(' ')?;
     if version(tag)? <= version(env!("CARGO_PKG_VERSION"))? {
         return None;
+    }
+    if phase == "available" || phase == "ready" && download {
+        state.latest = Some(tag.to_owned());
     }
     match phase {
         "available" => Some(format!("可更新至 {tag} · 在基本设置中下载")),
@@ -200,18 +273,67 @@ fn fetch(download: bool, manual: bool) -> Option<String> {
     }
 }
 pub fn updates(download: bool, manual: bool) -> Option<String> {
-    {
-        let mut state = STATE.lock().ok()?;
-        if state.as_deref() == Some("正在后台检查更新") {
-            return None;
-        }
-        *state = Some("正在后台检查更新".into());
+    if !STATE.lock().ok()?.begin() {
+        return None;
     }
-    let message = fetch(download, manual);
-    let show = manual || message.as_deref().is_some_and(|s| s != "已是最新版本");
-    let status = message.unwrap_or_else(|| "更新检查或校验失败".into());
-    *STATE.lock().ok()? = Some(status.clone());
-    show.then_some(status)
+    let result = std::env::current_exe().map_err(|_| FAILED).and_then(|exe| {
+        run_updater(
+            &exe.with_file_name("PvIntegration.exe"),
+            download,
+            env!("CARGO_PKG_VERSION"),
+        )
+    });
+    let state = finish(result, download, manual);
+    let show = manual || state.latest.is_some();
+    let message = state.status.clone();
+    *STATE.lock().ok()? = state;
+    message.filter(|_| show)
+}
+fn finish(result: Result<String, &'static str>, download: bool, manual: bool) -> UpdateState {
+    let mut state = UpdateState::default();
+    let message = match result {
+        Ok(status) => {
+            describe(&mut state, &status, download, manual).unwrap_or_else(|| FAILED.into())
+        }
+        Err(error) => error.to_owned(),
+    };
+    state.status = Some(message);
+    state
+}
+#[test]
+fn about_only_shows_newer_stable_versions() {
+    let check = |msg: &str| finish(Ok(msg.into()), false, false);
+    assert!(check("current").latest.is_none());
+    for invalid in [
+        "available v0.99.99",
+        "available v99.5.1-pre",
+        "available unknown",
+        "waiting v99.5.1",
+        "ready v99.5.1",
+    ] {
+        assert_eq!(check(invalid).status.as_deref(), Some(FAILED));
+        assert!(check(invalid).latest.is_none());
+    }
+    assert_eq!(
+        check("available v99.5.1").latest.as_deref(),
+        Some("v99.5.1")
+    );
+}
+#[test]
+fn update_retry_never_keeps_a_stale_release_link() {
+    for error in [UNREACHABLE, TIMEOUT, LIMITED, SERVICE, FAILED] {
+        let mut state = finish(Ok("available v99.5.1".into()), false, false);
+        assert!(state.begin());
+        assert!(!state.begin());
+        assert!(state.latest.is_none());
+        state = finish(Err(error), false, false);
+        assert!(state.latest.is_none());
+        assert_eq!(state.status.as_deref(), Some(error));
+        assert!(!state.about_text().contains("99.5.1"));
+        assert!(state.begin());
+        state = finish(Ok("current".into()), false, false);
+        assert_eq!(state.status.as_deref(), Some("已是最新版本"));
+    }
 }
 #[test]
 fn release_response() {

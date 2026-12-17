@@ -7,7 +7,6 @@ use windows_sys::Win32::UI::Input::Ime::{
 pub enum Field {
     Note(u64),
     Label(u64, ink::Pos, usize),
-    Reply(u64),
     Range(u64, u64),
     Boxed(u64, notes::Region),
     Offset,
@@ -84,15 +83,21 @@ impl App {
         if !matches!(field, Field::Search) {
             self.session.m.set("pause", &Value::Flag(true));
         }
-        self.v.hidden = false;
+        let note = match field {
+            Field::Note(f) | Field::Boxed(f, _) | Field::Range(f, _) => Some(f),
+            _ => None,
+        };
+        if note.is_some() {
+            self.select_panel(Panel::Notes);
+            self.layout();
+            self.hide_preview();
+        } else {
+            self.v.hidden = false;
+        }
         let (text, caption) = match field {
             Field::Label(frame, ..) => (
                 String::new(),
                 format!("画面文字 #{frame}    Enter 确认    Esc 取消"),
-            ),
-            Field::Reply(frame) => (
-                String::new(),
-                format!("跟进 #{frame}    Enter 确认    Esc 取消"),
             ),
             Field::Note(frame) | Field::Range(frame, _) | Field::Boxed(frame, _) => (
                 self.session
@@ -102,13 +107,7 @@ impl App {
                     .find(|n| n.frame == frame)
                     .map(|n| n.summary().to_owned())
                     .unwrap_or_default(),
-                if let Field::Boxed(_, _) = field {
-                    format!("区域批注 #{frame}    Enter 保存    Esc 取消")
-                } else if let Field::Range(_, end) = field {
-                    format!("区间 #{frame} – #{end}    Enter 保存    Esc 取消")
-                } else {
-                    format!("帧 #{frame} 批注    Enter 保存    Esc 取消    清空后保存可删除")
-                },
+                String::new(),
             ),
             Field::Search => (
                 self.v.query.clone(),
@@ -126,7 +125,7 @@ impl App {
                 0,
                 wide("EDIT").as_ptr(),
                 wide(text).as_ptr(),
-                WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32,
+                WS_CHILD | ES_AUTOHSCROLL as u32,
                 0,
                 0,
                 1,
@@ -141,7 +140,7 @@ impl App {
                 return;
             }
             let font = CreateFontW(
-                -(16. * self.v.scale) as i32,
+                -((if note.is_some() { 14. } else { 16. }) * self.v.scale).round() as i32,
                 0,
                 0,
                 0,
@@ -156,12 +155,21 @@ impl App {
                 0,
                 wide("Microsoft YaHei UI").as_ptr(),
             );
-            SendMessageW(ctrl, WM_SETFONT, font as usize, 1);
+            SendMessageW(ctrl, WM_SETFONT, font as usize, 0);
+            SendMessageW(
+                ctrl,
+                windows_sys::Win32::UI::Controls::EM_LIMITTEXT,
+                4095,
+                0,
+            );
             if matches!(field, Field::Label(..)) {
                 SendMessageW(ctrl, windows_sys::Win32::UI::Controls::EM_LIMITTEXT, 120, 0);
             }
             SendMessageW(ctrl, EM_SETSEL, 0, -1);
-            self.v.input = Some((caption, matches!(field, Field::Label(..))));
+            self.v.edit_note = note;
+            self.v.input = note
+                .is_none()
+                .then_some((caption, matches!(field, Field::Label(..))));
             self.input = Some(Input {
                 hwnd: ctrl,
                 font,
@@ -170,6 +178,7 @@ impl App {
             });
 
             self.layout_input();
+            ShowWindow(ctrl, SW_SHOW);
             SetFocus(ctrl);
         }
         self.refresh();
@@ -177,7 +186,9 @@ impl App {
     pub fn layout_input(&self) {
         if let Some(input) = &self.input {
             let f = |n: i32| (n as f32 * self.v.scale).round() as i32;
-            let (x, y, w) = if let Field::Label(_, point, _) = input.field {
+            let (x, y, w) = if let Some(R(x, y, w, _)) = self.v.editor_box(&self.session) {
+                (x, y, w)
+            } else if let Field::Label(_, point, _) = input.field {
                 let R(x, y, w, h) = self.v.viewport();
                 let (spans, pan) = self.image_transform();
                 let pos = |i: usize| {
@@ -199,7 +210,7 @@ impl App {
                     f(x),
                     f(y),
                     f(w),
-                    f(28),
+                    f(if self.v.edit_note.is_some() { 24 } else { 28 }),
                     SWP_NOACTIVATE,
                 );
             }
@@ -210,6 +221,7 @@ impl App {
             return;
         };
         self.v.input = None;
+        self.v.edit_note = None;
         if commit && self.session.generation == input.generation {
             let mut buf = [0u16; 4096];
             let n = unsafe { GetWindowTextW(input.hwnd, buf.as_mut_ptr(), buf.len() as i32) };
@@ -227,10 +239,6 @@ impl App {
                         )
                     }
                 }
-                Field::Reply(frame) => annotation_result(
-                    self.session.notes.reply(frame, &text),
-                    self.session.notes.remember,
-                ),
                 Field::Search => {
                     self.filter_queue(text);
                     "已更新列表筛选".into()
@@ -247,6 +255,7 @@ impl App {
                 {
                     "未更改".into()
                 }
+                Field::Note(_) | Field::Range(_, _) if text.trim().is_empty() => "已取消".into(),
                 Field::Note(frame) | Field::Range(frame, _) | Field::Boxed(frame, _) => {
                     let result = match input.field {
                         Field::Boxed(_, region) => self.session.notes.mark(frame, region, &text),
@@ -255,12 +264,6 @@ impl App {
                     };
                     match result {
                         Err(e) => format!("批注仅保留在内存 · {e}"),
-                        Ok(())
-                            if text.trim().is_empty()
-                                && !matches!(input.field, Field::Boxed(..)) =>
-                        {
-                            "已删除该帧批注".into()
-                        }
                         Ok(()) if !self.session.notes.remember => {
                             "本次审片已标记 · 可导出 CSV".into()
                         }

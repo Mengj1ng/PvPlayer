@@ -253,6 +253,7 @@ fn metadata(p: &Path) -> String {
 pub struct Search {
     pending: Option<Receiver<Option<usize>>>,
     size: usize,
+    revision: u64,
 }
 impl App {
     pub fn filter_queue(&mut self, query: String) {
@@ -265,6 +266,7 @@ impl App {
         }
         let items = self.session.queue.items().to_vec();
         self.search.size = items.len();
+        self.search.revision = self.session.queue_revision;
         let query = self.v.query.clone();
         let (tx, rx) = mpsc::channel();
         self.search.pending = Some(rx);
@@ -287,8 +289,15 @@ impl App {
         });
     }
     pub fn search_tick(&mut self) -> bool {
-        if self.search.size != self.session.queue.len() && !self.v.query.is_empty() {
-            self.filter_queue(String::new());
+        if (self.search.size != self.session.queue.len()
+            || self.search.revision != self.session.queue_revision)
+            && !self.v.query.is_empty()
+        {
+            self.filter_queue(if self.search.revision == self.session.queue_revision {
+                self.v.query.clone()
+            } else {
+                String::new()
+            });
             return true;
         }
         let Some(rx) = &self.search.pending else {

@@ -370,6 +370,8 @@ impl Notebook {
         n.marks.push(m);
         self.save()
     }
+    // Legacy replies remain in backups and exports. No new replies are authored.
+    #[cfg(test)]
     pub fn reply(&mut self, frame: u64, text: &str) -> io::Result<()> {
         let body = clean(text);
         if !body.is_empty() && self.items.iter().any(|n| n.frame == frame) {
@@ -379,6 +381,24 @@ impl Notebook {
             self.save()?;
         }
         Ok(())
+    }
+    pub fn remove(&mut self, frame: u64, mark: Option<usize>) -> io::Result<bool> {
+        let Ok(i) = self.items.binary_search_by_key(&frame, |n| n.frame) else {
+            return Ok(false);
+        };
+        if mark.is_some_and(|j| j >= self.items[i].marks.len()) {
+            return Ok(false);
+        }
+        self.record(frame);
+        if let Some(j) = mark {
+            self.items[i].marks.remove(j);
+            if self.items[i].empty() {
+                self.items.remove(i);
+            }
+        } else {
+            self.items.remove(i);
+        }
+        self.save().map(|_| true)
     }
     fn record(&mut self, frame: u64) {
         self.redo.clear();
@@ -873,4 +893,23 @@ fn restore_and_undo_entire_clip() {
     r.bind(&file).unwrap();
     assert_eq!(r.items, n.items);
     fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn deleting_one_mark_does_not_remove_its_siblings_or_caption() {
+    let mut b = Notebook::default();
+    let mut m = Mark::new(crate::ink::Tool::Arrow, 0, [10, 100]);
+    m.points.push([4000, 2300]);
+    b.annotate(12, m.clone(), "keep").unwrap();
+    b.annotate(12, m, "").unwrap();
+    assert!(!b.remove(12, Some(3)).unwrap());
+    assert!(b.remove(12, Some(0)).unwrap());
+    assert_eq!(b.items[0].marks.len(), 1);
+    assert_eq!(b.items[0].text, "keep");
+    b.history(12, false).unwrap();
+    assert_eq!(b.items[0].marks.len(), 2);
+    b.remove(12, None).unwrap();
+    assert!(b.items.is_empty());
+    b.history(12, false).unwrap();
+    assert_eq!(b.items[0].marks.len(), 2);
 }

@@ -940,3 +940,29 @@ Ctrl+单击复制时码 · 加 Shift 复制帧号	Ctrl+click copies timecode · 
 F9  开关面板     双击图表放大	F9 toggles scopes · Double-click a plot to focus	F9 表示切替 · グラフをダブルクリックで拡大	F9 패널 전환 · 그래프 더블 클릭으로 확대
 时间线上逐帧定位，按 Ctrl 缩放时间线	Step frames on timeline, Ctrl to zoom	コマ送り、Ctrl で時間軸を拡大	프레임 이동, Ctrl로 타임라인 확대
 间隔上限 280 ms，也可用 Enter	Up to 280 ms or press Enter	最大 280 ms、Enter も利用可	최대 280 ms 또는 Enter
+删除这条批注	Delete note	注釈を削除	주석 삭제
+编辑批注	Edit note	注釈を編集	주석 편집
+已删除标注 · Ctrl+Z 撤销	Drawing deleted · Ctrl+Z to undo	描画を削除 · Ctrl+Z で元に戻す	그리기 삭제됨 · Ctrl+Z로 실행 취소
+已删除批注 · Ctrl+Z 撤销	Note deleted · Ctrl+Z to undo	注釈を削除 · Ctrl+Z で元に戻す	주석 삭제됨 · Ctrl+Z로 실행 취소
+Enter 保存 · Esc 取消	Enter to save · Esc to cancel	Enter で保存 · Esc で取消	Enter 저장 · Esc 취소
+发现新版本	Update available	新しいバージョン	새 버전
+检查失败，点击重试	Check failed · Retry	確認できません · 再試行	확인 실패 · 다시 시도
+无法连接 GitHub	Can't reach GitHub	GitHub に接続できません	GitHub에 연결할 수 없습니다
+无法连接 GitHub，点击重试	Can't reach GitHub · Retry	GitHub に接続できません · 再試行	GitHub 연결 실패 · 다시 시도
+连接超时	Connection timed out	接続がタイムアウトしました	연결 시간 초과
+连接超时，点击重试	Connection timed out · Retry	接続タイムアウト · 再試行	연결 시간 초과 · 다시 시도
+检查次数受限，请稍后重试	Rate limited · Try again later	確認回数の上限です。しばらくしてから再試行してください	요청 한도 초과 · 잠시 후 다시 시도하세요
+GitHub 暂时不可用	GitHub is temporarily unavailable	GitHub が一時的に利用できません	GitHub를 일시적으로 사용할 수 없습니다
+GitHub 暂时不可用，点击重试	GitHub is unavailable · Retry	GitHub を利用できません · 再試行	GitHub 사용 불가 · 다시 시도
+正在检查更新…	Checking for updates…	更新を確認中…	업데이트 확인 중…
+清空当前素材的全部批注？	Clear all notes on this clip?	このクリップの注釈を消去しますか？	이 클립의 모든 주석을 지울까요?
+清空批注	Clear notes	すべて消去	주석 지우기
+恢复历史批注？	Restore saved notes?	以前の注釈に戻しますか？	이전 주석을 복원할까요?
+恢复版本	Restore	復元	복원
+打开色彩测试片？	Open color test clip?	色テスト映像を開きますか？	색상 테스트 클립을 열까요?
+打开测试片	Open clip	開く	클립 열기
+PvPlayer 启动失败	Couldn’t start PvPlayer	PvPlayer を起動できません	PvPlayer 시작 실패
+切换素材将丢失未保存的批注。	Switching clips discards unsaved notes.	未保存の注釈は失われます。	클립을 바꾸면 저장하지 않은 주석이 사라집니다.
+将用所选版本替换当前素材的批注。	The selected version will replace this clip’s notes.	このクリップの注釈を選択した版で置き換えます。	이 클립의 주석을 선택한 버전으로 바꿉니다.
+可按 Ctrl+Z 撤销。原视频不会改变。	Undo with Ctrl+Z. The video stays unchanged.	Ctrl+Z で元に戻せます。元の映像は変更されません。	Ctrl+Z로 실행 취소할 수 있습니다. 원본은 변경되지 않습니다.
+请检查程序目录中的 libmpv-2.dll。	Check libmpv-2.dll in the app folder.	アプリの libmpv-2.dll を確認してください。	앱 폴더의 libmpv-2.dll을 확인하세요.

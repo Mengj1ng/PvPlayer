@@ -114,8 +114,8 @@ settings! {
     band8,7,"8000 Hz","增益 · dB",&["−12","−9","−6","−3","0","+3","+6","+9","+12"],4;
     band9,7,"16000 Hz","增益 · dB",&["−12","−9","−6","−3","0","+3","+6","+9","+12"],4;
     control,8,"操作预设","自定义优先于预设",&["PotPlayer","剪辑 JKL"],0;
-    audio_meter,10,"响度与频谱","右侧显示源音轨分析 · Shift+M",&[],0;
-    loud_target,10,"目标响度","仅用于对照，不改变播放增益",&["−23 LUFS","−24 LUFS","−16 LUFS","−14 LUFS"],0;
+    audio_meter,7,"响度与频谱","右侧显示源音轨分析 · Shift+M",&[],0;
+    loud_target,7,"目标响度","仅用于对照，不改变播放增益",&["−23 LUFS","−24 LUFS","−16 LUFS","−14 LUFS"],0;
     waveform,3,"音频波形","沿进度条显示峰值 · Shift+W",&[],0;
     scenes,3,"自动检测切镜","橙色标记，单击可定位",&[],0;
     sensitivity,3,"切镜阈值","越低越灵敏",&["低","标准","高"],1;
@@ -792,6 +792,7 @@ enum Hit {
     Category,
     CloseList,
     Author,
+    Release,
 }
 struct Editor {
     equalize: bool,
@@ -805,6 +806,7 @@ struct Editor {
     anim: bool,
     focus: Option<usize>,
     message: String,
+    update_label: Option<String>,
     scale: f32,
     query: String,
     typing: bool,
@@ -840,6 +842,7 @@ impl Editor {
             anim: draft.flag(motion) && motion_allowed(),
             focus: None,
             message: String::new(),
+            update_label: None,
             scale,
             query: String::new(),
             typing: false,
@@ -1028,11 +1031,18 @@ impl Editor {
                 self.draft = Prefs::default();
                 self.message = "全部重置，应用后保存".into();
             }
+            Hit::Release => {
+                if integration::snapshot().latest.is_some() {
+                    integration::launch("updates");
+                } else {
+                    integration::check_about();
+                }
+            }
             Hit::Author => unsafe {
                 ShellExecuteW(
                     null_mut(),
                     wide("open").as_ptr(),
-                    wide("https://github.com/Mengj1ng").as_ptr(),
+                    wide(integration::PROJECT).as_ptr(),
                     null(),
                     null(),
                     SW_SHOWNORMAL,
@@ -1090,7 +1100,19 @@ impl Editor {
     }
     fn handle_key(&mut self, k: usize) -> bool {
         if self.page == ABOUT {
-            return matches!(k, 13 | 27);
+            match k {
+                9 | 37 | 39 => self.focus = Some(if self.focus == Some(0) { 1 } else { 0 }),
+                13 | 32 => {
+                    if let Some(i) = self.focus {
+                        return self.select(if i == 0 { Hit::Author } else { Hit::Release });
+                    } else {
+                        return k == 13;
+                    }
+                }
+                27 => return true,
+                _ => {}
+            }
+            return false;
         }
         if let Some(i) = self.record {
             self.record = None;
@@ -1368,20 +1390,46 @@ impl Editor {
             }
             self.hits.push((close, Hit::Cancel));
             c.glyph(icons::CLOSE, w - 24, 22, 14, c.p.dim);
-            c.logo(w / 2, h / 2 - 58, 58);
-            c.text(
-                R(12, h / 2 - 6, w - 24, 32),
-                "Mengjing_moe",
+            c.logo(w / 2, 48, 48);
+            c.raw_text(
+                R(16, 84, w - 32, 28),
+                concat!("PvPlayer  ", env!("CARGO_PKG_VERSION")),
                 -19,
                 c.p.ink,
                 true,
             );
-            let link = R(w / 2 - 130, h / 2 + 36, 260, 36);
-            if link.hit(self.mouse) {
-                c.round(link, 9, c.p.hot);
+            c.raw_text(R(16, 114, w - 32, 24), "Mengjing_moe", 13, c.p.dim, true);
+            let link = R(24, 144, w - 48, 32);
+            let status = R(24, 188, w - 48, 36);
+            let state = integration::snapshot();
+            let title = state.about_text();
+            let tag = state.latest;
+            for (i, (r, a)) in [(link, Hit::Author), (status, Hit::Release)]
+                .into_iter()
+                .enumerate()
+            {
+                let focus = self.focus == Some(i);
+                if focus || r.hit(self.mouse) || (i == 1 && tag.is_some()) {
+                    c.round(
+                        r,
+                        6,
+                        if focus || (i == 1 && tag.is_some()) {
+                            c.p.active
+                        } else {
+                            c.p.hot
+                        },
+                    );
+                }
+                self.hits.push((r, a));
             }
-            c.text(link, "https://github.com/Mengj1ng", 14, c.p.accent, true);
-            self.hits.push((link, Hit::Author));
+            c.raw_text(link, integration::PROJECT, 14, c.p.accent, true);
+            c.raw_text(
+                status,
+                &title,
+                13,
+                if tag.is_some() { c.p.accent } else { c.p.dim },
+                true,
+            );
             return;
         }
         let left = 190;
@@ -1732,7 +1780,7 @@ pub fn open(owner: HWND, draft: Prefs, page: usize) {
         RegisterClassW(&class);
         let work = monitor(owner).rcWork;
         let (width, height) = if page == ABOUT {
-            (366, 226)
+            (412, 248)
         } else {
             (WIDTH, HEIGHT)
         };
@@ -1774,7 +1822,12 @@ pub fn open(owner: HWND, draft: Prefs, page: usize) {
             ShowWindow(win, SW_SHOW);
             SetFocus(win);
         }
-        SetTimer(win, 1, 16, None);
+        if page == ABOUT {
+            integration::check_about();
+        } else {
+            SetTimer(win, 1, 16, None);
+        }
+        SetTimer(win, 2, 250, None);
     }
 }
 fn preview_theme(theme: usize, owner: HWND, dialog: HWND) {
@@ -1891,6 +1944,16 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                     }
                     skin::select(e.draft[appearance]);
                     skin::frame(win, false);
+                }
+                WM_TIMER if w == 2 => {
+                    if e.page != ABOUT && e.page != 0 && e.query.is_empty() {
+                        return Some(0);
+                    }
+                    let status = integration::update_status();
+                    if e.update_label == status {
+                        return Some(0);
+                    }
+                    e.update_label = status;
                 }
                 WM_TIMER => {
                     if e.indicator
@@ -2017,10 +2080,11 @@ pub(super) fn validate_layout(dc: HDC, folder: Option<&std::ffi::OsStr>) {
     if let Some(path) = folder {
         equalizer::snapshot(dc, PathBuf::from(path));
         let mut about = Editor::new(Prefs::default(), ABOUT, 1.);
-        about.w = 366;
-        about.h = 226;
-        let c = Canvas::new(dc, (366, 226), 1.);
+        about.w = 412;
+        about.h = 248;
+        let c = Canvas::new(dc, (412, 248), 1.);
         about.paint(&c);
+        crate::prompt::snapshot(dc, PathBuf::from(path));
         c.save_frame(PathBuf::from(path).join("about.bgr"));
         for lang in 1..4 {
             locale::select(lang);

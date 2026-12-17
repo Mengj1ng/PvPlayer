@@ -334,6 +334,7 @@ pub struct Session {
     drag_job: Option<DragJob>,
     pub st: Status,
     pub queue: PlayQueue,
+    pub queue_revision: u64,
     pub siblings: Option<std::sync::mpsc::Receiver<PlayQueue>>,
     ts_retry: bool,
     ts_resume: Option<f64>,
@@ -400,6 +401,7 @@ impl Session {
             ts_retry: false,
             ts_resume: None,
             queue: PlayQueue::from_paths([]),
+            queue_revision: 0,
             back: Backdrop::Tiles,
             repeat: false,
             continue_playing: true,
@@ -704,6 +706,7 @@ impl Session {
             self.notice = Some("未找到可播放的媒体文件".into());
             return;
         }
+        self.queue_revision = self.queue_revision.wrapping_add(1);
         self.queue = q;
         self.pending_sub = subs;
         self.start(0);
@@ -866,6 +869,7 @@ impl Session {
         {
             self.siblings = None;
             if self.queue.len() == 1 && q.len() > 1 && q.current() == self.queue.current() {
+                self.queue_revision = self.queue_revision.wrapping_add(1);
                 self.queue = q;
                 changed = true;
             }

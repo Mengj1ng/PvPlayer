@@ -13,6 +13,7 @@ mod menu;
 mod notes;
 mod oxi;
 mod prefs;
+mod prompt;
 mod scopes;
 mod skin;
 use pvplayer::color::Profile;
@@ -127,6 +128,40 @@ fn motion_allowed() -> bool {
     }
 }
 const WAKE: u32 = WM_APP + 101;
+const CHROME_FRAME: u32 = WM_APP + 102;
+// Only wait for the compositor while a control bar is moving. The UI thread
+// never blocks on DWM and at most one frame request can be outstanding.
+#[derive(Default)]
+struct ChromeClock {
+    worker: Option<std::sync::mpsc::SyncSender<()>>,
+    pending: bool,
+}
+impl ChromeClock {
+    fn request(&mut self, hwnd: HWND) {
+        if self.pending {
+            return;
+        }
+        let tx = self.worker.get_or_insert_with(|| {
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            let win = hwnd as usize;
+            std::thread::spawn(move || {
+                while rx.recv().is_ok() {
+                    let start = Instant::now();
+                    let hr = unsafe { windows_sys::Win32::Graphics::Dwm::DwmFlush() };
+                    if hr < 0 || start.elapsed() < Duration::from_millis(2) {
+                        std::thread::sleep(Duration::from_millis(if hr < 0 { 14 } else { 4 }));
+                    }
+                    if unsafe { PostMessageW(win as HWND, CHROME_FRAME, 0, 0) } == 0 {
+                        break;
+                    }
+                }
+            });
+            tx
+        });
+        self.pending = tx.try_send(()).is_ok();
+    }
+}
+
 const MOUSE_LEAVE: u32 = 0x02a3;
 struct App {
     life: lifecycle::Lifetime,
@@ -147,8 +182,9 @@ struct App {
     back_buffer: Option<Canvas>,
     woken: Arc<AtomicBool>,
     timer: u32,
+    chrome: ChromeClock,
     tooltip_shown: bool,
-    tooltip: Option<(&'static str, i32)>,
+    tooltip: Option<(String, i32)>,
     dropping: Option<(R, bool)>,
     drop_fade: reveal::Fade,
     pointer_tool: bool,
@@ -323,6 +359,7 @@ impl App {
             back_buffer: None,
             woken,
             timer: 0,
+            chrome: ChromeClock::default(),
             tooltip_shown: false,
             tooltip: None,
             dropping: None,
@@ -502,7 +539,7 @@ impl App {
                 } else {
                     self.v.paint(c, &self.session, &self.displays, &mut self.qc);
                 }
-                c.present(target);
+                c.present_region(target, ps.rcPaint);
             }
             EndPaint(self.win, &ps);
         }
@@ -576,9 +613,10 @@ impl App {
             }
             return;
         }
-        if let Some((label, width)) = self.tooltip {
+        if let Some((label, width)) = &self.tooltip {
+            let width = *width;
             c.rect(R(0, 0, width, 32), c.p.hot);
-            c.text(R(4, 0, width - 8, 32), label, 13, c.p.ink, true);
+            c.raw_text(R(8, 0, width - 16, 32), label, 13, c.p.ink, true);
             return;
         }
         let width = self.thumb_width();
@@ -671,33 +709,59 @@ impl App {
         if self.dropping.is_some() {
             return;
         }
-        if let Some((r, label)) = self.v.hint()
-            && self.popup.is_none()
+        let hint = if self.popup.is_none()
+            && self.input.is_none()
+            && self.v.drag == Blank
             && unsafe { GetForegroundWindow() == self.win && IsIconic(self.win) == 0 }
         {
-            let w = (locale::tr(label)
-                .chars()
-                .map(|ch| if ch.is_ascii() { 8 } else { 14 })
-                .sum::<i32>()
-                + 24)
-                .max(72);
-            let y = if r.1 < self.v.h / 2 {
-                r.1 + r.3 + 7
+            if let Marker(f) = self.v.hit() {
+                self.session
+                    .notes
+                    .items
+                    .iter()
+                    .find(|n| n.frame == f)
+                    .and_then(|n| {
+                        let marker = self.v.hits.iter().rev().find(|p| p.1 == Marker(f))?.0;
+                        let text = if n.text.is_empty() && n.marks.iter().all(|m| m.text.is_empty())
+                        {
+                            locale::tr(n.summary()).into_owned()
+                        } else {
+                            n.summary().to_owned()
+                        };
+                        Some((marker, text, true))
+                    })
             } else {
-                r.1 - 39
+                self.v
+                    .hint()
+                    .map(|(r, label)| (r, locale::tr(label).into_owned(), false))
+            }
+        } else {
+            None
+        };
+        if let Some((r, label, marker)) = hint
+            && let Some(c) = &self.back_buffer
+        {
+            let w = if let Some((prev, w)) = &self.tooltip
+                && prev == &label
+            {
+                *w
+            } else {
+                (c.text_width(&label, 13, false) + 20).clamp(36, (self.v.w - 16).clamp(36, 388))
             };
-            if self.tooltip != Some((label, w)) {
+            let target = self.v.bubble_bounds(r, w, marker);
+            if !self
+                .tooltip
+                .as_ref()
+                .is_some_and(|(s, width)| s == &label && *width == w)
+            {
                 self.preview.leave();
                 self.preview_pos = None;
+                self.tooltip = Some((label, w));
             }
-            self.v.recent_tip = Some((r.1 < self.v.h / 2, Instant::now()));
-            self.tooltip = Some((label, w));
-            self.show_bubble(R(
-                (r.0 + (r.2 - w) / 2).clamp(6, (self.v.w - w - 6).max(6)),
-                y,
-                w,
-                32,
-            ));
+            if !marker {
+                self.v.recent_tip = Some((r.1 < self.v.h / 2, Instant::now()));
+            }
+            self.show_bubble(target);
             return;
         }
         if self.tooltip.is_some() {
@@ -930,7 +994,10 @@ impl App {
             }
         }
         let hide = if self.v.full {
-            !self.v.bottom && self.v.drag == Blank && self.v.entry.is_none() && self.input.is_none()
+            !self.v.bottom
+                && self.v.drag == Blank
+                && self.v.entry.is_none()
+                && self.v.input.is_none()
         } else {
             self.v.panel == Panel::None
                 && self.input.is_none()
@@ -945,7 +1012,11 @@ impl App {
                 && self.last_move.elapsed()
                     >= Duration::from_secs([2, 3, 5, 8][self.prefs[prefs::idle_delay]])
         };
-        dirty |= self.v.controls(hide);
+        let sliding = self.v.controls(hide);
+        dirty |= sliding;
+        if self.v.full && self.v.slide > 0. && self.v.slide < 1. {
+            self.chrome.request(self.win);
+        }
         let idle = self.v.hidden
             && !self.v.topbar
             && matches!(self.v.hit(), Screen | Blank)
@@ -981,6 +1052,9 @@ impl App {
             dirty = true;
         }
         self.layout();
+        if self.v.edit_note.is_some() && (sliding || old_banner != self.v.banner) {
+            self.layout_input();
+        }
         let chart_changed = self.scopes_tick();
         self.display_tick(dirty, chart_changed);
         self.update_preview();
@@ -1019,8 +1093,11 @@ impl App {
                 SetTimer(self.win, 1, interval, None);
             }
         }
-        if dirty && (!hide || self.v.side() > 0) && unsafe { IsIconic(self.win) == 0 } {
-            if self.displays.scopes.open && playing && !anim && self.v.drag == Blank {
+        if dirty
+            && (sliding || !hide || self.v.topbar || self.v.side() > 0)
+            && unsafe { IsIconic(self.win) == 0 }
+        {
+            if self.displays.scopes.open && playing && !anim && !sliding && self.v.drag == Blank {
                 if self
                     .last_monitor_paint
                     .is_some_and(|t| t.elapsed() < Duration::from_millis(18))
@@ -1029,7 +1106,24 @@ impl App {
                 }
                 self.last_monitor_paint = Some(Instant::now());
             }
-            self.refresh()
+            if sliding
+                && self.v.full
+                && self.v.side() == 0
+                && self.v.banner.is_none()
+                && !self.v.topbar
+                && self.session.ready
+                && self.session.st.w > 0
+            {
+                unsafe {
+                    let mut r = RECT::default();
+                    GetClientRect(self.win, &mut r);
+                    r.top = (r.bottom - ((86 + self.v.deck) as f32 * self.v.scale).ceil() as i32)
+                        .max(0);
+                    InvalidateRect(self.win, &r, 0);
+                }
+            } else {
+                self.refresh()
+            }
         }
     }
     pub(crate) fn expand_panel(&mut self, open: bool) {
@@ -1102,6 +1196,7 @@ impl App {
         unsafe {
             self.v.full = !self.v.full;
             self.pan.deselect();
+            self.v.slide_at = None;
             self.v.slide = if self.v.full { 1. } else { 0. };
             self.v.hidden = self.v.full;
             self.v.topbar = false;
@@ -1201,12 +1296,114 @@ impl App {
         }
         self.refresh();
     }
+    fn select_panel(&mut self, panel: Panel) {
+        if panel == self.v.panel {
+            return;
+        }
+        let was_open = self.v.panel != Panel::None;
+        self.v.panel = panel;
+        if panel != Panel::Notes {
+            self.v.pen = ink::Tool::Cursor;
+            self.pan.deselect();
+        }
+        if !was_open || panel == Panel::None {
+            if !was_open {
+                self.v.info_scroll = 0;
+                self.v.focus_row(&self.session);
+            }
+            self.expand_panel(!was_open);
+        }
+    }
+    fn delete_note(&mut self, frame: u64, mark: Option<usize>) {
+        self.pan.deselect();
+        let s = &mut self.session;
+        let looping =
+            s.st.timeline()
+                .zip(s.st.a.zip(s.st.b))
+                .is_some_and(|(tc, (a, b))| {
+                    s.notes.items.iter().any(|n| {
+                        n.frame == frame
+                            && n.end > frame
+                            && tc.frame(a) == frame
+                            && tc.frame(b) == n.end.saturating_add(1)
+                    })
+                });
+        s.notice = Some(match s.notes.remove(frame, mark) {
+            Ok(true) => locale::tr(if mark.is_some() {
+                "已删除标注 · Ctrl+Z 撤销"
+            } else {
+                "已删除批注 · Ctrl+Z 撤销"
+            })
+            .into_owned(),
+            Ok(false) => return,
+            Err(e) => format!("{} · {e}", locale::tr("保存失败")),
+        });
+        if looping && !s.notes.items.iter().any(|n| n.frame == frame) {
+            self.action(Point(2));
+        }
+        self.display_tick(true, false);
+        self.refresh();
+    }
+    fn prompt(&mut self, decision: prompt::Decision, body: String) {
+        self.hide_preview();
+        if !prompt::open(self.win, self.session.generation, decision, body) {
+            self.session.notice = Some("无法打开确认窗口".into());
+        }
+    }
+    fn confirmed(&mut self, decision: prompt::Decision) {
+        let s = &mut self.session;
+        self.pan.deselect();
+        match decision {
+            prompt::Decision::Chart(i) => {
+                let name = format!("{}.mkv", pvplayer::quality::MODES[i]);
+                let mut file = std::env::current_exe()
+                    .unwrap_or_default()
+                    .with_file_name("charts")
+                    .join(&name);
+                if cfg!(any(test, debug_assertions)) && !file.exists() {
+                    file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                        .join("samples/charts")
+                        .join(name);
+                }
+                if file.is_file() {
+                    s.open(vec![file]);
+                    s.notice = Some("测试片 · 请核对色彩目标并旁路监看 LUT".into());
+                    self.show_tool(Tool::Scopes, true);
+                } else {
+                    s.notice = Some("未找到 charts 测试片目录".into());
+                }
+            }
+
+            prompt::Decision::Recover(index) if s.ready => {
+                s.notice = Some(match s.notes.recover(index) {
+                    Ok(()) => "批注已恢复".into(),
+                    Err(e) => format!("{} · {e}", locale::tr("无法恢复该版本")),
+                });
+            }
+            prompt::Decision::Clear => {
+                if let Some(path) = s.queue.current() {
+                    s.notice = Some(match s.notes.clear(path) {
+                        Ok(()) => "已清空批注 · Ctrl+Z 撤销".into(),
+                        Err(e) => e.to_string(),
+                    });
+                }
+            }
+            _ => return,
+        }
+        self.display_tick(true, false);
+        self.refresh();
+    }
     fn action(&mut self, a: Action) {
         self.hide_preview();
         self.v.entry = None;
         self.last_move = Instant::now();
         if !self.v.full {
             self.v.hidden = false;
+        }
+        if let Tab(p) = a
+            && self.v.panel == p
+        {
+            return;
         }
         let s = &mut self.session;
         match a {
@@ -1268,41 +1465,13 @@ impl App {
                 s.monitor.probe = None;
             }
             ChartOpen(i) => {
-                let name = format!("{}.mkv", pvplayer::quality::MODES[i]);
-                let mut file = std::env::current_exe()
-                    .unwrap_or_default()
-                    .with_file_name("charts")
-                    .join(&name);
-                if cfg!(any(test, debug_assertions)) && !file.exists() {
-                    file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                        .join("samples/charts")
-                        .join(name);
-                }
-                if file.is_file() {
-                    if !s.notes.items.is_empty() && !s.notes.remember {
-                        let ok = unsafe {
-                            MessageBoxW(
-                                self.win,
-                                wide(
-                                    locale::tr(
-                                        "打开测试片将切换文件，当前未保存的批注会丢失。继续？",
-                                    )
-                                    .as_ref(),
-                                )
-                                .as_ptr(),
-                                wide("PvPlayer").as_ptr(),
-                                MB_YESNO | MB_DEFBUTTON2,
-                            )
-                        };
-                        if ok != IDYES {
-                            return;
-                        }
-                    }
-                    s.open(vec![file]);
-                    s.notice = Some("测试片 · 请核对色彩目标并旁路监看 LUT".into());
-                    self.show_tool(Tool::Scopes, true);
+                if !s.notes.items.is_empty() && !s.notes.remember {
+                    self.prompt(
+                        prompt::Decision::Chart(i),
+                        locale::tr("切换素材将丢失未保存的批注。").into_owned(),
+                    );
                 } else {
-                    s.notice = Some("未找到 charts 测试片目录".into());
+                    self.confirmed(prompt::Decision::Chart(i));
                 }
             }
             ScopeEngine => {
@@ -1441,23 +1610,7 @@ impl App {
                     self.display_tick(false, false);
                 }
             }
-            Reply(f) => self.begin_input(input::Field::Reply(f)),
-            Thread(f) => {
-                if let Some(n) = s.notes.items.iter().find(|n| n.frame == f) {
-                    let mut text = format!("#{f}\n\n{}", n.summary());
-                    for (i, r) in n.replies.iter().enumerate() {
-                        text.push_str(&format!("\n\n{} {}    {r}", locale::tr("跟进"), i + 1));
-                    }
-                    unsafe {
-                        MessageBoxW(
-                            self.win,
-                            wide(&text).as_ptr(),
-                            wide(locale::tr("批注详情").as_ref()).as_ptr(),
-                            MB_OK,
-                        );
-                    }
-                }
-            }
+            DeleteNote(frame) => self.delete_note(frame, None),
             ReviewFile(export) => {
                 if s.ready
                     && let Some(file) = s.queue.current()
@@ -1502,22 +1655,11 @@ impl App {
                 self.display_tick(false, false);
             }
             RecoverNotes(n) => {
-                if s.ready
-                    && unsafe {
-                        MessageBoxW(
-                            self.win,
-                            wide(locale::tr("恢复此版本并替换当前批注？").as_ref()).as_ptr(),
-                            wide("PvPlayer").as_ptr(),
-                            MB_YESNO | MB_DEFBUTTON2,
-                        )
-                    } == IDYES
-                {
-                    s.notice = Some(match s.notes.recover(n) {
-                        Ok(()) => "批注已恢复".into(),
-                        Err(e) => format!("{} · {e}", locale::tr("无法恢复该版本")),
-                    });
-                    self.pan.deselect();
-                    self.display_tick(false, false);
+                if s.ready {
+                    self.prompt(
+                        prompt::Decision::Recover(n),
+                        locale::tr("将用所选版本替换当前素材的批注。").into_owned(),
+                    );
                 }
             }
             StepNote(next) => {
@@ -1556,41 +1698,23 @@ impl App {
                     self.begin_input(input::Field::Note(frame));
                 }
             }
-            NoteAt(frame) => {
+            NoteAt(frame) | NoteRow(frame) | Marker(frame) => {
                 if let Some(tc) = s.st.timeline() {
                     s.m.set("pause", &Value::Flag(true));
                     s.seek(tc.seconds(frame));
                 }
             }
             DeleteNotes => {
-                if let Some(path) = s.queue.current() {
-                    let ok = unsafe {
-                        MessageBoxW(
-                            self.win,
-                            wide(format!(
-                                "{}\n\n{}  {}    {}  {}    {}  {}",
-                                locale::tr("清空当前素材的所有批注？可撤销。"),
-                                locale::tr("批注"),
-                                s.notes.items.len(),
-                                locale::tr("标记"),
-                                s.notes.items.iter().map(|n| n.marks.len()).sum::<usize>(),
-                                locale::tr("跟进"),
-                                s.notes.items.iter().map(|n| n.replies.len()).sum::<usize>()
-                            ))
-                            .as_ptr(),
-                            wide("PvPlayer").as_ptr(),
-                            MB_YESNO | MB_DEFBUTTON2,
-                        )
-                    } == IDYES;
-                    if ok {
-                        s.notice = Some(match s.notes.clear(path) {
-                            Ok(()) => {
-                                self.pan.deselect();
-                                "已清空批注 · Ctrl+Z 撤销".into()
-                            }
-                            Err(e) => e.to_string(),
-                        });
-                    }
+                if !s.notes.items.is_empty() && s.queue.current().is_some() {
+                    let detail = format!(
+                        "{}  {}      {}  {}\n{}",
+                        locale::tr("批注"),
+                        s.notes.items.len(),
+                        locale::tr("标记"),
+                        s.notes.items.iter().map(|n| n.marks.len()).sum::<usize>(),
+                        locale::tr("可按 Ctrl+Z 撤销。原视频不会改变。")
+                    );
+                    self.prompt(prompt::Decision::Clear, detail);
                 }
             }
             SaveReport => {
@@ -1795,6 +1919,7 @@ impl App {
             Pick(n) => s.start(n),
             FloatScope => self.toggle_attached(Tool::Scopes),
             Scopes => self.show_tool(Tool::Scopes, !self.displays.scopes.open),
+            Tab(panel) => self.select_panel(panel),
             List | Info | QualityPanel | NotesPanel | Hide => {
                 let panel = match a {
                     List => Panel::Queue,
@@ -1803,17 +1928,11 @@ impl App {
                     QualityPanel => Panel::Quality,
                     _ => Panel::None,
                 };
-                self.v.info_scroll = 0;
-                self.v.panel = if self.v.panel == panel {
+                self.select_panel(if self.v.panel == panel {
                     Panel::None
                 } else {
                     panel
-                };
-                if self.v.panel != Panel::Notes {
-                    self.v.pen = ink::Tool::Cursor;
-                }
-                self.v.focus_row(s);
-                self.expand_panel(self.v.panel != Panel::None);
+                });
             }
             Repeat => {
                 s.repeat = !s.repeat;
@@ -1891,6 +2010,13 @@ impl App {
                 _ => {}
             }
             self.refresh();
+            return;
+        }
+        if key == 46
+            && !repeat
+            && let Some((f, i, _)) = self.selected()
+        {
+            self.delete_note(f, Some(i));
             return;
         }
         let down = |v| !cfg!(test) && unsafe { GetKeyState(v) < 0 };
@@ -2236,7 +2362,7 @@ impl App {
                 SetCursor(LoadCursorW(null_mut(), IDC_ARROW));
             }
         }
-        if self.v.full && self.v.drag == Blank {
+        if self.v.full && self.v.drag == Blank && self.v.edit_note.is_none() {
             let y = self.v.mouse.1;
             let top = (0..if self.v.topbar { 46 } else { 6 }).contains(&y);
             let bottom =
@@ -2249,6 +2375,9 @@ impl App {
                     SetTimer(self.win, 1, 16, None);
                 }
                 self.v.controls(!bottom);
+                if self.v.slide > 0. && self.v.slide < 1. {
+                    self.chrome.request(self.win);
+                }
                 self.layout();
                 self.refresh();
             }
@@ -2313,8 +2442,11 @@ impl App {
                 let now = GetMessageTime() as u32;
                 let last = self.press.replace(now);
                 if msg == WM_LBUTTONDBLCLK
-                    && timeline::double(last, now, GetDoubleClickTime())
-                    && self.tool() == ink::Tool::Cursor
+                    && (matches!(
+                        self.v.hit(),
+                        NoteRow(_) | DeleteNote(_) | EditNote(_) | Tab(_)
+                    ) || (timeline::double(last, now, GetDoubleClickTime())
+                        && self.tool() == ink::Tool::Cursor))
                 {
                     msg
                 } else {
@@ -2386,7 +2518,12 @@ impl App {
                     self.layout_input();
                     self.refresh();
                 }
-                WM_CTLCOLOREDIT => return Some(input::colors(w as HDC)),
+                CHROME_FRAME => {
+                    self.chrome.pending = false;
+                    if self.v.full && self.v.slide > 0. && self.v.slide < 1. {
+                        self.tick();
+                    }
+                }
                 WAKE | WM_TIMER => self.tick(),
                 WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
                     skin::select(self.prefs[prefs::appearance]);
@@ -2520,7 +2657,9 @@ impl App {
                 }
                 WM_LBUTTONDBLCLK => {
                     self.mouse(l, w, false);
-                    if self.v.hit() == Screen && self.prefs.flag(prefs::double) {
+                    if let NoteRow(frame) = self.v.hit() {
+                        self.action(EditNote(frame));
+                    } else if self.v.hit() == Screen && self.prefs.flag(prefs::double) {
                         if let Some(pause) = self.before_click.take() {
                             self.session.m.set("pause", &Value::Flag(pause));
                         }
@@ -2529,7 +2668,16 @@ impl App {
                 }
                 WM_LBUTTONDOWN => {
                     if self.input.is_some() {
+                        self.mouse(l, w, false);
+                        let to = self.v.hit();
                         self.end_input(true);
+                        // Never replay a destructive click after the edited list reflows.
+                        if matches!(
+                            to,
+                            Tab(_) | Hide | Play | EditNote(_) | NoteRow(_) | WriteNotes
+                        ) {
+                            self.action(to);
+                        }
                         return Some(0);
                     }
                     SetFocus(self.win);
@@ -2602,6 +2750,7 @@ impl App {
                     }
                     self.leave_pointer();
                 }
+                WM_MOUSEWHEEL if self.v.edit_note.is_some() => return Some(0),
                 WM_MOUSEWHEEL => {
                     let d = (w >> 16) as i16 as i32;
                     if self.v.panel == Panel::Media && self.v.mouse.0 >= self.v.w - self.v.side() {
@@ -2634,9 +2783,8 @@ impl App {
                             self.v.offset.saturating_sub(step)
                         } else {
                             (self.v.offset + step).min(
-                                self.session
-                                    .queue
-                                    .len()
+                                self.v
+                                    .queue_count(self.session.queue.len())
                                     .saturating_sub(self.v.rows())
                                     .max(self.v.offset),
                             )
@@ -2686,6 +2834,7 @@ unsafe extern "system" fn window(win: HWND, msg: u32, w: usize, l: isize) -> isi
         }
         match msg {
             WM_ERASEBKGND => return 1,
+            WM_CTLCOLOREDIT => return input::colors(w as HDC),
             WM_GETMINMAXINFO => {
                 let m = &mut *(l as *mut MINMAXINFO);
                 let scale = GetDpiForWindow(win) as f32 / 96.;
@@ -2866,14 +3015,11 @@ fn main() -> std::process::ExitCode {
         );
         let result = run(verify);
         if !verify && let Err(e) = &result {
-            MessageBoxW(
+            prompt::open(
                 null_mut(),
-                wide(format!(
-                    "播放器启动失败，请检查同目录的 libmpv-2.dll。\n{e}"
-                ))
-                .as_ptr(),
-                wide("PvPlayer").as_ptr(),
-                MB_ICONERROR,
+                0,
+                prompt::Decision::Failure,
+                format!("{}\n{e}", locale::tr("请检查程序目录中的 libmpv-2.dll。")),
             );
         }
         GdiplusShutdown(token);

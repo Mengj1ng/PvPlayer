@@ -4,6 +4,16 @@
 
 在包含 Cargo.toml 的源码根目录执行命令。Windows x64 使用 PowerShell 7。工作区中唯一的开发仓库是 outputs/Mplayer，安装包内的 source 是快照。
 
+## 1.4.1 交互与交付
+
+- 网络复测使用 `cargo run --locked --offline --example update_probe -- <PvPlayer-x64目录>`。它在临时目录复制更新助手，用进程独立的回环代理模拟连接后无响应及连接不可达。追加 `--online` 可在恢复默认网络后调用 GitHub，验证当前、旧版及同版本的返回值。Cargo 的 `--offline` 仅限制构建依赖解析。测试不会请求下载安装包。错误码 2 表示连接失败，3 表示超时，4 表示限流，5 表示服务端异常。版本检查不应让未完成的下载请求失去清理临时文件的机会。
+
+- [1.4.1 说明](release-1.4.1.md)。侧栏标签使用 `Tab(Panel)`，重复选择同一标签保留当前位置。开关命令仍支持工具栏和快捷键。筛选结果与队列修订号关联。
+- `ReviewGrid` 负责批注行与输入框定位，`bubble_bounds` 约束提示位置。播放器弹窗由 `src/prompt.rs` 管理。安装器和文件关联工具共享 `scripts/PlayerDialog.cs`。对已编译的 PvIntegration 传入 `--verify` 可在内存检查格式选择，不写注册表。
+- 在 Windows 互动桌面上单独设置 `PV_EDGE_TEST=1`，运行 `cargo test --locked --offline --bin pvplayer ui_test::hidden_window -- --ignored --nocapture --test-threads=1`。这会短暂显示一个全屏测试窗口，并记录不同底栏位置的绘制时刻。仅在该次测量设置环境变量，常规构建请使用新的终端。
+- 主仓库的回归用例均纳入 Rust 测试。工作区外层报告、调试探针和个人媒体禁止打包。交付时检查 source 下的文件与仓库清单和 SHA-256，校验 MSI 和便携包的文件内容。不要恢复或运行安全软件删除的文件。
+- 打包时在启动自检前检查脚本清单。Git 工作区只允许随包附带已纳入 Git 的构建脚本，限定在 `source/scripts`，内容须与本次构建源码一致。无 Git 元数据的源码包回退为对照自身的 `scripts` 目录。该检查无法证明源码本身安全。
+
 ## 1.4.0 开发与复测
 
 [操作说明](release-1.4.0.md) · [本机验收记录](acceptance-1.4.0.md)。时间线坐标在 `src/timeline.rs`，EQ 草稿和试听在 `src/prefs/equalizer.rs`，素材元数据在 `src/scopes/signal.rs`。原生监看布局通过 `pv_workspace_v1` 传 24 个 i32，保留原图像渲染接口。

@@ -4,8 +4,6 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Net;
-using System.Drawing;
-using System.Windows.Forms;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Web.Script.Serialization;
@@ -28,30 +26,13 @@ class Integration {
         var installed=Read(@"Software\PvPlayer\Installer","InstallPath");
         Guid id;
         bool msi=installed!=null&&String.Equals(installed.TrimEnd('\\'),dir,StringComparison.OrdinalIgnoreCase);
-        var form=new Form{Text="PvPlayer  /  文件关联",StartPosition=FormStartPosition.CenterScreen,ClientSize=new Size(598,475),FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,Font=new Font("Microsoft YaHei UI",10),Icon=Icon.ExtractAssociatedIcon(exe)};
-        var list=new CheckedListBox{CheckOnClick=true,MultiColumn=true,ColumnWidth=108,IntegralHeight=false};
-        list.SetBounds(22,59,554,333);
-        var label=new Label{Text="选择格式，再到 Windows 默认应用中确认打开方式。",AutoSize=true,Location=new Point(20,19)};
-        var ok=new Button{Text="应用",DialogResult=DialogResult.OK};ok.SetBounds(471,420,102,34);
-        var clear=new Button{Text="全部清除"};clear.SetBounds(22,420,115,34);
-        clear.Click+=delegate{for(int i=0;i<list.Items.Count;i++)list.SetItemChecked(i,false);};
-        var images=new Button{Text="PNG 和 EXR"};images.SetBounds(147,420,120,34);
-        images.Click+=delegate{for(int i=0;i<all.Length;i++)if(all[i]=="png"||all[i]=="exr")list.SetItemChecked(i,true);};
-        var video=new Button{Text="视频"};video.SetBounds(272,420,60,34);
-        var audio=new Button{Text="音频"};audio.SetBounds(336,420,60,34);
-        var every=new Button{Text="全部"};every.SetBounds(400,420,60,34);
-        Func<string,bool> isAudio=ext=>(" wav mp3 flac ogg aac m4a opus mka wma aiff alac ac3 eac3 dts ape aif m4b oga caf wv amr mp2 ").Contains(" "+ext+" ");
-        video.Click+=delegate{for(int i=0;i<all.Length;i++)if(!isAudio(all[i])&&all[i]!="png"&&all[i]!="exr")list.SetItemChecked(i,true);};
-        audio.Click+=delegate{for(int i=0;i<all.Length;i++)if(isAudio(all[i]))list.SetItemChecked(i,true);};
-        every.Click+=delegate{for(int i=0;i<all.Length;i++)list.SetItemChecked(i,true);};
-        form.Controls.AddRange(new Control[]{label,list,ok,images,clear,video,audio,every});
         var selected=all.Select(x=>Read(Cap+@"\FileAssociations","."+x)=="PvPlayer."+x).ToArray();
-        for(int i=0;i<all.Length;i++)list.Items.Add(all[i].ToUpperInvariant(),selected[i]);
-        if(form.ShowDialog()!=DialogResult.OK)return;
+        var chosen=PlayerDialog.Formats(all,selected,false);
+        if(chosen==null)return;
         if(installed!=null&&!msi)throw new IOException("请在已安装的 PvPlayer 中管理关联。");
         var add=new List<string>();var remove=new List<string>();
         for(int i=0;i<all.Length;i++){
-            var ext=all[i];bool on=list.GetItemChecked(i);
+            var ext=all[i];bool on=chosen[i];
             if(on==selected[i])continue;
             if(msi){(on?add:remove).Add("Ext"+ext);continue;}
             var key="PvPlayer."+ext;var open="\""+exe+"\" \"%1\"";
@@ -75,7 +56,7 @@ class Integration {
             using(var p=Process.Start(Path.Combine(Environment.SystemDirectory,"msiexec.exe"),args)){
                 p.WaitForExit();if(p.ExitCode!=0&&p.ExitCode!=3010)throw new IOException("更改文件关联失败 "+p.ExitCode);
             }
-        }else if(!msi&&list.CheckedItems.Count==0)Clear(@"Software\RegisteredApplications","PvPlayer",Cap);
+        }else if(!msi&&!chosen.Any(x=>x))Clear(@"Software\RegisteredApplications","PvPlayer",Cap);
         Process.Start("ms-settings:defaultapps");
     }
     #pragma warning disable 0649 // Fields populated by JavaScriptSerializer.
@@ -83,26 +64,45 @@ class Integration {
     public class Release{public bool draft,prerelease;public string tag_name;public Asset[] assets;}
     #pragma warning restore 0649
     static string Hash(string p){using(var s=File.OpenRead(p))using(var h=SHA256.Create())return BitConverter.ToString(h.ComputeHash(s)).Replace("-","").ToLowerInvariant();}
+    sealed class ReleaseClient:WebClient{
+        // A proxy may accept the TLS tunnel request and never answer, before
+        // HttpWebRequest starts its own read timeout. Bound that phase too.
+        public T Connect<T>(Func<T> open,int timeout){
+            var task=System.Threading.Tasks.Task.Run(open);
+            using(var wait=((IAsyncResult)task).AsyncWaitHandle){
+                if(!wait.WaitOne(timeout))throw new WebException("Connection timed out",WebExceptionStatus.Timeout);
+            }
+            return task.GetAwaiter().GetResult();
+        }
+        protected override WebRequest GetWebRequest(Uri uri){
+            var request=base.GetWebRequest(uri);
+            request.Timeout=uri.AbsoluteUri==Api?9000:30000;
+            var http=request as HttpWebRequest;
+            if(http!=null)http.ReadWriteTimeout=request.Timeout;
+            return request;
+        }
+    }
     static string Check(string current,bool download){
         ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
-        using(var web=new WebClient()){
+        using(var web=new ReleaseClient()){
             web.Headers[HttpRequestHeader.UserAgent]="PvPlayer/"+current;
-            var r=new JavaScriptSerializer().Deserialize<Release>(web.DownloadString(Api));
+            var json=web.Connect(()=>web.DownloadString(Api),9000);
+            var r=new JavaScriptSerializer().Deserialize<Release>(json);
             var tag=r.tag_name;
             if(r.draft||r.prerelease||!System.Text.RegularExpressions.Regex.IsMatch(tag,@"\Av(0|[1-9]\d{0,7})(\.(0|[1-9]\d{0,7})){2}\z"))throw new InvalidDataException();
             if(new Version(tag.Substring(1))<=new Version(current))return "current";
+            if(!download)return "available "+tag;
             string name="PvPlayer-"+tag+"-win-x64-Setup.exe";
             var a=r.assets.Single(x=>x.name==name);
             if(a.state!="uploaded"||a.size<=0||a.size>1073741824||a.browser_download_url!="https://github.com/Mengj1ng/PvPlayer/releases/download/"+tag+"/"+name||
             !System.Text.RegularExpressions.Regex.IsMatch(a.digest,@"\Asha256:[a-f0-9]{64}\z"))throw new InvalidDataException();
-            if(!download)return "available "+tag;
             var folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PvPlayer","Updates");
             Directory.CreateDirectory(folder);
             string target=Path.Combine(folder,name);
             if(!File.Exists(target)){
                 var temp=target+"."+Guid.NewGuid().ToString("N")+".part";
                 try{
-                    using(var s=web.OpenRead(a.browser_download_url))using(var output=File.Open(temp,FileMode.CreateNew)){
+                    using(var s=web.Connect(()=>web.OpenRead(a.browser_download_url),30000))using(var output=File.Open(temp,FileMode.CreateNew)){
                         var buffer=new byte[65536];int n;
                         while((n=s.Read(buffer,0,buffer.Length))>0){if(output.Length+n>a.size)throw new InvalidDataException();output.Write(buffer,0,n);}
                     }
@@ -117,11 +117,35 @@ class Integration {
     [STAThread] static int Main(string[] args){
         try{
             if(args.Length==2&&(args[0]=="check"||args[0]=="download")){
-                var text=Encoding.UTF8.GetBytes(Check(args[1],args[0]=="download"));
-                Console.OpenStandardOutput().Write(text,0,text.Length);return 0;
+                try{
+                    var text=Encoding.UTF8.GetBytes(Check(args[1],args[0]=="download"));
+                    Console.OpenStandardOutput().Write(text,0,text.Length);return 0;
+                }catch(WebException ex){
+                    using(var response=ex.Response as HttpWebResponse){
+                        if(response!=null){
+                            int code=(int)response.StatusCode;
+                            if(code==429 || (code==403 && (response.Headers["X-RateLimit-Remaining"]=="0" || response.Headers["Retry-After"]!=null)))return 4;
+                            if(code>=500)return 5;
+                        }
+                    }
+                    switch(ex.Status){
+                        case WebExceptionStatus.ConnectFailure:
+                        case WebExceptionStatus.NameResolutionFailure:
+                        case WebExceptionStatus.ProxyNameResolutionFailure:
+                        case WebExceptionStatus.ConnectionClosed:
+                        case WebExceptionStatus.ReceiveFailure:
+                        case WebExceptionStatus.SendFailure:return 2;
+                        case WebExceptionStatus.Timeout:return 3;
+                        default:return 1;
+                    }
+                }
             }
-            if(args.Length==1&&args[0]=="formats"){Application.EnableVisualStyles();Associations();return 0;}
-        }catch(Exception e){if(args.Length==1)MessageBox.Show(e.Message,"PvPlayer");}
+            if(args.Length==1 && args[0]=="--verify"){
+                var types=File.ReadAllLines(Path.Combine(dir,"icons","formats.txt"));
+                PlayerDialog.Formats(types,new bool[types.Length],true);return 0;
+            }
+            if(args.Length==1&&args[0]=="formats"){Associations();return 0;}
+        }catch(Exception e){if(args.Length==1 && args[0]=="formats")PlayerDialog.Error("文件关联失败",e.Message);else Console.Error.WriteLine(e.Message);}
         return 1;
     }
 }

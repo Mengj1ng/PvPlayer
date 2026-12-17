@@ -281,6 +281,27 @@ impl Canvas {
             ok
         }
     }
+    pub fn present_region(&self, target: HDC, r: RECT) {
+        if r.right > r.left && r.bottom > r.top {
+            unsafe {
+                GdipFlush(self.g, FlushIntentionSync);
+                BitBlt(
+                    target,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    self.dc,
+                    r.left,
+                    r.top,
+                    SRCCOPY,
+                );
+            }
+        }
+    }
+    pub fn paragraph(&self, r: R, text: &str, size: i32, ink: u32) {
+        self.label(r, text, (size, Self::name_role(text)), ink, 2);
+    }
     pub fn present(&self, target: HDC) {
         self.blit(target, 0, 0)
     }
