@@ -42,7 +42,8 @@ try{
     if($LASTEXITCODE){throw 'Compilation failed'}
     [ordered]@{sha256=(Get-FileHash -LiteralPath "$stage/PvPlayer.exe").Hash;media=$s;duty=$Duty;warmup=$Warmup;duration=$Duration;markers=[bool]$Markers}|ConvertTo-Json|Set-Content "$meter/config.json"
     @('warm=0','instances=0','remember=0','remember_layout=0')|Set-Content -LiteralPath "$stage/pvplayer-settings.ini" -Encoding utf8NoBOM
-    $p=Start-Process -FilePath "$stage/PvPlayer.exe" -ArgumentList ('"'+$clip+'"') -WindowStyle Normal -WorkingDirectory $stage -PassThru
+    # Request a separate PID even when a different build is in the tray.
+    $p=Start-Process -FilePath "$stage/PvPlayer.exe" -ArgumentList ('--new-window "'+$clip+'"') -WindowStyle Normal -WorkingDirectory $stage -PassThru
     try{
         $m=Start-Process -FilePath $visbin -ArgumentList @($p.Id,$ref,('"'+$meter+'/trace.csv"'),$Duty,$Warmup,$Duration) -WindowStyle Hidden -RedirectStandardOutput "$meter/result.log" -RedirectStandardError "$meter/result.err" -PassThru
         if(!$m.WaitForExit(53000)){throw 'Timeout'}

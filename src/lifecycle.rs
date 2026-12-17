@@ -216,6 +216,7 @@ impl App {
                 r.bottom - r.top
             );
         }
+        lines.push_str(&self.session.scopes.workspace());
         let _ = fs::write(file, lines);
     }
     pub fn restore_layout(&mut self) {
@@ -225,6 +226,9 @@ impl App {
         let Some(txt) = path("pv-layout.ini").and_then(|p| fs::read_to_string(p).ok()) else {
             return;
         };
+        if let Some(saved) = txt.lines().nth(3) {
+            self.session.scopes.restore(saved);
+        }
         for (i, line) in txt.lines().take(3).enumerate() {
             let v: Vec<i32> = line
                 .split_whitespace()

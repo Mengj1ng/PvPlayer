@@ -407,7 +407,7 @@ pub struct Studio {
     birth: Option<std::time::Instant>,
     arriving: std::collections::VecDeque<(usize, Instant)>,
     levels: Vec<Level>,
-    cuts: Vec<f64>,
+    pub cuts: Vec<f64>,
     frames: Option<Proxy>,
 }
 impl Drop for Studio {
@@ -453,20 +453,20 @@ impl Studio {
     }
     pub fn paint(&self, v: &mut View, c: &Canvas, s: &Session, bottom: i32) {
         let cfg = s.audio_cfg;
-        let x = 18;
+        let x = crate::view::kit::LG;
         let width = if v.panel == crate::view::Panel::Queue && v.viewport().2 >= 560 {
             v.viewport().2
         } else {
             v.w
         };
-        let w = width - 36;
+        let w = width - x * 2;
         let y = bottom - v.deck;
         let t = if v.drag == Seek { v.seek } else { s.st.time() };
         c.rect(R(0, y, width, v.deck), c.p.bar);
         if (cfg.flag(prefs::waveform) || cfg.flag(prefs::scenes)) && s.st.dur > 0. && w > 0 {
             let cy = bottom - 14;
             let bars = (100. * s.st.dur) as usize;
-            let pos = |t: f64| (w as f64 * t / s.st.dur).round() as i32;
+            let pos = |t: f64| (w as f64 * v.timeline.relative(t / s.st.dur)).round() as i32;
             c.rect(R(x, cy, w, 1), c.p.track);
             if cfg.flag(prefs::waveform) {
                 let ms = if v.motion {
@@ -479,10 +479,9 @@ impl Studio {
                 let mut recent = self.arriving.iter().peekable();
                 let mut age = 200.;
                 for i in 0..w as usize {
-                    let lo = i * bars / w as usize;
-                    let hi = ((i + 1) * bars / w as usize)
-                        .max(lo + 1)
-                        .min(self.wave.len());
+                    let bin = |j| (v.timeline.absolute(j as f64 / w as f64) * bars as f64) as usize;
+                    let lo = bin(i);
+                    let hi = bin(i + 1).max(lo + 1).min(self.wave.len());
                     if let Some(amp) = self.wave.get(lo..hi).and_then(|p| p.iter().max()) {
                         if v.motion {
                             while recent.peek().is_some_and(|(idx, _)| *idx <= lo) {
@@ -511,13 +510,18 @@ impl Studio {
             v.hits.push((R(x, cy - 14, w, 28), Seek));
             if let Some(tc) = s.st.timeline() {
                 for &at in &self.cuts {
+                    if !(0..=w).contains(&pos(at)) {
+                        continue;
+                    }
                     let tx = x + pos(at);
                     c.rect(R(tx, cy - 12, 2, 24), 0xe5954e);
                     v.hits
                         .push((R(tx - 3, cy - 14, 8, 28), NoteAt(tc.frame(at))));
                 }
             }
-            c.rect(R(x + pos(t), cy - 13, 2, 26), c.p.ink);
+            if (0..=w).contains(&pos(t)) {
+                c.rect(R(x + pos(t), cy - 13, 2, 26), c.p.ink);
+            }
         }
     }
 }

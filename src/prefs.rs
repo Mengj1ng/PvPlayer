@@ -3,6 +3,7 @@ use super::*;
 use crate::{argus::theme, draw::*};
 use std::io::{self, Write};
 
+mod equalizer;
 pub const ABOUT: usize = 13;
 const WIDTH: i32 = 820;
 const HEIGHT: i32 = 610;
@@ -44,23 +45,23 @@ settings! {
     adaptive,10,"智能预览调度","掉帧或缓存紧张时复用缩略图",&[],1;
     strip,10,"镜头色带","播放时自动采样，暂停后加速",&[],0;
     density,10,"色带采样上限","短片最多采到每个原始帧",&["384","768","1536"],1;
-    remember,10,"保存帧批注","仅保存到本地，关闭后停止读写",&[],1;
+    remember,10,"自动保存批注","仅保存在本机，关闭后可按 Ctrl+S 保存",&[],1;
     appearance,0,"外观","默认跟随 Windows 应用颜色",&["系统","浅色","深色"],0;
     language,0,"界面语言","Language",&["简体中文","English","日本語","한국어"],0;
-    frameless,0,"无边框模式","隐藏标题栏 · Ctrl+B，Esc 退出",&[],0;
+    frameless,0,"无边框模式","Ctrl+B 切换无边框窗口",&[],0;
     motion,0,"界面动画","遵循 Windows 减少动态效果设置",&[],1;
     pin,0,"窗口置顶","在其他窗口上方播放",&[],0;
     tips,0,"显示按钮提示","悬停时显示操作和快捷键",&[],1;
     hide,3,"全屏自动隐藏控制栏","停止操作后以动画收起控制栏",&[],1;
     click,1,"单击画面播放或暂停","关闭后仍可使用空格键",&[],1;
-    double,1,"双击画面切换全屏","也可使用 Enter 键",&[],1;
-    wheel,1,"鼠标滚轮","时间线上始终逐帧定位",&["音量","跳转","关闭"],0;
+    double,1,"双击画面切换全屏","间隔上限 280 ms，也可用 Enter",&[],1;
+    wheel,1,"鼠标滚轮","时间线上逐帧定位，按 Ctrl 缩放时间线",&["音量","跳转","关闭"],0;
     jump,1,"方向键跳转","左、右方向键的跳转距离",&["1 秒","5 秒","10 秒","30 秒"],1;
     next,2,"自动连续播放","当前文件结束后播放列表下一项",&[],1;
     pause,2,"打开文件后暂停","停在第一帧，方便核对素材",&[],0;
     repeat,2,"单个文件循环","优先于自动连续播放",&[],0;
     speed,2,"播放速度","切换文件时保留当前速度",&["0.25×","0.5×","0.75×","1×","1.25×","1.5×","2×","3×","4×"],3;
-    preview,3,"显示时间线缩略图","后台生成关键帧与定点预览",&[],1;
+    preview,3,"显示时间线缩略图","仅悬停时显示，拖动时隐藏",&[],0;
     live,3,"拖动时更新主画面","关闭可减少高码率文件的解码负载",&[],1;
     tc,3,"时间显示","源时码采用摄影机起始标记",&["进度","源时码","片内帧"],0;
     sub,4,"显示字幕","隐藏时保留已选择的字幕轨",&[],1;
@@ -101,7 +102,7 @@ settings! {
     compress,7,"动态范围压缩","控制强弱段落的音量差",&["关闭","轻度","夜间"],0;
     loudnorm,7,"动态响度归一化","使用 EBU R128 滤镜，增加音频延时",&["关闭","−23 LUFS","−16 LUFS","−14 LUFS"],0;
     limit,7,"峰值限制器","防止均衡、混音后过载",&[],0;
-    eq,7,"图示均衡器","十段独立调节，单位 dB",&[],0;
+    eq,7,"图示均衡器","十段增益、前级与试听",&["调整…"],0;
     band0,7,"31 Hz","增益 · dB",&["−12","−9","−6","−3","0","+3","+6","+9","+12"],4;
     band1,7,"63 Hz","增益 · dB",&["−12","−9","−6","−3","0","+3","+6","+9","+12"],4;
     band2,7,"125 Hz","增益 · dB",&["−12","−9","−6","−3","0","+3","+6","+9","+12"],4;
@@ -176,19 +177,19 @@ settings! {
     pitch,7,"变速保持音调","改变播放速度时修正音调",&[],1;
     grouping,2,"同目录视频","单独打开时自动识别相近片名和版本",&["仅当前","智能归组","全部视频","原有规则"],1;
     fast_quality,3,"拖动清晰度","按帧数调节，每路上限 160 / 256 / 384 MiB",&["节省内存","均衡","高清"],1;
-    thumb_size,3,"预览尺寸","时间线悬停窗口宽度",&["224","320","448"],1;
+    thumb_size,3,"预览尺寸","时间线悬停窗口宽度",&["112","160","224"],1;
     thumb_delay,3,"预览延时","拖动时不等待",&["立即","120 ms","250 ms"],0;
     warm,0,"关闭窗口后","驻留时从托盘可完全退出",&["直接退出","保留 5 分钟","常驻托盘"],1;
     autorun,0,"登录时在后台启动","只在当前用户登录时生效",&[],0;
     remember_layout,0,"记住工作区","恢复窗口位置及监看、响度面板",&[],1;
     resume_file,2,"记住播放位置","仅在本机保存最近文件的进度",&[],0;
     follow_file,10,"跟随重新渲染","检测到当前素材更新时恢复到同一位置",&[],0;
-    esc_behavior,1,"Esc 键行为","智能关闭会先收起面板、退出对比或全屏",&["智能关闭","关闭窗口","关闭媒体","最小化","仅返回"],0;
+    esc_behavior,1,"Esc 键行为","先退出全屏，窗口模式默认关闭播放器",&["智能关闭","关闭窗口","关闭媒体","最小化","仅返回"],0;
     scrub_load,3,"快速拖动负载","自动根据可用内存、掉帧和定位耗时调整",&["自动","低负载","固定清晰度"],0;
     quick_mp4,3,"快速拖动预览","支持 MP4、MOV 及部分 MKV、TS，松手回原片",&[],1;
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Prefs([usize; FIELDS.len()], u64, [u8; 12], i32);
+pub struct Prefs([usize; FIELDS.len()], u64, [u8; 12], i32, equalizer::Curve);
 const KEYS: [(&str, u8); 12] = [
     ("播放或暂停", 32),
     ("上一帧", 68),
@@ -254,6 +255,7 @@ impl Default for Prefs {
             0,
             KEYS.map(|(_, v)| v),
             0,
+            Default::default(),
         )
     }
 }
@@ -327,15 +329,16 @@ impl Prefs {
             ));
         }
         if self.flag(eq) {
-            for (band, f) in [
-                band0, band1, band2, band3, band4, band5, band6, band7, band8, band9,
-            ]
-            .into_iter()
-            .zip([31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000])
-            {
-                let g = self[band] as i32 * 3 - 12;
-                if g != 0 {
-                    af.push(format!("equalizer=f={f}:t=o:w=1:g={g}"));
+            let curve = equalizer::values(self);
+            if curve[0] != 0 {
+                af.push(format!("volume={:.1}dB", curve[0] as f32 / 10.));
+            }
+            for (&gain, hz) in curve[1..].iter().zip(equalizer::FREQ) {
+                if gain != 0 {
+                    af.push(format!(
+                        "equalizer=f={hz}:t=o:w=1:g={:.1}",
+                        gain as f32 / 10.
+                    ));
                 }
             }
         }
@@ -402,6 +405,7 @@ impl Prefs {
     fn parse(data: &str) -> Self {
         let mut value = Self::default();
         for line in data.lines() {
+            value.4.read(line);
             if let Some(s) = line.strip_prefix("device_id=") {
                 value.1 = s.parse().unwrap_or(0);
             }
@@ -444,6 +448,7 @@ impl Prefs {
                 .collect::<Vec<_>>()
                 .join(",")
         ));
+        self.4.write(&mut out);
         out
     }
     fn save(self) -> io::Result<()> {
@@ -476,15 +481,6 @@ impl App {
             saved[img_rate] = n;
             if let Err(err) = saved.save() {
                 self.session.notice = Some(format!("保存失败 {err}"));
-            }
-        }
-    }
-    pub fn persist_notes_choice(&mut self) {
-        if !cfg!(test) {
-            let mut saved = Prefs::read();
-            saved[remember] = self.prefs[remember];
-            if let Err(e) = saved.save() {
-                self.session.notice = Some(format!("保存失败 {e}"));
             }
         }
     }
@@ -549,8 +545,9 @@ impl App {
         self.session.notes.remember = cfg.flag(remember);
         if changed(remember)
             && cfg.flag(remember)
-            && let Some(path) = self.session.queue.current()
-            && let Err(e) = self.session.notes.bind(path)
+            && !first
+            && self.session.ready
+            && let Err(e) = self.session.notes.save()
         {
             self.session.notice = Some(format!("打开本地批注失败 · {e}"));
         }
@@ -570,12 +567,11 @@ impl App {
             self.action(Repeat);
         }
         let s = &mut self.session;
-        let m = &s.m;
         s.output_id = cfg.1;
         if first || old.1 != cfg.1 {
-            s.device_name = cfg.choose();
-            m.set("audio-device", &Value::Str(s.device_name.clone()));
+            s.device(cfg.choose(), !cfg.flag(bitstream));
         }
+        let m = &s.m;
         if changed(bitstream) {
             m.set(
                 "audio-spdif",
@@ -798,6 +794,7 @@ enum Hit {
     Author,
 }
 struct Editor {
+    equalize: bool,
     page: usize,
     draft: Prefs,
     applied: Prefs,
@@ -833,6 +830,7 @@ impl Editor {
     fn new(draft: Prefs, page: usize, scale: f32) -> Self {
         Self {
             page,
+            equalize: false,
             draft,
             applied: draft,
             hits: vec![],
@@ -872,7 +870,10 @@ impl Editor {
         let mut list = FIELDS
             .iter()
             .enumerate()
-            .filter(|(_, f)| {
+            .filter(|(i, f)| {
+                if (band0 as usize..=band9 as usize).contains(i) {
+                    return false;
+                }
                 if q.is_empty() {
                     f.page == self.page
                 } else {
@@ -967,6 +968,8 @@ impl Editor {
                     if let Some((id, _)) = devices().get(n) {
                         self.draft.1 = device_id(id);
                     }
+                } else if i == eq as usize {
+                    self.equalize = true;
                 } else if i == refresh_ao as usize {
                     APP.with(|a| {
                         if let Some(app) = a.borrow().as_ref() {
@@ -1012,6 +1015,7 @@ impl Editor {
                 if self.page == 7 {
                     self.draft.1 = 0;
                     self.draft.3 = 0;
+                    self.draft.4 = Default::default();
                 }
                 if self.page == 8 {
                     self.draft.2 = Prefs::default().2;
@@ -1044,6 +1048,7 @@ impl Editor {
                 APP.with(|a| {
                     if let Some(app) = a.borrow_mut().as_mut() {
                         app.apply_prefs(self.draft, false);
+                        equalizer::end_preview(app);
                     }
                 });
                 self.message = "已应用".into();
@@ -1144,6 +1149,9 @@ impl Editor {
                 return self.select(Hit::Expand(self.focus.unwrap()));
             }
             27 => return true,
+            13 if self.focus == Some(eq as usize) => {
+                return self.select(Hit::Select(eq as usize, 0));
+            }
             13 => return self.select(Hit::Ok),
             33 | 34 => self.scroll((self.h - 186) as f32 * if k == 33 { -1. } else { 1. }),
             9 | 38 | 40 => {
@@ -1578,7 +1586,13 @@ impl Editor {
                 } else {
                     let r = R(cx, center - 15, control_w, 30);
                     let drop = i == endpoint as usize || sz > 1;
-                    let text = if i == endpoint as usize {
+                    let text = if i == eq as usize {
+                        if self.draft.flag(eq) {
+                            "已开启 · 调整…".into()
+                        } else {
+                            "已旁通 · 调整…".into()
+                        }
+                    } else if i == endpoint as usize {
                         devices()
                             .into_iter()
                             .find(|d| device_id(&d.0) == self.draft.1)
@@ -1786,6 +1800,7 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                     preview_theme(e.applied[appearance], owner, win);
                 }
             });
+            equalizer::restore();
             EnableWindow(owner, 1);
             DestroyWindow(win);
             if !cfg!(test) {
@@ -1973,6 +1988,9 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                 }
                 _ => return None,
             }
+            if std::mem::take(&mut e.equalize) {
+                equalizer::open(win, e.draft);
+            }
             if old_language != e.draft[language] {
                 locale::select(e.draft[language]);
                 InvalidateRect(GetWindow(win, GW_OWNER), null(), 0);
@@ -1997,6 +2015,7 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
 #[cfg(test)]
 pub(super) fn validate_layout(dc: HDC, folder: Option<&std::ffi::OsStr>) {
     if let Some(path) = folder {
+        equalizer::snapshot(dc, PathBuf::from(path));
         let mut about = Editor::new(Prefs::default(), ABOUT, 1.);
         about.w = 366;
         about.h = 226;

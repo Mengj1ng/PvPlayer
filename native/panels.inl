@@ -45,7 +45,7 @@
             if (second > 0.0f && first <= 0.0f)      split = std::max(mid, hi - pad - second);
             else if (first > 0.0f && second <= 0.0f) split = std::min(mid, lo + pad + first);
         }
-        static float ratio[2][2] = {};
+        auto& ratio=panelRatio;
         if(count==2||count==4){
             const float start=stacked?scopeArea0.y:scopeArea0.x;
             const float end=stacked?area1.y:area1.x;
@@ -71,6 +71,9 @@
             ImVec2 top=r0[i];
             if(count>1 && r1[i].y-top.y>110*u) top.y+=30*u;
             g_panels[i].Draw(i, top, r1[i], input, g_set, g_sdrWhiteNits, probe, uiB);
+            if(ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered() &&
+               ImGui::IsMouseDoubleClicked(0) && ImGui::IsMouseHoveringRect(top,r1[i]))
+                expandPanel(i,count);
         }
 
         ImDrawList* dl = ImGui::GetWindowDrawList();

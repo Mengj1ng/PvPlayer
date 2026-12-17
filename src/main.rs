@@ -31,6 +31,7 @@ mod review_tools;
 mod sequence;
 mod session;
 mod studio;
+mod timeline;
 mod view;
 use displays::Tool;
 use draw::{Canvas, R};
@@ -163,7 +164,9 @@ struct App {
     restore: RECT,
     panel_growth: Option<(i32, i32, i32)>,
     last_monitor_paint: Option<Instant>,
-    clip: Option<(i32, i32)>,
+    clip: Option<(i32, i32, i32)>,
+    press: Option<u32>,
+    cursor_idle: bool,
     host: Option<(R, bool)>,
     last_title: String,
     saved_max: bool,
@@ -343,6 +346,8 @@ impl App {
             panel_growth: None,
             last_monitor_paint: None,
             clip: None,
+            press: None,
+            cursor_idle: false,
             host: None,
             last_title: String::new(),
             saved_max: false,
@@ -383,25 +388,36 @@ impl App {
                 && !self.v.full
                 && !self.v.frameless
                 && (self.v.maximized || self.extension == 0);
-            let clip = if overlay || cover {
-                Some((r.2, r.3.max(1)))
+            let trims = if self.v.full {
+                (r.1, (rect.bottom - r.1 - r.3).max(0))
             } else {
-                ((self.v.full || self.v.frameless)
+                (0, 0)
+            };
+            let clip = if self.v.full {
+                (trims != (0, 0)).then_some((r.2, rect.bottom - trims.1, trims.0))
+            } else if overlay
+                || cover
+                || (self.v.frameless
                     && self.compare.is_none()
                     && self.v.panel == Panel::None
                     && self.v.sample.is_none()
                     && !self.v.hidden)
-                    .then_some((r.2, r.3.max(1)))
+            {
+                Some((r.2, r.3.max(1), 0))
+            } else {
+                None
             };
             if self.clip != clip {
-                let region = clip.map_or(null_mut(), |(w, h)| CreateRectRgn(0, 0, w, h));
+                let region = clip.map_or(null_mut(), |(w, h, y)| CreateRectRgn(0, y, w, h));
                 if SetWindowRgn(self.video, region, 1) != 0 {
                     self.clip = clip;
                 } else if !region.is_null() {
                     DeleteObject(region);
                 }
             }
-            let r = if cover {
+            let r = if self.v.full {
+                R(0, 0, if overlay { rect.right } else { r.2 }, rect.bottom)
+            } else if cover {
                 R(
                     0,
                     r.1,
@@ -417,7 +433,7 @@ impl App {
             };
             let visible = self.session.ready && self.session.st.w > 0;
             let r = if let Some(c) = &mut self.compare {
-                c.layout(r, visible)
+                c.layout(r, visible, trims)
             } else {
                 r
             };
@@ -433,6 +449,7 @@ impl App {
                     r.2,
                     r.3,
                     SWP_NOZORDER
+                        | SWP_NOCOPYBITS
                         | SWP_NOACTIVATE
                         | if visible {
                             SWP_SHOWWINDOW
@@ -530,9 +547,9 @@ impl App {
         }
     }
     fn thumb_width(&self) -> i32 {
-        [224, 320, 448][self.prefs[prefs::thumb_size]]
+        [112, 160, 224][self.prefs[prefs::thumb_size]]
             .min(self.v.w - 28)
-            .max(160)
+            .max(80)
     }
     fn draw_preview(&self, c: &Canvas) {
         if let Some((r, right)) = self.dropping {
@@ -585,17 +602,20 @@ impl App {
         if self.preview.image().is_none() {
             c.text(R(6, 6, width, height), label, 13, c.p.dim, true)
         }
-        c.text(R(11, height + 6, 94, 30), label, 12, c.p.mint, false);
+        if width < 210 {
+            c.mono(
+                R(6, height + 6, width, 30),
+                &self.session.st.label(self.v.tc_mode, self.preview.at),
+                -13,
+                c.p.ink,
+                true,
+            );
+            return;
+        }
+        c.text(R(11, height + 6, 88, 30), label, 12, c.p.mint, false);
         c.mono(
             R(width - 123, height + 6, 128, 30),
-            &self.session.st.label(
-                if self.v.drag == Seek && self.v.tc_mode == 0 {
-                    2
-                } else {
-                    self.v.tc_mode
-                },
-                self.preview.at,
-            ),
+            &self.session.st.label(self.v.tc_mode, self.preview.at),
             -14,
             c.p.ink,
             true,
@@ -685,25 +705,26 @@ impl App {
         }
         let width = self.thumb_width();
         let height = width * 9 / 16;
-        if self.v.drag != Seek
-            && self.v.hover.is_some_and(|t| {
-                t.elapsed().as_millis() < [0, 120, 250][self.prefs[prefs::thumb_delay]]
-            })
-        {
+        if self.v.hover.is_some_and(|t| {
+            t.elapsed().as_millis() < [0, 120, 250][self.prefs[prefs::thumb_delay]]
+        }) {
             self.hide_preview();
             return;
         }
         let s = &self.session;
         if self.popup.is_some()
             || s.quick.visible()
-            || (s.scrubbing && s.use_proxy)
+            || s.scrubbing
+            || self.v.drag != Blank
+            || self.v.suppress_thumb
+            || s.limit_preview()
             || !self.prefs.flag(prefs::preview)
             || !s.ready
             || s.st.w == 0
             || s.st.dur <= 0.
             || self.v.hidden
             || self.popup_win.is_null()
-            || (self.v.drag != Seek && self.v.hit() != Seek)
+            || self.v.hit() != Seek
             || self.v.entry.is_some()
             || unsafe {
                 IsWindowVisible(self.win) == 0
@@ -717,16 +738,9 @@ impl App {
         let Some(path) = s.playback_path() else {
             return;
         };
-        let t = if self.v.drag == Seek {
-            self.v.seek
-        } else {
-            self.v.fraction(Seek) * s.st.dur
-        };
-        let limited = s.limit_preview();
-        self.preview.set_limited(limited);
-        if s.scrubbing && s.quick.active() {
-            self.preview.request(path, t, s.st.dur);
-        } else if self.v.drag == Seek || self.prefs.flag(prefs::thumb) {
+        let t = self.v.fraction(Seek) * s.st.dur;
+        self.preview.set_limited(s.limit_preview());
+        if self.prefs.flag(prefs::thumb) {
             self.preview.preview_at(path, t, s.st.dur, true);
         } else {
             self.preview.request(path, t, s.st.dur);
@@ -852,6 +866,7 @@ impl App {
         {
             self.end_input(false);
         }
+        self.v.timeline.sync(self.session.generation);
         self.preview.reset(self.session.generation);
         let s = &mut self.session;
         let pace = if !s.ready
@@ -865,7 +880,9 @@ impl App {
             254
         } else if s.st.pause || s.st.eof {
             0
-        } else if s.limit_preview() || s.st.w >= 7000 {
+        } else if s.limit_preview() {
+            254
+        } else if s.st.w >= 7000 {
             120
         } else if s.st.w >= 3840 || self.displays.scopes.open || self.compare.is_some() {
             42
@@ -890,7 +907,7 @@ impl App {
             self.session.ready,
         );
         let playing = self.session.ready && !self.session.st.pause && !self.session.st.eof;
-        let anim = !self.v.hidden && self.v.animate();
+        let anim = (!self.v.hidden || self.v.topbar) && self.v.animate();
         dirty |= anim || self.v.motion && self.session.studio.growing();
         // WM_MOUSEMOVE invalidates the bar. A stationary drag needs no timer repaint.
         if self.v.hover.is_some_and(|i| i.elapsed().as_millis() >= 380) && !self.tooltip_shown {
@@ -912,24 +929,42 @@ impl App {
                 );
             }
         }
-        let hide = self.v.panel == Panel::None
-            && self.input.is_none()
-            && self.v.sample.is_none()
-            && self.popup.is_none()
-            && self.prefs.flag(prefs::hide)
-            && (self.v.full || self.v.frameless)
+        let hide = if self.v.full {
+            !self.v.bottom && self.v.drag == Blank && self.v.entry.is_none() && self.input.is_none()
+        } else {
+            self.v.panel == Panel::None
+                && self.input.is_none()
+                && self.v.sample.is_none()
+                && self.popup.is_none()
+                && self.prefs.flag(prefs::hide)
+                && (self.v.full || self.v.frameless)
+                && self.session.ready
+                && self.session.st.w > 0
+                && self.v.drag == Blank
+                && self.v.entry.is_none()
+                && self.last_move.elapsed()
+                    >= Duration::from_secs([2, 3, 5, 8][self.prefs[prefs::idle_delay]])
+        };
+        dirty |= self.v.controls(hide);
+        let idle = self.v.hidden
+            && !self.v.topbar
+            && matches!(self.v.hit(), Screen | Blank)
             && self.session.ready
-            && self.session.st.w > 0
+            && self.popup.is_none()
+            && self.input.is_none()
             && self.v.drag == Blank
-            && self.v.entry.is_none()
             && self.last_move.elapsed()
                 >= Duration::from_secs([2, 3, 5, 8][self.prefs[prefs::idle_delay]]);
-        let was_hidden = self.v.hidden;
-        dirty |= self.v.controls(hide);
-        let hide = self.v.hidden;
-        if hide && !was_hidden {
+        if idle != self.cursor_idle {
+            self.cursor_idle = idle;
             unsafe {
-                SetCursor(null_mut());
+                if GetForegroundWindow() == self.win && self.v.mouse.0 >= 0 {
+                    SetCursor(if idle {
+                        null_mut()
+                    } else {
+                        LoadCursorW(null_mut(), IDC_ARROW)
+                    });
+                }
             }
         }
         if let Some(text) = self.session.notice.take() {
@@ -951,7 +986,8 @@ impl App {
         self.update_preview();
         let drop_entering = self.drop_fade.step(self.popup_win, self.v.motion);
         let meters_entering = self.displays.animate_tools(self.v.motion);
-        let interval = if drop_entering
+        let interval = if self.session.fading()
+            || drop_entering
             || meters_entering
             || self.popup.is_some()
             || self.compare.is_some()
@@ -1065,8 +1101,15 @@ impl App {
     fn fullscreen(&mut self) {
         unsafe {
             self.v.full = !self.v.full;
-            self.v.slide = 0.;
-            self.v.hidden = false;
+            self.pan.deselect();
+            self.v.slide = if self.v.full { 1. } else { 0. };
+            self.v.hidden = self.v.full;
+            self.v.topbar = false;
+            self.v.bottom = false;
+            self.v.mouse = (-1, -1);
+            self.hide_preview();
+            self.cursor_idle = false;
+
             self.last_move = Instant::now();
             let r = if self.v.full {
                 self.saved_max = IsZoomed(self.win) != 0;
@@ -1098,11 +1141,13 @@ impl App {
                 r.top,
                 r.right - r.left,
                 r.bottom - r.top,
-                SWP_FRAMECHANGED,
+                SWP_FRAMECHANGED | SWP_NOCOPYBITS,
             );
             if !self.v.full && self.saved_max {
                 ShowWindow(self.win, SW_MAXIMIZE);
             }
+            self.layout();
+            self.refresh();
         }
     }
     fn resize_video(&mut self, percent: i32) {
@@ -1160,7 +1205,9 @@ impl App {
         self.hide_preview();
         self.v.entry = None;
         self.last_move = Instant::now();
-        self.v.hidden = false;
+        if !self.v.full {
+            self.v.hidden = false;
+        }
         let s = &mut self.session;
         match a {
             ExportFrame => self.export_frame(),
@@ -1264,6 +1311,7 @@ impl App {
                     s.scopes.invalidate();
                 }
             }
+            ScopeDetails => s.scopes.details = !s.scopes.details,
             ScopeGain => {
                 if s.scopes.frozen {
                     s.notice = Some("请先恢复实时监看，再调节轨迹亮度".into());
@@ -1276,7 +1324,7 @@ impl App {
                 s.scopes.frozen = !s.scopes.frozen;
                 s.scopes.invalidate();
             }
-            ScopeSelect(k) => s.scopes.single = k,
+            ScopeSelect(k) => s.scopes.select(k),
             SequenceRate => {
                 let items = menu::sequence_rates(s);
                 self.show_menu(items)
@@ -1314,6 +1362,7 @@ impl App {
                 cfg[prefs::video_zoom] = n;
                 self.apply_prefs(cfg, false);
                 self.reset_pan();
+                self.session.notice = Some(format!("{:.0}%", review_tools::ZOOMS[n] * 100.));
             }
             ScanQc | BatchQc => self.analyze_clip(a == BatchQc),
             StepQc(_) | CancelQc | PauseQc | ExportQc | GoQc(_) | CheckQc(_) => self.qc_action(a),
@@ -1366,6 +1415,8 @@ impl App {
                 }
             }
             Pen(tool) => {
+                self.pan.deselect();
+                self.v.hide_ink = false;
                 if self.compare.is_some() {
                     s.notice = Some("请先退出双片对比".into());
                 } else {
@@ -1379,8 +1430,9 @@ impl App {
                     }
                 }
             }
-            PenColor(i) => self.v.ink = i,
+            PenColor(i) => self.recolor(i),
             History(redo) => {
+                self.pan.deselect();
                 if let Some(tc) = s.st.timeline() {
                     let frame = tc.frame(s.st.clamp(s.st.time()));
                     if let Err(e) = s.notes.history(frame, redo) {
@@ -1393,14 +1445,6 @@ impl App {
             Thread(f) => {
                 if let Some(n) = s.notes.items.iter().find(|n| n.frame == f) {
                     let mut text = format!("#{f}\n\n{}", n.summary());
-                    for (i, m) in n.marks.iter().enumerate() {
-                        text.push_str(&format!(
-                            "\n{:02}    {}   {}",
-                            i + 1,
-                            locale::tr(m.tool.title()),
-                            m.text
-                        ));
-                    }
                     for (i, r) in n.replies.iter().enumerate() {
                         text.push_str(&format!("\n\n{} {}    {r}", locale::tr("跟进"), i + 1));
                     }
@@ -1445,15 +1489,35 @@ impl App {
                 }
             }
             EditNote(frame) => self.begin_input(input::Field::Note(frame)),
-            RememberNotes => {
-                let mut cfg = self.prefs;
-                cfg[prefs::remember] = usize::from(!s.notes.remember);
-                self.apply_prefs(cfg, false);
-                self.persist_notes_choice();
-                if self.session.notes.remember
-                    && let Err(e) = self.session.notes.save()
+            WriteNotes if s.ready => {
+                s.notice = Some(match s.notes.manual() {
+                    Ok(()) => "批注已保存".into(),
+                    Err(e) => format!("{} · {e}", locale::tr("保存失败")),
+                });
+            }
+            WriteNotes => {}
+            ShowInk => {
+                self.v.hide_ink = !self.v.hide_ink;
+                self.pan.deselect();
+                self.display_tick(false, false);
+            }
+            RecoverNotes(n) => {
+                if s.ready
+                    && unsafe {
+                        MessageBoxW(
+                            self.win,
+                            wide(locale::tr("恢复此版本并替换当前批注？").as_ref()).as_ptr(),
+                            wide("PvPlayer").as_ptr(),
+                            MB_YESNO | MB_DEFBUTTON2,
+                        )
+                    } == IDYES
                 {
-                    self.session.notice = Some(format!("批注仅保留在内存 · {e}"));
+                    s.notice = Some(match s.notes.recover(n) {
+                        Ok(()) => "批注已恢复".into(),
+                        Err(e) => format!("{} · {e}", locale::tr("无法恢复该版本")),
+                    });
+                    self.pan.deselect();
+                    self.display_tick(false, false);
                 }
             }
             StepNote(next) => {
@@ -1503,15 +1567,27 @@ impl App {
                     let ok = unsafe {
                         MessageBoxW(
                             self.win,
-                            wide(locale::tr("清除当前素材的全部帧批注和已保存副本？").as_ref())
-                                .as_ptr(),
+                            wide(format!(
+                                "{}\n\n{}  {}    {}  {}    {}  {}",
+                                locale::tr("清空当前素材的所有批注？可撤销。"),
+                                locale::tr("批注"),
+                                s.notes.items.len(),
+                                locale::tr("标记"),
+                                s.notes.items.iter().map(|n| n.marks.len()).sum::<usize>(),
+                                locale::tr("跟进"),
+                                s.notes.items.iter().map(|n| n.replies.len()).sum::<usize>()
+                            ))
+                            .as_ptr(),
                             wide("PvPlayer").as_ptr(),
                             MB_YESNO | MB_DEFBUTTON2,
                         )
                     } == IDYES;
                     if ok {
                         s.notice = Some(match s.notes.clear(path) {
-                            Ok(()) => "已清除批注".into(),
+                            Ok(()) => {
+                                self.pan.deselect();
+                                "已清空批注 · Ctrl+Z 撤销".into()
+                            }
                             Err(e) => e.to_string(),
                         });
                     }
@@ -1711,7 +1787,7 @@ impl App {
             },
             Close => self.close_window(),
             Quit => unsafe { PostQuitMessage(0) },
-            Mute => s.m.command(1, &["cycle", "mute"]),
+            Mute => s.toggle_mute(),
             BackFrame | ForwardFrame => s.step(a == BackFrame),
             Prev if s.queue.previous_path().is_some() => s.start(s.queue.cursor() - 1),
             Next if s.queue.next_path().is_some() => s.start(s.queue.cursor() + 1),
@@ -1956,9 +2032,13 @@ impl App {
             79 if alt => Open,
             69 if ctrl && alt => Capture(true),
             _ if alt => return,
+            83 if ctrl && !shift => WriteNotes,
             90 if ctrl && self.v.panel == Panel::Notes => History(shift),
-            27 if self.v.panel == Panel::Notes && self.v.pen != ink::Tool::Cursor => {
-                Pen(ink::Tool::Cursor)
+            27 if self.v.full => Full,
+            27 if self.prefs[prefs::esc_behavior] == 0 => Close,
+            48 if ctrl && shift => {
+                self.zoom_time(0);
+                return;
             }
             78 if ctrl => NotesPanel,
             38 | 40 if ctrl && !shift && self.v.panel == Panel::Notes => StepNote(key == 40),
@@ -2101,9 +2181,8 @@ impl App {
                 self.displays.last_action()
             }
             27 if self.compare.is_some() => CompareEnd,
-            27 if self.v.full => Full,
             27 if self.v.frameless => Frameless,
-            27 if self.prefs[prefs::esc_behavior] == 0 => Close,
+
             37 => Step(-1),
             39 => Step(1),
             38 => Gain(1),
@@ -2136,6 +2215,8 @@ impl App {
         self.action(a)
     }
     fn leave_pointer(&mut self) {
+        self.v.bottom = false;
+        self.v.topbar = false;
         self.pointer = None;
         self.v.mouse = (-1, -1);
         self.v.hover = None;
@@ -2149,7 +2230,30 @@ impl App {
             (pos.1 as f32 / self.v.scale) as i32,
         );
         self.last_move = Instant::now();
-        if self.v.hidden {
+        if self.cursor_idle {
+            self.cursor_idle = false;
+            unsafe {
+                SetCursor(LoadCursorW(null_mut(), IDC_ARROW));
+            }
+        }
+        if self.v.full && self.v.drag == Blank {
+            let y = self.v.mouse.1;
+            let top = (0..if self.v.topbar { 46 } else { 6 }).contains(&y);
+            let bottom =
+                y >= self.v.h - if self.v.bottom { 84 + self.v.deck } else { 6 } && y < self.v.h;
+            if (top, bottom) != (self.v.topbar, self.v.bottom) {
+                self.v.topbar = top;
+                self.v.bottom = bottom;
+                self.timer = 16;
+                unsafe {
+                    SetTimer(self.win, 1, 16, None);
+                }
+                self.v.controls(!bottom);
+                self.layout();
+                self.refresh();
+            }
+        }
+        if self.v.hidden && !self.v.full {
             self.v.hidden = false;
             self.timer = 16;
             unsafe {
@@ -2182,7 +2286,11 @@ impl App {
                     self.v.seek = self.session.st.snap(t + (self.v.mouse.0 - x) as f64 * step);
                 } else {
                     self.fine = None;
-                    self.v.seek = self.session.st.snap(self.v.fraction(Seek) * dur);
+                    let t = self.v.fraction(Seek) * dur;
+                    self.v.seek =
+                        self.session
+                            .st
+                            .snap(if buttons & 8 != 0 { self.magnet(t) } else { t });
                 }
                 if !releasing && self.prefs.flag(prefs::live) {
                     let was_preview = self.session.quick.visible();
@@ -2201,6 +2309,21 @@ impl App {
     }
     fn event(&mut self, msg: u32, w: usize, l: isize) -> Option<isize> {
         unsafe {
+            let msg = if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK) {
+                let now = GetMessageTime() as u32;
+                let last = self.press.replace(now);
+                if msg == WM_LBUTTONDBLCLK
+                    && timeline::double(last, now, GetDoubleClickTime())
+                    && self.tool() == ink::Tool::Cursor
+                {
+                    msg
+                } else {
+                    WM_LBUTTONDOWN
+                }
+            } else {
+                msg
+            };
+
             match msg {
                 lifecycle::TRAY => {
                     self.tray_action(l as u32);
@@ -2312,7 +2435,7 @@ impl App {
                 }
                 WM_SETCURSOR if l as u16 == HTCLIENT as u16 => {
                     let hand = !matches!(self.v.hit(), Blank | Screen);
-                    SetCursor(if self.v.hidden {
+                    SetCursor(if self.cursor_idle {
                         null_mut()
                     } else {
                         LoadCursorW(
@@ -2364,6 +2487,7 @@ impl App {
                     if stationary(&mut self.pointer, xy(l), self.v.drag) {
                         return Some(0);
                     }
+                    self.v.suppress_thumb = false;
                     let a = self.v.hit();
                     TrackMouseEvent(&mut TRACKMOUSEEVENT {
                         cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -2413,7 +2537,12 @@ impl App {
                     let a = self.v.hit();
                     self.before_click =
                         (a == Screen && self.session.ready).then_some(self.session.st.pause);
+                    if a == Time && w & 8 != 0 {
+                        self.copy_stamp(w & 4 != 0);
+                        return Some(0);
+                    }
                     if matches!(a, Seek | Volume | Divider) {
+                        self.hide_preview();
                         self.v.drag = a;
                         if a == Seek {
                             self.v.seek = self
@@ -2445,6 +2574,7 @@ impl App {
                     let touch = touch_message();
                     self.mouse(l, w, true);
                     if self.v.drag == Seek {
+                        self.v.suppress_thumb = true;
                         self.session.finish_drag(Some(self.v.seek))
                     }
                     if self.v.drag != Blank {
@@ -2456,14 +2586,18 @@ impl App {
                         self.leave_pointer();
                     }
                 }
-                WM_CAPTURECHANGED | WM_CANCELMODE => {
+                WM_CAPTURECHANGED | WM_CANCELMODE | WM_KILLFOCUS => {
+                    if msg != WM_CAPTURECHANGED {
+                        self.press = None;
+                    }
                     // A system gesture may interrupt a drag without a button-up.
                     if self.v.drag == Seek {
+                        self.v.suppress_thumb = true;
                         self.session.finish_drag(Some(self.v.seek));
                     }
                     self.v.drag = Blank;
                     self.fine = None;
-                    if msg == WM_CANCELMODE && GetCapture() == self.win {
+                    if msg != WM_CAPTURECHANGED && GetCapture() == self.win {
                         ReleaseCapture();
                     }
                     self.leave_pointer();
@@ -2474,6 +2608,8 @@ impl App {
                         self.v.info_scroll =
                             (self.v.info_scroll as i32 - d.signum() * 2).max(0) as usize;
                         self.refresh()
+                    } else if self.v.hit() == Seek && w & 8 != 0 {
+                        self.zoom_time(d);
                     } else if self.v.hit() == Seek {
                         self.action(if d > 0 { ForwardFrame } else { BackFrame })
                     } else if self.v.panel == Panel::Notes
@@ -2608,17 +2744,17 @@ fn app_icon(instance: HINSTANCE, metric: i32) -> HICON {
 }
 fn run(verify_startup: bool) -> Result<(), String> {
     unsafe {
-        let background = std::env::args_os()
-            .nth(1)
-            .is_some_and(|v| v == "--background");
-        let files: Vec<_> = std::env::args_os()
-            .skip(1)
+        let mut args = std::env::args_os().skip(1).peekable();
+        let background = args.next_if(|v| v == "--background").is_some();
+        // Test and portable launches can opt out of an older tray instance.
+        let independent = !background && args.next_if(|v| v == "--new-window").is_some();
+        let files: Vec<_> = args
             .map(PathBuf::from)
-            .filter(|p| p != "--background")
             .filter_map(|p| std::path::absolute(p).ok())
             .collect();
         if !verify_startup
             && !background
+            && !independent
             && integration::reuse(&files, prefs::Prefs::read()[prefs::instances])
         {
             return Ok(());

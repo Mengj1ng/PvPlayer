@@ -17,6 +17,7 @@ impl Drop for Host {
         }
     }
 }
+type LayoutKey = (R, Mode, i32, bool, (i32, i32));
 pub struct Compare {
     pub b: Session,
     host: Host,
@@ -24,7 +25,7 @@ pub struct Compare {
     pub mode: Mode,
     pub offset: i32,
     pub split: f64,
-    last_rect: Option<(R, Mode, i32, bool)>,
+    last_rect: Option<LayoutKey>,
     pub overlap: bool,
     pub matched: bool,
     pub synced: bool,
@@ -202,7 +203,7 @@ impl Compare {
             self.b.m.set("pause", &Value::Flag(!run));
         }
     }
-    pub fn layout(&mut self, mut r: R, visible: bool) -> R {
+    pub fn layout(&mut self, mut r: R, visible: bool, trims: (i32, i32)) -> R {
         let mode = self.mode;
         let width = r.2;
         let show = visible && self.overlap && mode != Mode::A;
@@ -211,7 +212,7 @@ impl Compare {
         } else {
             0
         };
-        let key = (r, mode, clip, show);
+        let key = (r, mode, clip, show, trims);
         let x = if mode == Mode::Side && show {
             width / 2
         } else {
@@ -221,8 +222,8 @@ impl Compare {
             self.last_rect = Some(key);
             unsafe {
                 let hwnd = self.host.0;
-                let region = if mode == Mode::Wipe {
-                    CreateRectRgn(clip, 0, width, r.3)
+                let region = if mode == Mode::Wipe || trims != (0, 0) {
+                    CreateRectRgn(clip, trims.0, width - x, r.3 - trims.1)
                 } else {
                     null_mut()
                 };

@@ -121,7 +121,13 @@ pub struct Notebook {
     pub remember: bool,
     pub start: Option<u64>,
     store: Option<PathBuf>,
-    pub redo: Vec<(u64, Mark)>,
+    undo: Vec<Change>,
+    redo: Vec<Change>,
+}
+#[derive(Clone, Debug, PartialEq)]
+enum Change {
+    Edit(u64, Option<Note>),
+    All(Vec<Note>),
 }
 const BACKUP_MAX: usize = 32 * 1024 * 1024;
 const BACKUP_TOO_LARGE: &str = "批注备份超过 32 MiB";
@@ -287,14 +293,12 @@ impl Notebook {
                 return Err(e);
             }
             self.redo.clear();
+            self.undo.clear();
         }
         Ok(format!("已导入 {added}   ·   跳过冲突 {}", total - added))
     }
 
     pub fn bind(&mut self, file: &Path) -> io::Result<()> {
-        if !self.remember {
-            return Ok(());
-        }
         self.store = None;
         let path = note_path(file)?;
         let data = match fs::read_to_string(&path) {
@@ -318,6 +322,7 @@ impl Notebook {
         self.start = None;
         self.store = None;
         self.redo.clear();
+        self.undo.clear();
     }
     fn note_mut(&mut self, frame: u64) -> &mut Note {
         let i = self.items.partition_point(|n| n.frame < frame);
@@ -337,7 +342,7 @@ impl Notebook {
     pub fn range(&mut self, a: u64, b: u64, text: &str) -> io::Result<()> {
         let (frame, end) = (a.min(b), a.max(b));
         let text = clean(text);
-        self.redo.clear();
+        self.record(frame);
         if text.is_empty() {
             self.items.retain(|n| n.frame != frame);
         } else {
@@ -356,7 +361,7 @@ impl Notebook {
         if !m.valid() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "标记无效"));
         }
-        self.redo.clear();
+        self.record(frame);
         let n = self.note_mut(frame);
         let body = clean(text);
         if !body.is_empty() {
@@ -367,35 +372,60 @@ impl Notebook {
     }
     pub fn reply(&mut self, frame: u64, text: &str) -> io::Result<()> {
         let body = clean(text);
-        if let Some(n) = self.items.iter_mut().find(|n| n.frame == frame)
-            && !body.is_empty()
-        {
+        if !body.is_empty() && self.items.iter().any(|n| n.frame == frame) {
+            self.record(frame);
+            let n = self.note_mut(frame);
             n.replies.push(body);
             self.save()?;
         }
         Ok(())
     }
-    pub fn history(&mut self, frame: u64, redo: bool) -> io::Result<()> {
-        if redo {
-            if self.redo.last().is_some_and(|(at, _)| *at == frame)
-                && let Some((_, m)) = self.redo.pop()
-            {
-                let n = self.note_mut(frame);
-                n.marks.push(m);
-            } else {
-                return Ok(());
-            }
-        } else if let Some(n) = self.items.iter_mut().find(|n| n.frame == frame)
-            && let Some(m) = n.marks.pop()
+    fn record(&mut self, frame: u64) {
+        self.redo.clear();
+        if self.undo.len() >= 64 {
+            self.undo.remove(0);
+        }
+        self.undo.push(Change::Edit(
+            frame,
+            self.items.iter().find(|n| n.frame == frame).cloned(),
+        ));
+    }
+    pub fn replace_mark(&mut self, f: u64, i: usize, m: Mark) -> io::Result<()> {
+        if !m.valid()
+            || !self
+                .items
+                .iter()
+                .any(|n| n.frame == f && n.marks.get(i).is_some_and(|old| old != &m))
         {
-            if self.redo.last().is_some_and(|(at, _)| *at != frame) {
-                self.redo.clear();
-            }
-            self.redo.push((frame, m));
-            self.items.retain(|n| !n.empty());
-        } else {
             return Ok(());
         }
+        self.record(f);
+        self.note_mut(f).marks[i] = m;
+        self.save()
+    }
+    pub fn can(&self, redo: bool) -> bool {
+        !(if redo { &self.redo } else { &self.undo }).is_empty()
+    }
+    pub fn history(&mut self, _frame: u64, redo: bool) -> io::Result<()> {
+        let Some(change) = (if redo { &mut self.redo } else { &mut self.undo }).pop() else {
+            return Ok(());
+        };
+        let inverse = match change {
+            Change::Edit(frame, old) => {
+                let pos = self.items.partition_point(|n| n.frame < frame);
+                let removed = self
+                    .items
+                    .get(pos)
+                    .is_some_and(|n| n.frame == frame)
+                    .then(|| self.items.remove(pos));
+                if let Some(note) = old {
+                    self.items.insert(pos, note);
+                }
+                Change::Edit(frame, removed)
+            }
+            Change::All(all) => Change::All(std::mem::replace(&mut self.items, all)),
+        };
+        (if redo { &mut self.undo } else { &mut self.redo }).push(inverse);
         self.save()
     }
     pub fn step(&self, frame: u64, next: bool) -> Option<(usize, u64)> {
@@ -411,23 +441,67 @@ impl Notebook {
         Some((i, self.items[i].frame))
     }
     pub fn save(&self) -> io::Result<()> {
-        if self.remember {
-            let path = self.store.as_ref().ok_or(io::ErrorKind::NotFound)?;
-            fs::create_dir_all(path.parent().unwrap())?;
-            atomic_file(path, |f| self.rows(f))?;
-        }
-        Ok(())
+        if self.remember { self.manual() } else { Ok(()) }
     }
-    pub fn clear(&mut self, file: &Path) -> io::Result<()> {
-        let path = note_path(file)?;
-        match fs::remove_file(path) {
+    pub fn manual(&self) -> io::Result<()> {
+        let path = self.store.as_ref().ok_or(io::ErrorKind::NotFound)?;
+        fs::create_dir_all(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+        let mut next = Vec::new();
+        self.rows(&mut next)?;
+        match fs::read(path) {
+            Ok(old) if old == next => return Ok(()),
+            Ok(old) if !old.is_empty() && old.len() <= BACKUP_MAX => {
+                for i in (1..=3).rev() {
+                    let dest = path.with_extension(format!("prev{i}"));
+                    if i == 1 {
+                        atomic_file(&dest, |f| f.write_all(&old))?;
+                    } else {
+                        let src = path.with_extension(format!("prev{}", i - 1));
+                        if let Ok(data) = fs::read(src) {
+                            atomic_file(&dest, |f| f.write_all(&data))?;
+                        }
+                    }
+                }
+            }
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
         }
-        self.items.clear();
+        atomic_file(path, |f| f.write_all(&next))
+    }
+    fn swap_all(&mut self, next: Vec<Note>) -> io::Result<()> {
+        let old = std::mem::replace(&mut self.items, next);
+        if let Err(e) = self.manual() {
+            self.items = old;
+            return Err(e);
+        }
         self.start = None;
         self.redo.clear();
+        self.undo.clear();
+        self.undo.push(Change::All(old));
         Ok(())
+    }
+    pub fn recover(&mut self, n: usize) -> io::Result<()> {
+        let file = self
+            .store
+            .as_ref()
+            .ok_or(io::ErrorKind::NotFound)?
+            .with_extension(format!("prev{n}"));
+        let data = fs::read_to_string(file)?;
+        let next = data
+            .lines()
+            .map(Note::parse)
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(invalid_backup)?;
+        if next.is_empty() || !next.windows(2).all(|p| p[0].frame < p[1].frame) {
+            return Err(invalid_backup());
+        }
+        self.swap_all(next)
+    }
+    pub fn clear(&mut self, file: &Path) -> io::Result<()> {
+        if self.store.as_ref() != Some(&note_path(file)?) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.swap_all(Vec::new())
     }
     #[cfg(test)]
     pub fn report(&self, name: &str, s: &Status) -> Option<String> {
@@ -772,4 +846,31 @@ mod drawing_properties {
             }
         }
     }
+}
+
+#[test]
+fn restore_and_undo_entire_clip() {
+    let file = std::env::temp_dir().join(format!("pv-review-test-{}.mov", std::process::id()));
+    fs::write(&file, file.to_string_lossy().as_bytes()).unwrap();
+    let mut n = Notebook::default();
+    n.bind(&file).unwrap();
+    n.update(2, "one").unwrap();
+    n.manual().unwrap();
+    n.update(2, "two").unwrap();
+    n.manual().unwrap();
+    n.reply(2, "ready").unwrap();
+    n.manual().unwrap();
+    n.clear(&file).unwrap();
+    assert!(n.items.is_empty());
+    n.history(0, false).unwrap();
+    assert_eq!(n.items[0].replies.len(), 1);
+    n.history(0, true).unwrap();
+    assert!(n.items.is_empty());
+    n.recover(2).unwrap();
+    assert_eq!(&n.items[0].text, "two");
+    assert!(n.items[0].replies.is_empty());
+    let mut r = Notebook::default();
+    r.bind(&file).unwrap();
+    assert_eq!(r.items, n.items);
+    fs::remove_file(file).unwrap();
 }

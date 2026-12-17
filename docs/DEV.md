@@ -4,6 +4,15 @@
 
 在包含 Cargo.toml 的源码根目录执行命令。Windows x64 使用 PowerShell 7。工作区中唯一的开发仓库是 outputs/Mplayer，安装包内的 source 是快照。
 
+## 1.4.0 开发与复测
+
+[操作说明](release-1.4.0.md) · [本机验收记录](acceptance-1.4.0.md)。时间线坐标在 `src/timeline.rs`，EQ 草稿和试听在 `src/prefs/equalizer.rs`，素材元数据在 `src/scopes/signal.rs`。原生监看布局通过 `pv_workspace_v1` 传 24 个 i32，保留原图像渲染接口。
+
+- 保持 `cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 和 `cargo test --locked` 通过。用 `./scripts/release-fuzz.ps1 -Cases 4096 -Seed 1402026` 跑交互属性测试。
+- 设置 `$env:PV_SOAK='1'` 后跑 `./scripts/build.ps1 -Package -Stress -ReferenceClip $sample -OutDir $out`。使用本地 4K60 ProRes 原片。发布配置在独立测试进程中验证一次完整播放、拖动、色带和监看。保留异常运行日志，禁止用平均值抵消失败样本。
+- 压测交替打开 24 次 MP4 与透明 MOV，并反复切换全屏、监看、标注。记录进程专用内存和 GDI 对象。以第 6 轮预热数据为基线，后续增长上限为 256 MiB 和 64 个 GDI 对象。这是短程回归检查，长时间使用仍需观察。
+- 验证亮色和暗色时把 `MPLAYER_TEST_FRAMES` 指向工作区外层的测试输出目录。测试截图、真实素材、用户配置、带有本机路径的日志均不得放进安装包。
+
 ## 常用入口
 
 | 任务 | 代码 | 资料 |

@@ -890,3 +890,53 @@ Esc 键行为	Esc action	Esc キーの動作	Esc 키 동작
 放大截图	Enlarge image	画像を拡大	이미지 확대
 关闭预览	Close preview	プレビューを閉じる	미리보기 닫기
 单击截图放大	Click an image to enlarge	画像をクリックして拡大	이미지를 클릭하여 확대
+自动保存批注	Autosave reviews	注釈を自動保存	주석 자동 저장
+仅保存在本机，关闭后可按 Ctrl+S 保存	Local only. Ctrl+S also saves manually	ローカル保存。Ctrl+S で手動保存	로컬 저장. Ctrl+S로 수동 저장
+Ctrl+B 切换无边框窗口	Ctrl+B toggles borderless mode	Ctrl+B で枠なし表示を切り替え	Ctrl+B로 테두리 전환
+仅悬停时显示，拖动时隐藏	Show on hover, hide while dragging	ホバーのみ表示、ドラッグ中は非表示	마우스를 올릴 때만 표시
+十段增益、前级与试听	10 bands, preamp and preview	10 バンドとプリアンプ、試聴	10밴드, 프리앰프 및 미리 듣기
+先退出全屏，窗口模式默认关闭播放器	Exit full screen first, then close	全画面を解除し、次に終了	전체 화면 해제 후 닫기
+调整…	Edit…	調整…	조정…
+已开启 · 调整…	On · Edit…	有効 · 調整…	켜짐 · 조정…
+已旁通 · 调整…	Off · Edit…	バイパス · 調整…	우회 · 조정…
+试听中	Preview on	試聴中	미리 듣기
+已旁通	Bypass	バイパス	우회
+平直	Flat	フラット	기본
+人声	Voice	ボイス	음성
+电影	Cinema	映画	영화
+音乐	Music	音楽	음악
+自定义	Custom	カスタム	사용자 설정
+保存预设	Save preset	プリセット保存	프리셋 저장
+前级	Pre	プリ	프리
+音频直通时无法试听	Preview unavailable during audio passthrough	パススルーでは試聴できません	오디오 패스스루 사용 중에는 미리 듣기를 할 수 없습니다
+增益可能导致削波，请降低前级	Clipping risk. Reduce preamp gain	クリッピングの恐れがあります。プリアンプを下げてください	클리핑 위험. 프리앰프를 낮추세요
+双击归零 · 单击数值输入 · 方向键微调	Double-click to reset · Click a value to type · Arrows to fine-tune	ダブルクリックでリセット · 数値をクリックして入力 · 矢印で微調整	더블 클릭으로 초기화 · 값 클릭으로 입력 · 방향키로 미세 조정
+恢复上一步	Redo	やり直す	다시 실행
+撤销上一次批注操作  Ctrl+Z	Undo last edit  Ctrl+Z	注釈の操作を取り消す  Ctrl+Z	마지막 주석 편집 취소  Ctrl+Z
+恢复刚撤销的操作  Ctrl+Shift+Z	Restore the edit just undone  Ctrl+Shift+Z	取り消した操作をやり直す  Ctrl+Shift+Z	취소한 편집 복원  Ctrl+Shift+Z
+保存当前批注  Ctrl+S	Save review  Ctrl+S	注釈を保存  Ctrl+S	주석 저장  Ctrl+S
+清空当前素材的所有批注	Clear this clip’s review	このクリップの注釈をすべて消去	이 클립의 주석 모두 지우기
+清空…	Clear…	消去…	지우기…
+保存批注	Save review	注釈を保存	주석 저장
+恢复上一次保存…	Restore previous save…	前回の保存を復元…	이전 저장 복원…
+恢复前两次保存…	Restore 2 saves back…	2 回前を復元…	두 번째 이전 저장 복원…
+恢复前三次保存…	Restore 3 saves back…	3 回前を復元…	세 번째 이전 저장 복원…
+清空当前素材的所有批注？可撤销。	Clear all notes on this clip? You can undo this.	このクリップの注釈をすべて消去しますか？元に戻せます。	이 클립의 모든 주석을 지울까요? 실행 취소할 수 있습니다.
+批注已恢复	Review restored	注釈を復元しました	주석 복원됨
+已清空批注 · Ctrl+Z 撤销	Review cleared · Ctrl+Z to undo	消去しました · Ctrl+Z で元に戻す	주석 지움 · Ctrl+Z로 실행 취소
+恢复此版本并替换当前批注？	Replace your review with this version?	この版の注釈に置き換えますか？	이 버전으로 주석을 교체할까요?
+无法恢复该版本	This version is unavailable	復元できません	복원할 수 없음
+隐藏标注	Hide ink	非表示	숨기기
+显示标注	Show ink	表示	표시
+Ctrl+单击复制时码 · 加 Shift 复制帧号	Ctrl+click copies timecode · Add Shift for frame	Ctrl+クリックでタイムコード · Shift 追加でフレーム番号	Ctrl+클릭으로 타임코드 복사 · Shift 추가로 프레임 복사
+已复制	Copied	コピー済み	복사됨
+剪贴板不可用	Clipboard unavailable	クリップボードを使えません	클립보드 사용 불가
+素材	Source	素材	소스
+原色 / 传递	Primaries / TRC	原色 / 伝達	원색 / 전달
+矩阵 / 范围	Matrix / range	行列 / 範囲	행렬 / 범위
+解码解释	Decoded as	デコード	디코딩
+计算参考	Reference	基準	기준
+滚轮缩放 · 双击放大 · 双击中键复位	Wheel zoom · Double-click to focus · Middle twice to reset	ホイールで拡大 · ダブルクリックで切替 · 中ボタン2回でリセット	휠 확대 · 더블 클릭으로 전환 · 가운데 두 번으로 초기화
+F9  开关面板     双击图表放大	F9 toggles scopes · Double-click a plot to focus	F9 表示切替 · グラフをダブルクリックで拡大	F9 패널 전환 · 그래프 더블 클릭으로 확대
+时间线上逐帧定位，按 Ctrl 缩放时间线	Step frames on timeline, Ctrl to zoom	コマ送り、Ctrl で時間軸を拡大	프레임 이동, Ctrl로 타임라인 확대
+间隔上限 280 ms，也可用 Enter	Up to 280 ms or press Enter	最大 280 ms、Enter も利用可	최대 280 ms 또는 Enter

@@ -95,6 +95,20 @@ fn compact_radius(side: i32, requested: i32) -> i32 {
         _ => 6,
     })
 }
+fn coverage(dark: [u8; 3], light: [u8; 3]) -> u8 {
+    255 - (0..3)
+        .map(|i| light[i].saturating_sub(dark[i]))
+        .min()
+        .unwrap()
+}
+#[test]
+fn aa_preserves_coverage_on_white() {
+    for a in 0..=255u8 {
+        let dark = [0, a / 3, a];
+        let light = dark.map(|v| v + (255 - a));
+        assert_eq!(coverage(dark, light), a);
+    }
+}
 pub struct Canvas {
     pub p: Palette,
     dc: HDC,
@@ -182,6 +196,89 @@ impl Canvas {
                 fonts: RefCell::default(),
                 proxy_pixels: RefCell::default(),
             }
+        }
+    }
+    // GDI text has no reliable alpha channel. Two opaque passes recover true
+    // coverage, including rounded corners, text and anti-aliased stroke edges.
+    pub fn composite(
+        &self,
+        win: windows_sys::Win32::Foundation::HWND,
+        paint: impl Fn(&Canvas),
+    ) -> bool {
+        use windows_sys::Win32::{
+            Foundation::SIZE,
+            UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow},
+        };
+        let (w, h) = self.size;
+        if w <= 0 || h <= 0 {
+            return false;
+        }
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        unsafe {
+            let mut bits = null_mut();
+            let bitmap = CreateDIBSection(self.dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if bitmap.is_null() {
+                return false;
+            }
+            let target = CreateCompatibleDC(self.dc);
+            if target.is_null() {
+                DeleteObject(bitmap);
+                return false;
+            }
+            let old = SelectObject(target, bitmap);
+            let mut light = self.proxy_pixels.borrow_mut();
+            let count = w as usize * h as usize * 4;
+            light.resize(count, 0);
+            for color in [0xffffff, 0] {
+                self.rect(R(0, 0, w, h), color);
+                paint(self);
+                self.present(target);
+                GdiFlush();
+                let raw = std::slice::from_raw_parts_mut(bits.cast::<u8>(), count);
+                if color != 0 {
+                    light.copy_from_slice(raw);
+                } else {
+                    for (p, q) in raw
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(light.as_chunks::<4>().0)
+                    {
+                        p[3] = coverage([p[0], p[1], p[2]], [q[0], q[1], q[2]]);
+                    }
+                }
+            }
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            let ok = UpdateLayeredWindow(
+                win,
+                null_mut(),
+                std::ptr::null(),
+                &SIZE { cx: w, cy: h },
+                target,
+                &Default::default(),
+                0,
+                &blend,
+                ULW_ALPHA,
+            ) != 0;
+            SelectObject(target, old);
+            DeleteObject(bitmap);
+            DeleteDC(target);
+            ok
         }
     }
     pub fn present(&self, target: HDC) {
@@ -337,6 +434,10 @@ impl Canvas {
             })
             .collect::<Vec<_>>();
         self.path(&pts, width, 0xff000000 | c);
+    }
+    pub fn smooth_line(&self, pts: &[(f32, f32)], width: f32, color: u32) {
+        let pts: Vec<_> = pts.iter().map(|&(x, y)| PointF { X: x, Y: y }).collect();
+        self.path(&pts, width, 0xff000000 | color);
     }
     fn path(&self, pts: &[PointF], width: f32, c: u32) {
         unsafe {

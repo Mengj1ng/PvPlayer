@@ -2,6 +2,7 @@
 //! One in-flight request, no frame queue, no work on the audio/video threads.
 use super::*;
 mod hdr;
+mod signal;
 use hdr::{Display, Gpu, Mouse};
 use pvplayer::mpv::Mpv;
 use std::sync::mpsc;
@@ -137,6 +138,8 @@ impl Worker {
 }
 #[derive(Default)]
 pub struct Scopes {
+    pub details: bool,
+    source: signal::Source,
     pub legacy: bool,
     wake: usize,
     area: R,
@@ -165,6 +168,54 @@ pub struct Scopes {
     pos: Option<f64>,
 }
 impl Scopes {
+    pub fn select(&mut self, k: usize) {
+        self.single = k;
+        self.pan = Default::default();
+    }
+    pub fn workspace(&self) -> String {
+        let R(x, y, w, h) = self.pan.zone.unwrap_or_default();
+        let native = hdr::WORKSPACE.lock().map(|v| *v).unwrap_or_default();
+        format!(
+            "scope {} {} {} {x} {y} {w} {h} {} {} {} {}\n",
+            self.legacy as i32,
+            self.single,
+            self.gain,
+            self.pan.extra,
+            self.pan.x,
+            self.pan.y,
+            native.map(|v| v.to_string()).join(" ")
+        )
+    }
+    pub fn restore(&mut self, s: &str) {
+        let a: Vec<_> = s.split_whitespace().collect();
+        if a.len() != 35 || a[0] != "scope" {
+            return;
+        }
+        let val = |i: usize| a[i].parse::<i32>().unwrap_or(0);
+        self.legacy = val(1) == 1;
+        self.single = val(2).clamp(0, 5) as usize;
+        self.gain = val(3).clamp(0, 2) as usize;
+        if let Ok(mut data) = hdr::WORKSPACE.lock() {
+            *data = std::array::from_fn(|i| val(11 + i));
+        }
+        let n = |i: usize| {
+            a[i].parse::<f32>()
+                .ok()
+                .filter(|f| f.is_finite())
+                .unwrap_or(0.)
+        };
+        let zone = R(val(4), val(5), val(6), val(7));
+        if (1..=32768).contains(&zone.2) && (1..=32768).contains(&zone.3) {
+            let extra = n(8).clamp(0., 7.);
+            self.pan = ZoomPan {
+                zone: Some(zone),
+                extra,
+                x: n(9).clamp(0., zone.2 as f32 * extra),
+                y: n(10).clamp(0., zone.3 as f32 * extra),
+                last: None,
+            };
+        }
+    }
     pub fn native(&self) -> bool {
         self.current.as_ref().is_some_and(|d| d.layout > 0)
     }
@@ -208,7 +259,7 @@ impl Scopes {
         self.interaction = None;
         self.computing = false;
         self.worker = None;
-        self.pan = Default::default();
+        self.pan.last = None;
         self.frozen = false;
         self.pos = None;
         self.failed = false;
@@ -383,6 +434,24 @@ impl App {
         let area = self.hdr_area();
         let tool = &self.displays.scopes;
         let state = &mut self.session.scopes;
+        if tool.view.hit() == ScopeDetails {
+            return false;
+        }
+        if !state.native()
+            && let Some((_, ScopeSelect(k))) =
+                tool.view.hits.iter().find(|(r, a)| {
+                    matches!(a, ScopeSelect(_)) && r.3 > 48 && r.hit(tool.view.mouse)
+                })
+        {
+            if msg == WM_LBUTTONDBLCLK {
+                state.select(*k);
+                tool.redraw();
+                return true;
+            }
+            if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP) && state.pan.extra == 0. {
+                return true;
+            }
+        }
         if !state.native() || state.frozen {
             let pos = tool.view.mouse;
             let plot = if state.native() {
@@ -456,7 +525,7 @@ impl App {
     }
     pub fn scopes_tick(&mut self) -> bool {
         let area = self.hdr_area();
-        let video = self.v.viewport();
+        let video = self.v.picture();
         let s = &mut self.session;
         let v = &self.displays.scopes.view;
         let show = self.displays.scopes.running()
@@ -466,6 +535,11 @@ impl App {
             && s.st.w > 0
             && unsafe { IsIconic(self.win) == 0 };
         let settled = s.settled() && !s.scrubbing && !s.quick.visible();
+        let file = if show {
+            s.playback_path().map(|p| p.to_owned())
+        } else {
+            None
+        };
         let scope = &mut s.scopes;
         scope.style = [
             self.prefs[prefs::scope_bins],
@@ -479,7 +553,7 @@ impl App {
             scope.active = show;
             scope.invalidate();
         }
-        let dirty = scope.poll();
+        let dirty = scope.poll() | (show && scope.source.update(s.generation, &s.st, file));
         if !show {
             return dirty;
         }
@@ -1084,7 +1158,7 @@ impl View {
         if w >= 510 {
             c.text(
                 R(x + 122, y + 8, w - 306, 28),
-                "滚轮缩放  ·  拖动平移  ·  双击复位",
+                "滚轮缩放 · 双击放大 · 双击中键复位",
                 12,
                 c.p.dim,
                 false,
@@ -1135,24 +1209,7 @@ impl View {
             c.with_clip(plot, || {
                 c.bitmap(state.pan.bounds(plot), pw, ph, &data.image[0])
             });
-            let label = format!(
-                "A   {}   {}   ·   {}   ·   {}",
-                if data.sample.wide { "2020" } else { "709" },
-                data.sample.trc,
-                if data.sample.depth { "16 bit" } else { "8 bit" },
-                if matches!(data.sample.trc, "PQ" | "HLG") {
-                    "HDR"
-                } else {
-                    "SDR 100 nit"
-                }
-            );
-            c.text(
-                R(x + 12, y + h - 36, w - 120, 36),
-                &label,
-                12,
-                c.p.dim,
-                false,
-            );
+            self.signal_footer(c, s, area, R(x + 7, y + h - 34, w - 123, 32));
             c.mono(
                 R(x + w - 112, y + h - 36, 109, 36),
                 &s.st.tc_label(data.sample.time),
@@ -1270,23 +1327,8 @@ impl View {
             }
         }
         let f = y + h - footer;
-        let profile = R(x + 10, f + 3, w - 20, 28);
-        self.hits.push((profile, Color));
-        if profile.hit(self.mouse) {
-            c.round(profile, 8, c.p.hot);
-        }
-        let desc = if let Some(data) = &state.current {
-            format!(
-                "A · 输出    {}   {}    {}    {}",
-                if data.sample.wide { "2020" } else { "709" },
-                data.sample.trc,
-                if data.sample.depth { "16b" } else { "8b" },
-                if data.sample.full { "全量" } else { "抽样" }
-            )
-        } else {
-            "A · 播放器输出".into()
-        };
-        c.text(R(x + 16, f + 3, w - 92, 28), &desc, 12, c.p.dim, false);
+        self.signal_footer(c, s, area, R(x + 8, f + 3, w - 98, 28));
+        self.hits.push((R(x + w - 88, f + 3, 78, 28), Color));
         c.text(
             R(x + w - 86, f + 3, 74, 28),
             "色彩设置 ›",
@@ -1313,7 +1355,7 @@ impl View {
             } else {
                 c.text(
                     R(x + 16, f + 30, w - 32, 26),
-                    "F9  开关面板     单击图表放大",
+                    "F9  开关面板     双击图表放大",
                     12,
                     c.p.dim,
                     false,

@@ -256,7 +256,14 @@ struct Draft {
     frame: u64,
     mark: ink::Mark,
     quick: bool,
+    edit: Option<(usize, ink::Mark, usize, ink::Pos)>,
 }
+impl Pan {
+    pub fn deselect(&mut self) {
+        self.selection = None;
+    }
+}
+
 #[derive(Default)]
 pub struct Pan {
     pub(super) xy: [f64; 2],
@@ -265,8 +272,9 @@ pub struct Pan {
     click: bool,
     wheel: i32,
     mark: Option<Draft>,
+    selection: Option<(u64, u64, usize)>,
 }
-const ZOOMS: [f64; 6] = [1., 1.25, 1.5, 2., 4., 8.];
+pub const ZOOMS: [f64; 6] = [1., 1.25, 1.5, 2., 4., 8.];
 fn bounded(value: f64, z: f64) -> f64 {
     let edge = (1. - z.recip()) * 0.5;
     value.clamp(-edge, edge)
@@ -711,7 +719,7 @@ impl App {
         } else {
             ratio
         };
-        let R(_, _, w, h) = self.v.viewport();
+        let R(_, _, w, h) = self.v.picture();
         let height = h.max(1) as f64;
         let fit = w.max(1) as f64 / ratio;
         let span = if self.prefs.flag(prefs::pan_fit) {
@@ -723,7 +731,7 @@ impl App {
         ([span * ratio * z, span * z], self.pan.xy)
     }
     fn normalized_point(&self, p: (i32, i32)) -> [u16; 2] {
-        let R(x, y, w, h) = self.v.viewport();
+        let R(x, y, w, h) = self.v.picture();
         let (span, pan) = self.image_transform();
         let point = [p.0, p.1];
         let center = [x as f64 + w as f64 / 2., y as f64 + h as f64 / 2.];
@@ -731,6 +739,37 @@ impl App {
             let v = point[i] as f64 / self.v.scale as f64;
             ((0.5 - pan[i] + (v - center[i]) / span[i]).clamp(0., 1.) * 10000.).round() as u16
         })
+    }
+    pub fn selected(&self) -> Option<(u64, usize, &ink::Mark)> {
+        let (g, f, i) = self.pan.selection?;
+        if self.v.hide_ink || self.v.panel != Panel::Notes || self.session.generation != g {
+            return None;
+        }
+        let at = self.session.st.timeline()?.frame(self.session.st.time());
+        let n = self
+            .session
+            .notes
+            .items
+            .iter()
+            .find(|n| n.frame == f && (f..=n.end).contains(&at))?;
+        Some((f, i, n.marks.get(i)?))
+    }
+    pub fn grips(&self) -> Vec<ink::Pos> {
+        if let Some(d) = self.pan.mark.as_ref().filter(|v| v.edit.is_some()) {
+            return d.mark.grips();
+        }
+        self.selected().map_or_else(Vec::new, |(_, _, m)| m.grips())
+    }
+    pub fn recolor(&mut self, i: usize) {
+        self.v.ink = i;
+        if let Some((frame, index, m)) = self.selected() {
+            let mut m = m.clone();
+            m.ink = i;
+            if let Err(e) = self.session.notes.replace_mark(frame, index, m) {
+                self.session.notice = Some(format!("批注仅保留在内存 · {e}"));
+            }
+            self.display_tick(false, false);
+        }
     }
     pub fn annotations(&self) -> Option<(R, Vec<ink::Mark>)> {
         let s = &self.session;
@@ -751,7 +790,7 @@ impl App {
                 _ => None,
             });
         let mut marks = Vec::new();
-        if self.v.panel == Panel::Notes && !s.notes.items.is_empty() {
+        if self.v.panel == Panel::Notes && !self.v.hide_ink && !s.notes.items.is_empty() {
             let at = if let Some(m) = draft {
                 m.frame
             } else if let Some((f, _)) = boxed {
@@ -765,7 +804,13 @@ impl App {
                 .iter()
                 .filter(|n| (n.frame..=n.end).contains(&at))
             {
-                marks.extend_from_slice(&n.marks)
+                for (i, m) in n.marks.iter().enumerate() {
+                    if !draft.is_some_and(|d| {
+                        d.frame == n.frame && d.edit.as_ref().is_some_and(|e| e.0 == i)
+                    }) {
+                        marks.push(m.clone());
+                    }
+                }
             }
         }
         if let Some(m) = draft
@@ -779,12 +824,14 @@ impl App {
         if marks.is_empty() {
             return None;
         }
-        let R(_, _, w, h) = self.v.viewport();
+        let R(_, _, w, h) = self.v.picture();
         let (span, pan) = self.image_transform();
         let px = |v: f64| (v * self.v.scale as f64).round() as i32;
         let rect = R(
             px(w as f64 / 2. + span[0] * (pan[0] - 0.5)),
-            px(h as f64 / 2. + span[1] * (pan[1] - 0.5)),
+            px(h as f64 / 2.
+                + span[1] * (pan[1] - 0.5)
+                + (self.v.picture().1 - self.v.viewport().1) as f64),
             px(span[0]),
             px(span[1]),
         );
@@ -798,7 +845,7 @@ impl App {
         }
     }
     pub fn pan_event(&mut self, msg: u32, w: usize, l: isize) -> bool {
-        if matches!(msg, WM_CANCELMODE | WM_CAPTURECHANGED) {
+        if matches!(msg, WM_CANCELMODE | WM_CAPTURECHANGED | WM_KILLFOCUS) {
             self.pan.last = None;
             self.pan.mark = None;
             return false;
@@ -817,7 +864,12 @@ impl App {
         }
         if let Some(mut draft) = self.pan.mark.take() {
             if matches!(msg, WM_MOUSEMOVE | WM_LBUTTONUP) {
-                draft.mark.extend(self.normalized_point(xy(l)));
+                let p = self.normalized_point(xy(l));
+                if let Some((_, original, handle, origin)) = &draft.edit {
+                    draft.mark = original.transform(*handle, *origin, p);
+                } else {
+                    draft.mark.extend(p);
+                }
                 self.last_move = Instant::now();
             }
             if msg == WM_LBUTTONUP {
@@ -825,7 +877,15 @@ impl App {
                     ReleaseCapture();
                 }
                 if draft.generation == self.session.generation && draft.mark.valid() {
-                    if draft.quick {
+                    if let Some((idx, _, _, _)) = draft.edit {
+                        if let Err(e) =
+                            self.session
+                                .notes
+                                .replace_mark(draft.frame, idx, draft.mark)
+                        {
+                            self.session.notice = Some(format!("批注仅保留在内存 · {e}"));
+                        }
+                    } else if draft.quick {
                         if let Some(r) = draft.mark.region() {
                             self.begin_input(input::Field::Boxed(draft.frame, r));
                         }
@@ -864,6 +924,12 @@ impl App {
         {
             return false;
         }
+        let select = msg == WM_LBUTTONDOWN
+            && self.v.panel == Panel::Notes
+            && !self.v.hide_ink
+            && self.tool() == ink::Tool::Cursor
+            && w & 8 == 0
+            && unsafe { GetKeyState(32) >= 0 };
         let paint = msg == WM_LBUTTONDOWN
             && (w & 8 != 0 || self.tool() != ink::Tool::Cursor && unsafe { GetKeyState(32) >= 0 });
         let level = self.prefs[prefs::video_zoom];
@@ -899,7 +965,7 @@ impl App {
                 return false;
             }
             pos = (point.x, point.y);
-        } else if (level == 0 && !paint)
+        } else if (level == 0 && !paint && !select)
             || !matches!(msg, WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_MBUTTONDBLCLK)
         {
             return false;
@@ -916,10 +982,53 @@ impl App {
         {
             return false;
         }
+        if select {
+            self.pan.deselect();
+            let p = self.normalized_point(pos);
+            let (span, _) = self.image_transform();
+            let s = &self.session;
+            if let Some(tc) = s.st.timeline() {
+                let at = tc.frame(s.st.time());
+                for n in s
+                    .notes
+                    .items
+                    .iter()
+                    .rev()
+                    .filter(|n| (n.frame..=n.end).contains(&at))
+                {
+                    for (idx, m) in n.marks.iter().enumerate().rev() {
+                        if let Some(grip) = m.pick(p, span) {
+                            self.v.ink = m.ink;
+                            self.pan.selection = Some((s.generation, n.frame, idx));
+                            self.pan.mark = Some(Draft {
+                                frame: n.frame,
+                                generation: s.generation,
+                                mark: m.clone(),
+                                edit: Some((idx, m.clone(), grip, p)),
+                                quick: false,
+                            });
+                            s.m.set("pause", &Value::Flag(true));
+                            unsafe {
+                                SetFocus(self.win);
+                                SetCapture(self.win);
+                            }
+                            self.display_tick(false, false);
+                            self.refresh();
+                            return true;
+                        }
+                    }
+                }
+            }
+            if level == 0 {
+                return false;
+            }
+        }
         self.v.mouse = mouse;
         self.last_move = Instant::now();
         match msg {
             WM_LBUTTONDOWN if paint => {
+                self.pan.deselect();
+                self.v.hide_ink = false;
                 if let Some(tc) = self.session.st.timeline() {
                     let frame = tc.frame(self.session.st.clamp(self.session.st.time()));
                     let quick = w & 8 != 0;
@@ -933,6 +1042,7 @@ impl App {
                             generation: self.session.generation,
                             frame,
                             quick,
+                            edit: None,
                             mark: ink::Mark::new(tool, self.v.ink, p),
                         });
                         unsafe {
@@ -947,7 +1057,7 @@ impl App {
                 let next = (level as i32 + self.pan.wheel / 120).clamp(0, 5) as usize;
                 self.pan.wheel %= 120;
                 if level != next {
-                    let R(a, b, w, h) = self.v.viewport();
+                    let R(a, b, w, h) = self.v.picture();
                     let delta = [x - a as f64 - w as f64 * 0.5, y - b as f64 - h as f64 * 0.5];
                     let (span, pan) = self.image_transform();
                     let xy = std::array::from_fn(|i| {
@@ -959,6 +1069,7 @@ impl App {
                         .m
                         .set("video-zoom", &Value::Double(ZOOMS[next].log2()));
                     self.position_video(xy);
+                    self.session.notice = Some(format!("{:.0}%", ZOOMS[next] * 100.));
                     self.refresh();
                 }
             }

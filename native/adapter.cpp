@@ -15,6 +15,25 @@ struct Frame {
     UINT gain,dpi,aa,large,quality,language;
 };
 
+float panelRatio[2][2]={};
+int expanded=-1, priorLayout=4;
+void swapPanels(int i) {
+    std::swap(g_set.panelScope[0],g_set.panelScope[i]);
+    std::swap(g_set.zoom[0],g_set.zoom[i]);
+    std::swap(g_set.panX[0],g_set.panX[i]);
+    std::swap(g_set.panY[0],g_set.panY[i]);
+}
+void expandPanel(int index,int count) {
+    if(count>1) {
+        priorLayout=count; expanded=index; swapPanels(index);
+        g_set.layout=LayoutMode::Single;
+    }else{
+        if(expanded>=0)swapPanels(expanded);
+        g_set.layout=static_cast<LayoutMode>(priorLayout);
+        expanded=-1;
+    }
+}
+bool restoredLayout=false;
 struct Engine {
     ComPtr<ID3D11Device> dev;
     ComPtr<ID3D11DeviceContext> dc;
@@ -46,7 +65,7 @@ struct Engine {
         imgui=true;
         ApplyUiScale(1);
         for(auto& p:g_panels) p.Init(dev.Get());
-        g_set.layout=LayoutMode::Quad;
+        if(!restoredLayout)g_set.layout=LayoutMode::Quad;
         g_set.checkForUpdates=false;
         g_set.showFps=false;
         g_set.hoverCircleRadius=5;
@@ -187,4 +206,36 @@ extern "C" __declspec(dllexport) int pv_scopes_v3(const Frame* f,const void* pix
     } catch(...) {}
     engine.reset();
     return 0;
+}
+
+// Optional ABI. Rust calls this on the single renderer thread only.
+// Fixed point avoids sharing compiler-dependent Settings or floats.
+extern "C" __declspec(dllexport) void pv_workspace_v1(int* p,int load) noexcept {
+    if(load) {
+        if (p[0]!=1 && p[0]!=2 && p[0]!=4) return;
+        restoredLayout=true;
+        g_set.layout=static_cast<LayoutMode>(p[0]);
+        g_set.layoutStacked=p[1]!=0;
+        priorLayout=p[22]==2?2:4;expanded=std::clamp(p[23],-1,3);
+    }else{
+        p[0]=(int)g_set.layout;p[1]=g_set.layoutStacked;
+        p[22]=priorLayout;p[23]=expanded;
+    }
+    for(int i=0;i<4;i++){
+        float& split=panelRatio[i/2][i%2];
+        if(load){
+            g_set.panelScope[i]=static_cast<ScopeType>(std::clamp(p[2+i],0,4));
+            g_set.zoom[i]=std::clamp(p[6+i]*.00001f,1.f,64.f);
+            const float edge=1.f-1.f/g_set.zoom[i];
+            g_set.panX[i]=std::clamp(p[10+i]*.00001f,0.f,edge);
+            g_set.panY[i]=std::clamp(p[14+i]*.00001f,0.f,edge);
+            split=p[18+i]?std::clamp(p[18+i]*.00001f,.24f,.76f):0.f;
+        }else{
+            p[2+i]=(int)g_set.panelScope[i];
+            p[6+i]=(int)std::round(g_set.zoom[i]*100000.f);
+            p[10+i]=(int)std::round(g_set.panX[i]*100000.f);
+            p[14+i]=(int)std::round(g_set.panY[i]*100000.f);
+            p[18+i]=(int)std::round(split*100000.f);
+        }
+    }
 }

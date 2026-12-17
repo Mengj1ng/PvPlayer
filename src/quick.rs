@@ -486,6 +486,7 @@ impl Quick {
             .ok();
         self.failed = self.worker.is_none();
     }
+    #[cfg(test)]
     pub fn active(&self) -> bool {
         self.buffer.is_some()
     }

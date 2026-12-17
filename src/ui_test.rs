@@ -230,6 +230,13 @@ fn review_tools(app: &mut App, dir: &std::path::Path) {
     app.shortcut(90, false, true, true, false);
     assert_eq!(app.annotations().unwrap().1.len(), 6);
     app.display_tick(true, false);
+    assert!(app.displays.has_ink(), "layered composition unavailable");
+    app.action(ShowInk);
+    assert!(app.annotations().is_none());
+    app.action(ShowInk);
+    assert_eq!(app.annotations().unwrap().1.len(), 6);
+    app.shortcut(83, false, true, false, false);
+    assert_eq!(app.session.notice.as_deref(), Some("批注已保存"));
     let report = crate::report::Report::new(&app.session).unwrap();
     let output = std::env::temp_dir().join(format!("pv-ui-review-{}.html", std::process::id()));
     app.v.report = Some(report.start(output.clone()).unwrap());
@@ -374,6 +381,9 @@ fn review_tools(app: &mut App, dir: &std::path::Path) {
         app.v.sample = None;
         app.v.toast = None;
         render(app, "scopes");
+        app.action(ScopeDetails);
+        render(app, "signal-details");
+        app.action(ScopeDetails);
         if app.session.scopes.native() {
             app.action(ScopeHold);
             app.session.monitor.probing = false;
@@ -1660,7 +1670,7 @@ fn run_hidden(reference: Option<PathBuf>) {
         let before_panel = app.host;
         app.shortcut(119, false, false, true, false);
         assert!(app.v.panel == Panel::Quality);
-        app.key(27, false);
+        app.action(Hide);
         assert!(app.v.panel == Panel::None);
         assert_eq!(app.host, before_panel);
         let before_width = app.v.w;
@@ -1697,7 +1707,7 @@ fn run_hidden(reference: Option<PathBuf>) {
         );
         app.shortcut(66, false, true, false, false);
         assert!(app.v.frameless);
-        app.key(27, false);
+        app.action(Frameless);
         assert!(!app.v.frameless);
         app.shortcut(87, false, false, true, false);
         assert!(app.prefs.flag(prefs::waveform));
@@ -1857,17 +1867,22 @@ fn run_hidden(reference: Option<PathBuf>) {
         app.action(Full);
         assert!(app.v.full);
         wait_for(&mut app, |a| a.session.st.w > 0);
-        app.last_move = Instant::now() - Duration::from_millis(2500);
+        assert!(app.v.hidden && !app.v.topbar);
+        let stable = app.host;
+        app.event(WM_MOUSEMOVE, 0, 200 | (148 << 16));
         app.tick();
-        assert!(!app.v.hidden);
-        app.event(WM_MOUSEMOVE, 0, 200 | (148 << 16));
-        app.last_move = Instant::now() - Duration::from_millis(3100);
-        app.event(WM_MOUSEMOVE, 0, 200 | (148 << 16));
-        wait_for(&mut app, |a| a.v.hidden);
-        app.event(WM_MOUSEMOVE, 0, 200 | (148 << 16));
-        assert!(app.v.hidden);
-        app.event(WM_MOUSEMOVE, 0, 200 | (150 << 16));
+        assert!(app.v.hidden && !app.v.topbar);
+        app.event(WM_MOUSEMOVE, 0, 200 | (2 << 16));
+        assert!(app.v.hidden && app.v.topbar);
+        assert_eq!(stable, app.host);
+        let edge = ((app.v.h as f32 * app.v.scale) as isize - 3) << 16;
+        app.event(WM_MOUSEMOVE, 0, 200 | edge);
         wait_for(&mut app, |a| !a.v.hidden && a.v.slide == 0.);
+        assert!(!app.v.topbar);
+        assert_eq!(stable, app.host);
+        app.event(WM_MOUSEMOVE, 0, 200 | (150 << 16));
+        wait_for(&mut app, |a| a.v.hidden);
+        assert_eq!(stable, app.host);
         app.key(27, false);
         assert!(!app.v.full);
         assert_eq!((app.v.w, app.v.h), orig);
@@ -2126,7 +2141,7 @@ fn run_hidden(reference: Option<PathBuf>) {
             assert!(start.elapsed().as_secs() < 4);
         }
         let dc = GetDC(hwnd);
-        let canvas = Canvas::new(dc, (236, 164), 1.);
+        let canvas = Canvas::new(dc, (172, 128), 1.);
         app.draw_preview(&canvas);
         if let Some(out) = std::env::var_os("MPLAYER_TEST_FRAMES") {
             canvas.save_frame(PathBuf::from(out).join("thumbnail.bgr"))
@@ -2248,6 +2263,9 @@ fn run_hidden(reference: Option<PathBuf>) {
         review_tools(&mut app, &dir);
         app.apply_prefs(prefs::Prefs::default(), false);
         check_sequences(&mut app);
+        if std::env::var_os("PV_SOAK").is_some() {
+            soak(&mut app, &dir);
+        }
         drop(app);
         DestroyWindow(hwnd);
         GdiplusShutdown(token);
@@ -2533,4 +2551,66 @@ fn stress_layout(app: &mut App, folder: PathBuf) {
     unsafe {
         ReleaseDC(app.win, dc);
     }
+}
+
+fn soak(a: &mut App, dir: &std::path::Path) {
+    use windows_sys::Win32::System::{ProcessStatus::*, Threading::*};
+    let measure = || unsafe {
+        let mut m = PROCESS_MEMORY_COUNTERS_EX::default();
+        let size = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+        assert_ne!(
+            GetProcessMemoryInfo(
+                GetCurrentProcess(),
+                (&mut m as *mut PROCESS_MEMORY_COUNTERS_EX).cast(),
+                size
+            ),
+            0
+        );
+        (
+            m.PrivateUsage / 1048576,
+            GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS),
+        )
+    };
+    let mut base = (0, 0);
+    let mut peak = (0, 0);
+    let mut cfg = a.prefs;
+    cfg[prefs::pause] = 1;
+    cfg[prefs::remember] = 0;
+    cfg[prefs::strip] = 0;
+    a.apply_prefs(cfg, false);
+    for i in 0..24 {
+        let path = dir.join(["alpha-4444.mov", "h264-aac.mp4"][i % 2]);
+        a.session.open(vec![path]);
+        wait_for(a, |p| {
+            p.session.ready && p.session.settled() && p.session.st.w > 0 && p.session.st.pause
+        });
+        a.action(Full);
+        a.key(27, false);
+        assert!(!a.v.full);
+        if a.v.panel != Panel::Notes {
+            a.action(NotesPanel);
+        }
+        a.session
+            .notes
+            .mark(0, notes::Region([2500, 2500, 6000, 7500]), "")
+            .unwrap();
+        a.display_tick(true, false);
+        a.action(Hide);
+        a.action(Scopes);
+        wait_for(a, |p| p.session.scopes.layout_for_test() > 0);
+        a.action(Scopes);
+        a.tick();
+        let sample = measure();
+        if i == 5 {
+            base = sample;
+        }
+        if i >= 5 {
+            peak = (peak.0.max(sample.0), peak.1.max(sample.1));
+        }
+        eprintln!("SOAK {} private_mib={} gdi={}", i + 1, sample.0, sample.1);
+    }
+    assert!(
+        peak.1 <= base.1 + 64 && peak.0 <= base.0 + 256,
+        "base={base:?} peak={peak:?}"
+    );
 }

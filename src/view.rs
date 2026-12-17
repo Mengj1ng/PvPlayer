@@ -30,6 +30,7 @@ pub enum Action {
     ExportFrame,
     FloatScope,
     ScopeHold,
+    ScopeDetails,
     ScopeGain,
     ScopeEngine,
     ToggleDock,
@@ -53,7 +54,9 @@ pub enum Action {
     EditNote(u64),
     LoopNote(u64),
     StepNote(bool),
-    RememberNotes,
+    WriteNotes,
+    ShowInk,
+    RecoverNotes(usize),
     BatchQc,
     PauseQc,
     CancelQc,
@@ -141,6 +144,11 @@ pub enum Panel {
 }
 #[derive(Default)]
 pub struct View {
+    pub hide_ink: bool,
+    pub topbar: bool,
+    pub bottom: bool,
+    pub timeline: crate::timeline::Range,
+    pub suppress_thumb: bool,
     pub deck: i32,
     pub query: String,
     pub matches: Vec<usize>,
@@ -270,14 +278,24 @@ impl View {
         ((84 + self.deck) as f32 * theme::ease_move(t)).round() as i32
     }
     pub fn viewport(&self) -> R {
-        let top = if self.full || self.frameless { 0 } else { 46 }
-            + if self.banner.is_some() { 32 } else { 0 };
+        let top = if (self.full || self.frameless) && !self.topbar {
+            0
+        } else {
+            46
+        } + if self.banner.is_some() { 32 } else { 0 };
         R(
             0,
             top,
             self.w - self.side(),
             self.h - top - 84 - self.deck + self.offset(),
         )
+    }
+    pub fn picture(&self) -> R {
+        if self.full {
+            R(0, 0, self.w - self.side(), self.h)
+        } else {
+            self.viewport()
+        }
     }
     pub fn rows(&self) -> usize {
         self.rows_visible.max(1)
@@ -294,6 +312,14 @@ impl View {
             .map_or(Blank, |p| p.1)
     }
     pub fn fraction(&self, a: Action) -> f64 {
+        let u = self.pointer_fraction(a);
+        if a == Seek {
+            self.timeline.absolute(u)
+        } else {
+            u
+        }
+    }
+    pub fn pointer_fraction(&self, a: Action) -> f64 {
         self.hits
             .iter()
             .find(|(_, op)| *op == a)
@@ -654,7 +680,7 @@ impl View {
                 }
             }
         }
-        if !self.full && !self.frameless {
+        if self.topbar || (!self.full && !self.frameless) {
             c.rect(R(0, 0, w, 46), c.p.bar);
             let color = self.button(c, R(7, 6, 144, 34), Menu, false);
             c.logo(28, 23, 26);
@@ -719,7 +745,10 @@ impl View {
                 MONO,
                 blend(c.p.icon, c.p.bar, left * 0.7),
             );
-            for (i, a) in [Close, Max, Min, Pin].into_iter().enumerate() {
+            for (i, a) in [Close, if self.full { Full } else { Max }, Min, Pin]
+                .into_iter()
+                .enumerate()
+            {
                 let x = w - XL - (XXL + XS) * i as i32;
                 let color =
                     self.button(c, R(x - LG, 23 - LG, XXL, XXL), a, a == Pin && self.pinned);
@@ -1194,7 +1223,7 @@ impl View {
             t.time()
         };
         let pct = if t.dur > 0. {
-            (time / t.dur).clamp(0., 1.)
+            self.timeline.relative(time / t.dur).clamp(0., 1.)
         } else {
             0.
         };
@@ -1208,10 +1237,26 @@ impl View {
             let width = s.strip.colors.len() as i32;
             c.pill(R(pad, y - 17, len, 9), c.p.track);
             if width > 0 {
-                c.clipped_bitmap(R(pad, y - 17, len, 9), width, &s.strip.raster);
+                let lo = (self.timeline.absolute(0.) * width as f64).floor() as usize;
+                let hi = ((self.timeline.absolute(1.) * width as f64).ceil() as usize)
+                    .min(width as usize);
+                c.clipped_bitmap(
+                    R(pad, y - 17, len, 9),
+                    (hi - lo) as i32,
+                    &s.strip.raster[lo * 4..hi * 4],
+                );
                 if s.strip.busy() {
                     c.rect(
-                        R(pad, y - 19, len * s.strip.done as i32 / width, 1),
+                        R(
+                            pad,
+                            y - 19,
+                            (len as f64
+                                * self
+                                    .timeline
+                                    .relative(s.strip.done as f64 / width as f64)
+                                    .clamp(0., 1.)) as i32,
+                            1,
+                        ),
                         c.p.mint,
                     );
                 }
@@ -1225,12 +1270,19 @@ impl View {
                 if tc.seconds(note.frame) > t.dur {
                     continue;
                 }
-                let x = pad + (tc.seconds(note.frame) / t.dur * len as f64).round() as i32;
+                let start = self.timeline.relative(tc.seconds(note.frame) / t.dur);
+                let end = self.timeline.relative(tc.seconds(note.end) / t.dur);
+                if end < 0. || start > 1. {
+                    continue;
+                }
+                let x = pad + (start.max(0.) * len as f64).round() as i32;
                 let color = c.p.mint;
                 if note.end > note.frame {
-                    let end =
-                        pad + (tc.seconds(note.end).min(t.dur) / t.dur * len as f64).round() as i32;
+                    let end = pad + (end.min(1.) * len as f64).round() as i32;
                     c.rect(R(x, y + 10, (end - x).max(1), 2), color);
+                }
+                if start < 0. {
+                    continue;
                 }
                 c.round(R(x - 3, y + 7, 6, 10), 3, color);
                 let r = R(x - 6, y + 5, 12, 15);
@@ -1248,13 +1300,23 @@ impl View {
             let r = 10 + (pulse * 3.).round() as i32;
             c.circle(pad + dx, y, r, blend(c.p.bar, c.p.accent, pulse * 0.18));
         }
+        if self.timeline.zoomed() {
+            let lo = pad + (self.timeline.absolute(0.) * len as f64) as i32;
+            let hi = pad + (self.timeline.absolute(1.) * len as f64) as i32;
+            c.rect(R(lo, y - 21, (hi - lo).max(2), 2), c.p.accent);
+        }
         if seek_area.hit(self.mouse) {
             c.rect(R(self.mouse.0 - 1, y - 6, 2, 12), c.p.ink);
         }
         for p in [t.a, t.b].into_iter().flatten() {
-            if t.dur > 0. {
+            if t.dur > 0. && (0.0..=1.).contains(&self.timeline.relative(p / t.dur)) {
                 c.rect(
-                    R(pad + (p / t.dur * len as f64) as i32, y - 5, 2, 10),
+                    R(
+                        pad + (self.timeline.relative(p / t.dur) * len as f64) as i32,
+                        y - 5,
+                        2,
+                        10,
+                    ),
                     c.p.mint,
                 )
             }
@@ -1479,11 +1541,15 @@ impl View {
     }
     pub fn hint(&self) -> Option<(R, &'static str)> {
         use Action::*;
-        if !self.tips || self.hidden || self.entry.is_some() || self.drag != Blank {
+        if !self.tips || self.hidden && !self.topbar || self.entry.is_some() || self.drag != Blank {
             return None;
         }
         let tip = match self.hit() {
-            CompareEnd => "关闭对比  Esc",
+            History(false) => "撤销上一次批注操作  Ctrl+Z",
+            History(true) => "恢复刚撤销的操作  Ctrl+Shift+Z",
+            WriteNotes => "保存当前批注  Ctrl+S",
+            DeleteNotes => "清空当前素材的所有批注",
+            CompareEnd => "关闭对比",
             Pin => "窗口置顶  Ctrl+T",
             Min => "最小化",
             Max => "最大化 / 还原",
@@ -1495,7 +1561,7 @@ impl View {
             Stop => "关闭播放  F4",
             Options(_) => "选项  F5",
             Open => "打开文件  F3",
-            Time => "切换时间显示  Shift+T",
+            Time => "Ctrl+单击复制时码 · 加 Shift 复制帧号",
             Alpha => "透明背景  Shift+G",
             Speed => "播放速度",
             List => "播放列表  F6",
@@ -1642,7 +1708,7 @@ impl View {
                 let fg = self.button(c, r, Pen(tool), active);
                 c.text(r, label, if col < 54 { 11 } else { 12 }, fg, true);
             }
-            let step = ((w - 114) / 5).clamp(16, 35);
+            let step = ((w - 144) / 5).clamp(16, 35);
             for (i, &color) in crate::ink::COLORS.iter().enumerate() {
                 let r = R(x + 9 + step * i as i32, y + 68, step, 24);
                 let (cx, cy) = r.mid();
@@ -1651,15 +1717,36 @@ impl View {
                 c.circle(cx, cy, 7, c.p.floor);
                 c.circle(cx, cy, if i == self.ink { 5 } else { 6 }, color);
             }
-            for (i, label) in ["撤销", "重做"].into_iter().enumerate() {
-                let r = R(x + w - 106 + 49 * i as i32, y + 67, 47, 25);
-                let fg = self.button(c, r, History(i == 1), false);
+            for (i, label) in ["撤销", "恢复上一步"].into_iter().enumerate() {
+                let r = if i == 0 {
+                    R(x + w - 137, y + 67, 47, 25)
+                } else {
+                    R(x + w - 88, y + 67, 80, 25)
+                };
+                let fg = if book.can(i == 1) {
+                    self.button(c, r, History(i == 1), false)
+                } else {
+                    c.p.faint
+                };
                 c.text(r, label, 12, fg, true);
             }
             (y + 68, h - 68)
         } else {
             (y, h)
         };
+        let eye = R(x + w - 153, y + 34, 76, 24);
+        let fg = self.button(c, eye, ShowInk, self.hide_ink);
+        c.text(
+            eye,
+            if self.hide_ink {
+                "显示标注"
+            } else {
+                "隐藏标注"
+            },
+            12,
+            fg,
+            true,
+        );
         let stats = format!("{}   {count}", crate::locale::tr("批注"));
         c.text(R(x + 12, y + 34, w - 90, 24), &stats, 12, c.p.dim, false);
         for (i, next) in [false, true].into_iter().enumerate() {
@@ -1721,20 +1808,17 @@ impl View {
                 false,
             );
             let thread = R(r.0 + 5, r.1 + 53, r.2 - 64, 24);
-            let hint = match (n.marks.len(), n.replies.len()) {
-                (0, 0) => "批注详情   ›".to_owned(),
-                (0, b) => format!("{b} 跟进   ›"),
-                (a, 0) => format!("{a} 标记   ›"),
-                (a, b) => format!("{a} 标记    ·    {b} 跟进   ›"),
-            };
-            let col = self.button(c, thread, Thread(n.frame), false);
-            c.text(
-                R(thread.0 + 5, thread.1, thread.2 - 5, thread.3),
-                &hint,
-                12,
-                if thread.hit(self.mouse) { col } else { c.p.dim },
-                false,
-            );
+            if !n.replies.is_empty() {
+                let hint = format!("{} {}  ›", n.replies.len(), crate::locale::tr("跟进"));
+                let col = self.button(c, thread, Thread(n.frame), false);
+                c.text(
+                    R(thread.0 + 5, thread.1, thread.2 - 5, thread.3),
+                    &hint,
+                    12,
+                    if thread.hit(self.mouse) { col } else { c.p.dim },
+                    false,
+                );
+            }
             let action = |dy| R(r.0 + r.2 - 55, r.1 + dy, 51, 24);
             let reply = action(53);
             let ink = self.button(c, reply, Reply(n.frame), false);
@@ -1753,7 +1837,7 @@ impl View {
             }
         }
         if h >= 108 {
-            let bw = (w - 24) / 3;
+            let bw = (w - 28) / 4;
             let export = self.report.as_ref().map_or_else(
                 || "图文报告".to_owned(),
                 |j| format!("{}/{} 取消", j.count, j.total),
@@ -1761,14 +1845,8 @@ impl View {
             for (i, (a, t)) in [
                 (SaveNotes, "CSV"),
                 (SaveReport, export.as_str()),
-                (
-                    RememberNotes,
-                    if book.remember {
-                        "自动保存"
-                    } else {
-                        "仅本次"
-                    },
-                ),
+                (WriteNotes, "保存"),
+                (DeleteNotes, "清空…"),
             ]
             .into_iter()
             .enumerate()
@@ -1776,10 +1854,10 @@ impl View {
                 let r = R(x + 8 + i as i32 * (bw + 4), y + h - 36, bw, 28);
                 c.round(r, 5, c.p.layer);
                 let ink = if count > 0
-                    || a == RememberNotes
+                    || a == WriteNotes && s.ready
                     || a == SaveReport && self.report.is_some()
                 {
-                    self.button(c, r, a, a == RememberNotes && book.remember)
+                    self.button(c, r, a, a == WriteNotes)
                 } else {
                     c.p.faint
                 };

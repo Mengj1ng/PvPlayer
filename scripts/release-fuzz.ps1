@@ -16,7 +16,7 @@ if (!$PackageOnly) {
         $env:PROPTEST_CASES="$Cases"
         $env:PROPTEST_RNG_SEED="$Seed"
         Write-Host "Review regression suite (seed $Seed, default $Cases cases)"
-        & cargo test --locked --offline --bin pvplayer -- prefs:: notes:: library:: locale:: ink:: view:: ui_test:: report:: skin:: preview:: --test-threads=1
+        & cargo test --locked --offline --bin pvplayer -- timeline:: scopes:: prefs:: notes:: library:: locale:: ink:: view:: ui_test:: report:: skin:: preview:: --test-threads=1
         if ($LASTEXITCODE) { throw 'Review regression suite failed' }
     } finally {
         $env:PROPTEST_CASES=$casesBefore

@@ -34,9 +34,12 @@ impl Display {
     }
 }
 
+pub(super) static WORKSPACE: std::sync::Mutex<[i32; 24]> = std::sync::Mutex::new([0; 24]);
+type Workspace = unsafe extern "C" fn(*mut i32, i32);
 type Render = unsafe extern "C" fn(*const i32, *const u8, *mut u8) -> i32;
 pub(super) struct Gpu {
     module: HMODULE,
+    workspace: Option<Workspace>,
     render: Render,
     _guard: std::sync::MutexGuard<'static, ()>,
 }
@@ -66,7 +69,15 @@ impl Gpu {
                 FreeLibrary(module);
                 return None;
             };
+            let workspace = GetProcAddress(module, c"pv_workspace_v1".as_ptr().cast())
+                .map(|f| std::mem::transmute::<unsafe extern "system" fn() -> isize, Workspace>(f));
+            if let Some(sync) = workspace
+                && let Ok(mut data) = WORKSPACE.lock()
+            {
+                sync(data.as_mut_ptr(), 1);
+            }
             Some(Self {
+                workspace,
                 module,
                 render: std::mem::transmute::<unsafe extern "system" fn() -> isize, Render>(addr),
                 _guard: guard,
@@ -152,6 +163,15 @@ impl Gpu {
         // SAFETY: 20 consecutive 32-bit fields, validated input stride and
         // tightly packed output. Pointers are borrowed until the call returns.
         let count = unsafe { (self.render)(args.as_ptr(), pixels.as_ptr(), buf.as_mut_ptr()) };
+        if count > 0
+            && let Some(sync) = self.workspace
+            && let Ok(mut data) = WORKSPACE.lock()
+        {
+            // SAFETY: the module exports the versioned 24-element layout API.
+            unsafe {
+                sync(data.as_mut_ptr(), 0);
+            }
+        }
         matches!(count, 1 | 2 | 4).then_some((buf, count))
     }
 }

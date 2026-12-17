@@ -89,6 +89,83 @@ impl Mark {
         }
         self.points.push(p);
     }
+    fn limits(&self) -> [Pos; 2] {
+        let mut lo = [10000; 2];
+        let mut hi = [0; 2];
+        for p in &self.points {
+            for axis in 0..2 {
+                lo[axis] = lo[axis].min(p[axis]);
+                hi[axis] = hi[axis].max(p[axis]);
+            }
+        }
+        [lo, hi]
+    }
+    pub fn grips(&self) -> Vec<Pos> {
+        match self.tool {
+            Tool::Text => Vec::new(),
+            Tool::Arrow => self.points.clone(),
+            _ => {
+                let [[x, y], [a, b]] = self.limits();
+                vec![[x, y], [a, b], [x, b], [a, y]]
+            }
+        }
+    }
+    pub fn pick(&self, p: Pos, span: [f64; 2]) -> Option<usize> {
+        let within = |q: Pos| (0..2).all(|i| q[i].abs_diff(p[i]) as f64 * span[i] <= 90000.);
+        if let Some(index) = self.grips().into_iter().position(within) {
+            return Some(index + 1);
+        }
+        let r = R(0, 0, span[0].round() as i32, span[1].round() as i32);
+        let x = p[0] as f64 * span[0] / 10000.;
+        let y = p[1] as f64 * span[1] / 10000.;
+        let hit = match self.geometry(r, weight(r)) {
+            Geometry::Text { r, .. } => r.hit((x as i32, y as i32)),
+            Geometry::Lines { line, .. } => line.windows(2).any(|pair| {
+                let (a, b) = pair[0];
+                let (c, d) = pair[1];
+                let (u, v) = ((c - a) as f64, (d - b) as f64);
+                let (dx, dy) = (x - a as f64, y - b as f64);
+                let t = ((dx * u + dy * v) / (u * u + v * v).max(1.)).clamp(0., 1.);
+                (dx - t * u).hypot(dy - t * v) < weight(r) * 0.5 + 6.
+            }),
+        };
+        hit.then_some(0)
+    }
+    pub fn transform(&self, grip: usize, start: Pos, end: Pos) -> Self {
+        let mut changed = self.clone();
+        let [lo, hi] = self.limits();
+        if grip == 0 {
+            for point in &mut changed.points {
+                for i in 0..2 {
+                    let delta = (end[i] as i32 - start[i] as i32)
+                        .clamp(-(lo[i] as i32), 10000 - hi[i] as i32);
+                    point[i] = (point[i] as i32 + delta) as u16;
+                }
+            }
+        } else if self.tool == Tool::Arrow {
+            changed.points[grip - 1] = end;
+        } else {
+            let corners = self.grips();
+            let anchor = corners[(grip - 1) ^ 1];
+            let from = corners[grip - 1];
+            for point in &mut changed.points {
+                for i in 0..2 {
+                    let a = anchor[i] as f64;
+                    let denom = from[i] as f64 - a;
+                    if denom != 0. {
+                        point[i] = (a + (point[i] as f64 - a) * (end[i] as f64 - a) / denom)
+                            .round()
+                            .clamp(0., 10000.) as u16;
+                    }
+                }
+            }
+        }
+        if changed.valid() {
+            changed
+        } else {
+            self.clone()
+        }
+    }
     pub fn valid(&self) -> bool {
         let len = self.points.len();
         if !(1..=LIMIT).contains(&len)
@@ -319,4 +396,15 @@ fn review_marks_match_the_same_video_space_at_every_scale() {
         line.iter()
             .all(|&(x, y)| (320..=960).contains(&x) && (180..=540).contains(&y))
     );
+}
+
+#[test]
+fn edit_geometry_and_hit() {
+    let m = Mark::rectangle(Region([100, 200, 4000, 6000]));
+    assert_eq!(m.pick([100, 200], [1920., 1080.]), Some(1));
+    let n = m.transform(0, [4000, 6000], [10000, 10000]);
+    assert_eq!(n.limits(), [[6100, 4200], [10000, 10000]]);
+    let v = n.transform(1, [6100, 4200], [1, 2]);
+    assert_eq!(v.limits(), [[1, 2], [10000, 10000]]);
+    assert!(v.valid());
 }

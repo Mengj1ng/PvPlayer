@@ -9,6 +9,7 @@ pub struct Displays {
     plane: HWND,
     reveal: bool,
     annotations: Vec<ink::Mark>,
+    grips: Vec<ink::Pos>,
     pub(crate) scopes: Auxiliary,
     pub(crate) audio: Auxiliary,
     last_tool: Option<Tool>,
@@ -31,6 +32,10 @@ impl Displays {
 }
 #[cfg(test)]
 impl Displays {
+    pub fn has_ink(&self) -> bool {
+        self.region.is_some_and(|(_, k, _)| k == 8)
+    }
+    #[cfg(test)]
     pub fn has_preview(&self) -> bool {
         self.region.is_some_and(|(_, style, _)| style == 4)
     }
@@ -206,6 +211,7 @@ impl App {
     pub fn display_tick(&mut self, dirty: bool, chart_changed: bool) {
         let new_diff = self.delta();
         let annotation = self.annotations();
+        let grips = self.grips();
         let d = &mut self.displays;
         if dirty || chart_changed {
             d.scopes.redraw();
@@ -244,7 +250,8 @@ impl App {
         let area = R(px(x), px(y), px(w), px(h));
         let (bounds, marks) =
             annotation.unwrap_or_else(|| (fit(R(0, 0, area.2, area.3), &s.st), Vec::new()));
-        let marks_changed = d.annotations != marks;
+        let marks_changed = d.annotations != marks || d.grips != grips;
+        d.grips = grips;
         if marks_changed {
             d.annotations = marks;
         }
@@ -261,6 +268,66 @@ impl App {
                     SetWindowLongW(d.plane, GWL_EXSTYLE, style);
                 }
             }
+            if style == 8 {
+                if d.region != Some(key) || marks_changed {
+                    let first = d.region.is_none_or(|(_, prior, _)| prior != 8);
+                    if first {
+                        ShowWindow(d.plane, SW_HIDE);
+                        let bits = GetWindowLongW(d.plane, GWL_EXSTYLE);
+                        SetWindowLongW(d.plane, GWL_EXSTYLE, bits & !(WS_EX_LAYERED as i32));
+                        SetWindowLongW(d.plane, GWL_EXSTYLE, bits | WS_EX_LAYERED as i32);
+                        SetWindowRgn(d.plane, null_mut(), 0);
+                    }
+                    d.reveal = false;
+                    let size = (area.2, area.3);
+                    if size.0 <= 0 || size.1 <= 0 {
+                        return;
+                    }
+                    let canvas = d
+                        .surface
+                        .take()
+                        .filter(|v| v.matches(size, 1.))
+                        .unwrap_or_else(|| {
+                            let dc = GetDC(self.win);
+                            let c = Canvas::new(dc, size, 1.);
+                            ReleaseDC(self.win, dc);
+                            c
+                        });
+                    let unit = ink::weight(bounds);
+                    let ok = canvas.composite(d.plane, |c| {
+                        c.with_clip(bounds, || {
+                            for m in &d.annotations {
+                                m.paint(c, bounds, unit);
+                            }
+                            for &[u, v] in &d.grips {
+                                let x =
+                                    bounds.0 + (u as f64 * bounds.2 as f64 / 10000.).round() as i32;
+                                let y =
+                                    bounds.1 + (v as f64 * bounds.3 as f64 / 10000.).round() as i32;
+                                c.circle(x, y, px(5), 0xffffff);
+                                c.circle(x, y, px(3), c.p.accent);
+                            }
+                        })
+                    });
+                    d.surface = Some(canvas);
+                    if !ok {
+                        ShowWindow(d.plane, SW_HIDE);
+                        d.region = None;
+                        return;
+                    }
+                    d.region = Some(key);
+                    SetWindowPos(
+                        d.plane,
+                        HWND_TOP,
+                        area.0,
+                        area.1,
+                        0,
+                        0,
+                        SWP_NOACTIVATE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                    );
+                }
+                return;
+            }
             if d.region != Some(key) {
                 // Do not expose an unpainted window (or the previous drag's pixels).
                 if d.region.is_none()
@@ -271,13 +338,7 @@ impl App {
                 }
                 d.drawn = None;
                 d.region = Some(key);
-                // A keyed overlay keeps video pixels visible between strokes.
-                if style == 8 && GetWindowLongW(d.plane, GWL_EXSTYLE) as u32 & WS_EX_LAYERED == 0 {
-                    ShowWindow(d.plane, SW_HIDE);
-                    d.region = None;
-                    return;
-                }
-                let region = if matches!(style, 4 | 8) {
+                let region = if style == 4 {
                     null_mut()
                 } else {
                     let r = CreateRectRgn(0, 0, 0, 0);
@@ -314,15 +375,7 @@ impl App {
             return false;
         };
         if style == 8 {
-            c.rect(area, 0);
-            let bounds = d.region.unwrap().2;
-            let unit = crate::ink::weight(bounds);
-            c.with_clip(bounds, || {
-                for m in &d.annotations {
-                    m.paint(c, bounds, unit);
-                }
-            });
-            return true;
+            return false;
         }
         if style != 4 {
             c.rect(area, 0xbfc6cf);
@@ -535,16 +588,7 @@ unsafe extern "system" fn display(win: HWND, msg: u32, w: usize, l: isize) -> is
                         GdiFlush();
                         // Keep the underlying swap chain in the composition.
                         let alpha = if a.session.quick.visible() { 254 } else { 255 };
-                        let flags = if a.displays.region.is_some_and(|(_, style, _)| style == 8) {
-                            LWA_ALPHA | LWA_COLORKEY
-                        } else {
-                            LWA_ALPHA
-                        };
-                        if SetLayeredWindowAttributes(win, 0, alpha, flags) == 0
-                            && flags != LWA_ALPHA
-                        {
-                            ShowWindow(win, SW_HIDE);
-                        }
+                        SetLayeredWindowAttributes(win, 0, alpha, LWA_ALPHA);
                         a.displays.reveal = false;
                     }
                 }

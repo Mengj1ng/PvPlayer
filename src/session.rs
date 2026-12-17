@@ -181,10 +181,8 @@ impl Status {
                 .and_then(Value::double)
                 .unwrap_or(0.)
         };
-        if bps >= 1e6 {
-            format!("{:.2} Mb/s", bps / 1e6)
-        } else if bps > 0. {
-            format!("{:.0} kb/s", bps / 1e3)
+        if bps.is_finite() && bps > 0. {
+            format!("{:.0} Kbps", bps / 1e3)
         } else {
             "—".into()
         }
@@ -322,6 +320,7 @@ pub struct Session {
     pub strip: crate::preview::Strip,
     pub adaptive: bool,
     pub strip_enabled: bool,
+    fade: Option<(Instant, f64)>,
     seek_start: Option<Instant>,
     pub m: Mpv,
     pub profile: Profile,
@@ -380,6 +379,7 @@ impl Session {
             strip: Default::default(),
             adaptive: true,
             strip_enabled: false,
+            fade: None,
             seek_start: None,
             m,
             profile: Profile::Auto,
@@ -418,9 +418,61 @@ impl Session {
             deferred_step: None,
         }
     }
-    pub fn volume(&self, n: f64) {
-        self.m.set("volume", &Value::Double(n.clamp(0., 100.)));
+    pub fn fading(&self) -> bool {
+        self.fade.is_some()
+    }
+    fn soften(&mut self, vol: f64) {
+        self.m.set("volume", &Value::Double(0.));
+        self.fade = Some((Instant::now(), vol));
+    }
+    pub fn volume(&mut self, n: f64) {
+        let n = n.clamp(0., 100.);
+        if self.st.mute
+            && !self.audio_cfg.flag(crate::prefs::bitstream)
+            && self.ready
+            && !self.st.pause
+            && self.fade.is_none()
+        {
+            self.soften(n);
+        } else {
+            self.fade = None;
+            self.m.set("volume", &Value::Double(n));
+        }
         self.m.set("mute", &Value::Flag(false));
+    }
+    pub fn toggle_mute(&mut self) {
+        if self.st.mute {
+            self.volume(self.fade.map_or(self.st.vol, |(_, v)| v));
+        } else {
+            self.m.set("mute", &Value::Flag(true));
+            if let Some((_, v)) = self.fade.take() {
+                self.m.set("volume", &Value::Double(v));
+            }
+        }
+    }
+    pub fn device(&mut self, name: String, pcm: bool) {
+        if self.ready
+            && !self.st.pause
+            && !self.st.mute
+            && pcm
+            && !self.audio_cfg.flag(crate::prefs::bitstream)
+        {
+            self.soften(self.fade.map_or(self.st.vol, |(_, v)| v));
+        }
+        self.device_name = name.clone();
+        self.m.set("audio-device", &Value::Str(name));
+    }
+    fn fade_tick(&mut self) {
+        if let Some((start, target)) = self.fade {
+            let t = start.elapsed().as_secs_f64() / 0.12;
+            let gain = if t >= 1. {
+                self.fade = None;
+                1.
+            } else {
+                t * t * (3. - 2. * t)
+            };
+            self.m.set("volume", &Value::Double(target * gain));
+        }
     }
     pub fn limit_preview(&self) -> bool {
         self.adaptive && self.health.constrained() && !self.st.pause
@@ -807,6 +859,7 @@ impl Session {
         }
     }
     pub fn poll(&mut self) -> bool {
+        self.fade_tick();
         let mut changed = self.sequence_poll();
         if let Some(rx) = &self.siblings
             && let Ok(q) = rx.try_recv()
@@ -872,8 +925,7 @@ impl Session {
                                     self.notice =
                                         Some("所选音频设备已断开，回到系统默认设备".into());
                                 }
-                                self.device_name = name.clone();
-                                self.m.set("audio-device", &Value::Str(name));
+                                self.device(name, true);
                             }
                         }
                         44 => {

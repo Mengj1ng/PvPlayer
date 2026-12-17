@@ -15,6 +15,8 @@
 
 <p align="center"><sub>同一帧的画面与色彩监看　·　片内时码 00:01:23:06　·　第 4986 帧</sub></p>
 
+[本地候选版 1.4.0 的新功能和操作说明](docs/release-1.4.0.md)
+
 ## Windows x64 · 1.3.0
 
 **[下载安装向导](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.3.0/PvPlayer-v1.3.0-win-x64-Setup.exe)**　·　[便携包](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.3.0/PvPlayer-v1.3.0-win-x64.zip)　·　[MSI](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.3.0/PvPlayer-v1.3.0-win-x64.msi)　·　[校验值与版本说明](https://github.com/Mengj1ng/PvPlayer/releases/tag/v1.3.0)
