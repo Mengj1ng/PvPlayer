@@ -891,6 +891,121 @@ fn hidden_window() {
     run_hidden(None);
 }
 
+// Opt-in visible test on an SDR desktop. mpv's screenshot path can bypass
+// the output transform, so also verify the actual composited window.
+fn exr_desktop(app: &App) -> [[u8; 3]; 12] {
+    unsafe {
+        let mut r = RECT::default();
+        assert_ne!(GetWindowRect(app.video, &mut r), 0);
+        let w = (r.right - r.left).min((r.bottom - r.top) * 16 / 9);
+        let y = (r.top + r.bottom) / 2;
+        let xs: [i32; 12] = std::array::from_fn(|i| {
+            r.left + (r.right - r.left - w) / 2 + (2 * i as i32 + 1) * w / 24
+        });
+        assert!(
+            xs.iter()
+                .all(|&x| GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) == app.win),
+            "EXR chart obscured by another window"
+        );
+        let dc = GetDC(null_mut());
+        assert!(!dc.is_null());
+        let levels = xs.map(|x| GetPixel(dc, x, y));
+        ReleaseDC(null_mut(), dc);
+        assert!(!levels.contains(&u32::MAX));
+        levels.map(|v| [v as u8, (v >> 8) as u8, (v >> 16) as u8])
+    }
+}
+
+fn check_exr_reference(app: &mut App, dir: PathBuf) {
+    let mut cfg = prefs::Prefs::default();
+    cfg[prefs::img_rate] = 8;
+    app.session.audio_cfg = cfg;
+    app.session.pause_on_start = true;
+    for name in ["half", "mono", "range", "float", "color"] {
+        app.session.open(vec![dir.join(format!("{name}.1001.exr"))]);
+        wait_for(app, |a| {
+            let s = &a.session;
+            s.ready && s.st.pause && s.settled() && s.st.w == 3840 && s.st.h == 2160
+        });
+        app.session.backdrop(Backdrop::Black);
+        unsafe {
+            SetWindowPos(
+                app.win,
+                HWND_TOPMOST,
+                64,
+                64,
+                1100,
+                710,
+                SWP_SHOWWINDOW | SWP_NOACTIVATE,
+            );
+        }
+        let start = Instant::now();
+        wait_for(app, |_| start.elapsed() > Duration::from_millis(450));
+        let s = &mut app.session;
+        assert_eq!(s.st.out_gamma, "srgb");
+        assert_eq!(s.st.fps, 60.);
+        s.m.command(91, &["screenshot-raw", "window", "rgba"]);
+        let shot = inspect::Pixels::read(preview::wait(&mut s.m, true).unwrap()).unwrap();
+        let width = (shot.h * 16 / 9).min(shot.w);
+        let sample =
+            |i: usize, y: usize| shot.at((shot.w - width) / 2 + (i * 2 + 1) * width / 24, y);
+        let desktop = exr_desktop(app);
+        eprintln!("EXR4K {name} desktop {desktop:?}");
+        for (i, display) in desktop.iter().enumerate() {
+            let expected = match name {
+                "range" if i >= 8 => {
+                    let dark = (8..shot.h - 8)
+                        .filter(|&y| sample(i, y)[..3].iter().any(|&v| v < 60))
+                        .count();
+                    eprintln!("EXR4K {name} stripe {i} dark {dark}/{}", shot.h - 16);
+                    assert_eq!(dark, 0);
+                    assert!(display.iter().all(|v| v.abs_diff(118) <= 8));
+                    continue;
+                }
+                "range" => [if i == 0 { 118 } else { 255 }; 3],
+                "color" => std::array::from_fn(|c| [118, 188, 225][(i + c) % 3]),
+                "mono" if i == 11 => [118; 3],
+                _ => [[0, 10, 36, 118, 188, 225, 255, 255, 255, 255, 85, 0][i]; 3],
+            };
+            for rgb in [&sample(i, shot.h / 2)[..3], display] {
+                assert!(
+                    rgb.iter().zip(expected).all(|(&v, e)| v.abs_diff(e) <= 2),
+                    "{name} band {i} {rgb:?} expected {expected:?}"
+                );
+            }
+        }
+        let frames = app.session.seq.as_ref().unwrap().files.len();
+        if frames >= 90 {
+            app.session.m.set("pause", &Value::Flag(false));
+            wait_for(app, |a| !a.session.st.pause && a.session.st.pos > 0.65);
+            let mid = exr_desktop(app);
+            assert!(
+                mid[3].iter().all(|v| v.abs_diff(118) <= 2),
+                "{name} playing {mid:?}"
+            );
+            wait_for(app, |a| a.session.st.pos > 1.15);
+            // GetPixel can force a GPU readback. Only count steady playback
+            // after all readbacks, using a longer sequence if available.
+            let before = (app.session.st.drops, app.session.st.decoder_drops);
+            let end = ((frames - 8) as f64 / 60.).min(6.);
+            wait_for(app, |a| a.session.st.pos >= end);
+            let st = &app.session.st;
+            eprintln!(
+                "EXR4K {name} playing {} s display drops {} decoder drops {} (after 1.15s: {} / {})",
+                st.pos,
+                st.drops,
+                st.decoder_drops,
+                st.drops - before.0,
+                st.decoder_drops - before.1
+            );
+            assert_eq!(st.decoder_drops, before.1);
+            app.session.m.set("pause", &Value::Flag(true));
+            wait_for(app, |a| a.session.st.pause);
+        }
+    }
+    app.session.stop();
+}
+
 fn check_sequences(app: &mut App) {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("samples/sequence");
     if !dir.is_dir() {
@@ -1504,7 +1619,9 @@ fn motion_bench(app: &mut App) {
 }
 fn run_hidden(reference: Option<PathBuf>) {
     unsafe {
-        if std::env::var_os("PV_EDGE_TEST").is_some() {
+        if std::env::var_os("PV_EDGE_TEST").is_some()
+            || std::env::var_os("PV_EXR_REFERENCE").is_some()
+        {
             SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         }
         let mut token = 0;
@@ -1601,6 +1718,13 @@ fn run_hidden(reference: Option<PathBuf>) {
         }
         if let Some(path) = reference {
             realtime(&mut app, path);
+            drop(app);
+            DestroyWindow(hwnd);
+            GdiplusShutdown(token);
+            return;
+        }
+        if let Some(dir) = std::env::var_os("PV_EXR_REFERENCE") {
+            check_exr_reference(&mut app, dir.into());
             drop(app);
             DestroyWindow(hwnd);
             GdiplusShutdown(token);

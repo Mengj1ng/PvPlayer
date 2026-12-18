@@ -1182,7 +1182,14 @@ impl View {
                             },
                         ),
                         ("源信号", format!("{}   {}", t.prim, t.gamma)),
-                        ("矩阵", format!("{}   {}", t.matrix, t.range)),
+                        (
+                            "矩阵",
+                            if s.seq.as_ref().is_some_and(|seq| seq.gray_float()) {
+                                "Y → RGB   full".into()
+                            } else {
+                                format!("{}   {}", t.matrix, t.range)
+                            },
+                        ),
                         (
                             "亮度",
                             if t.peak > 0. {

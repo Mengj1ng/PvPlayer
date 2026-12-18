@@ -321,6 +321,7 @@ pub struct Sequence {
     pub gaps: usize,
     pub transfer: &'static str,
     pub premul: bool,
+    gray_float: bool,
     ext: String,
     cache: usize,
     linear: bool,
@@ -420,10 +421,10 @@ fn build(file: PathBuf, c: prefs::Prefs) -> Result<Sequence, String> {
         c[prefs::img_rate],
         ext
     ));
-    let layers = if exr {
+    let layers::ExrSource { layers, gray_float } = if exr {
         layers::Layers::detect(&tmp, &files, fps, cache)?
     } else {
-        None
+        Default::default()
     };
     let handle = fs::File::create_new(&tmp).map_err(|e| e.to_string())?;
     let (prim, ev) = if transfer == "linear" {
@@ -431,7 +432,8 @@ fn build(file: PathBuf, c: prefs::Prefs) -> Result<Sequence, String> {
     } else {
         (0, 0.)
     };
-    let linear = prim != 0
+    let linear = (gray_float && transfer == "linear")
+        || prim != 0
         || ev != 0.
         || match c[prefs::img_blend] {
             0 => transfer == "linear",
@@ -443,6 +445,7 @@ fn build(file: PathBuf, c: prefs::Prefs) -> Result<Sequence, String> {
         ev,
         path: tmp,
         layers,
+        gray_float,
         files,
         fps,
         first,
@@ -492,6 +495,7 @@ impl Sequence {
                 }
             };
             let code = include_str!("linear.glsl")
+                .replace("PV_EXR", if self.ext == "exr" { "1" } else { "0" })
                 .replace(
                     "PV_LINEAR",
                     if self.transfer == "linear" {
@@ -541,10 +545,18 @@ impl Sequence {
             _ if self.premul => "premul",
             _ => "straight",
         };
-        match ch{
-            Channel::AlphaOnly=>"lavfi=[alphaextract,format=gray16le],format=gamma=srgb:primaries=bt.709:colorlevels=full".into(),
-            Channel::Rgb=>format!("lavfi=[format={}],format=gamma={}:primaries=bt.709:colorlevels=full",if self.ext=="exr"{"gbrpf32le"}else{"gbrp16le"},self.transfer),
-            Channel::Composite=>format!("format=gamma={}:primaries=bt.709:alpha={a}",self.transfer)
+        // A single float Y plane is image data. Copy Y unchanged to G, B, R
+        // before the automatic YUV range/matrix converter can alter it.
+        if self.gray_float && ch != Channel::AlphaOnly {
+            return format!(
+                "lavfi=[mergeplanes=format=gbrpf32le],format=gamma={}:primaries=bt.709:colorlevels=full:colormatrix=rgb",
+                self.transfer
+            );
+        }
+        match ch {
+            Channel::AlphaOnly => "lavfi=[alphaextract,format=gray16le],format=gamma=srgb:primaries=bt.709:colorlevels=full".into(),
+            Channel::Rgb => format!("lavfi=[format={}],format=gamma={}:primaries=bt.709:colorlevels=full",if self.ext=="exr"{"gbrpf32le"}else{"gbrp16le"},self.transfer),
+            Channel::Composite => format!("format=gamma={}:primaries=bt.709:alpha={a}",self.transfer)
         }
     }
     pub fn label(&self, t: f64) -> String {
@@ -572,13 +584,26 @@ impl Sequence {
             ))
         )
     }
+    pub fn gray_float(&self) -> bool {
+        self.gray_float
+    }
+    fn display_options(&self, follow_profile: bool) -> String {
+        if follow_profile {
+            return String::new();
+        }
+        let mut options = String::from(
+            ",target-prim=bt.709,target-trc=srgb,treat-srgb-as-power22=no,sdr-adjust-gamma=no,target-colorspace-hint=no,icc-profile-auto=no",
+        );
+        if self.ext == "exr" && self.transfer == "linear" {
+            // Keep scene white at 1.0. Otherwise gpu-next can rescale linear
+            // light by the ratio of its reference white to the SDR target.
+            options.push_str(",hdr-reference-white=203,target-peak=203,target-contrast=inf");
+        }
+        options
+    }
     pub fn load_at(&self, s: &Session, pos: f64) {
         self.composite(s);
-        let gamma = if s.audio_cfg[prefs::img_display] == 0 {
-            ",target-prim=bt.709,target-trc=srgb,treat-srgb-as-power22=no,sdr-adjust-gamma=no,target-colorspace-hint=no,icc-profile-auto=no"
-        } else {
-            ""
-        };
+        let gamma = self.display_options(s.audio_cfg[prefs::img_display] != 0);
         let (url, source) = self.layers.as_ref().map_or_else(
             || {
                 (
@@ -592,7 +617,7 @@ impl Sequence {
             },
         );
         let opts = format!(
-            "{source},start={pos:.9},hwdec=no,sub-auto=no,demuxer-readahead-secs=3,demuxer-max-bytes={}MiB,demuxer-max-back-bytes={}MiB,vd-lavc-threads=4,vd-queue-enable=yes,vd-queue-max-bytes=192MiB,vd-queue-max-samples=4,vf={}{}",
+            "{source},start={pos:.9},hwdec=no,sub-auto=no,demuxer-readahead-secs=3,demuxer-max-bytes={}MiB,demuxer-max-back-bytes={}MiB,vd-lavc-threads=4,vd-queue-enable=yes,vd-queue-max-bytes=192MiB,vd-queue-max-samples=4,vf=[{}]{}",
             self.cache,
             self.cache / 2,
             self.filter(Channel::Composite, Interpretation::Auto),
@@ -730,6 +755,36 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn float_y_is_full_range_and_the_inspector_keeps_source_values() {
+        use exr::prelude::{Image, SpecificChannels, WritableImage};
+        let path = std::env::temp_dir().join(format!("pv-y32-{}.exr", std::process::id()));
+        let samples = [0.18f32, -0.5, 2.0, 1e12, f32::INFINITY, f32::NAN];
+        let plane = SpecificChannels::build()
+            .with_channel("Y")
+            .with_pixel_fn(|pos| (samples[pos.0],));
+        Image::from_channels((samples.len(), 8), plane)
+            .write()
+            .to_file(&path)
+            .unwrap();
+        let mut cfg = prefs::Prefs::default();
+        let seq = build(path.clone(), cfg).unwrap();
+        assert!(seq.gray_float() && seq.linear && seq.layers.is_none());
+        let filter = seq.filter(Channel::Composite, Interpretation::Auto);
+        assert!(filter.contains("mergeplanes") && filter.contains("colorlevels=full"));
+        let srgb = seq.display_options(false);
+        assert!(srgb.contains("target-peak=203") && srgb.contains("hdr-reference-white=203"));
+        assert!(seq.display_options(true).is_empty());
+        cfg[prefs::img_space] = 2;
+        let encoded = build(path.clone(), cfg).unwrap();
+        assert!(!encoded.display_options(false).contains("target-peak"));
+        let raw = layers::FloatFrame::read(&path, None).unwrap();
+        for (x, value) in samples.into_iter().enumerate() {
+            assert_eq!(raw.rgba(x, 0)[0].to_bits(), value.to_bits());
+        }
+        fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn gaps_and_cleanup() {
         let dir = std::env::temp_dir().join(format!("pv-check-gaps-{}", std::process::id()));

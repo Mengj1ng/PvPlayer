@@ -396,15 +396,16 @@ impl Drop for Layers {
         ACTIVE.lock().unwrap().remove(&self.key);
     }
 }
+#[derive(Default)]
+pub struct ExrSource {
+    pub layers: Option<Layers>,
+    pub gray_float: bool,
+}
+
 impl Layers {
-    pub fn detect(
-        key: &Path,
-        files: &[PathBuf],
-        fps: f64,
-        mb: usize,
-    ) -> Result<Option<Self>, String> {
+    pub fn detect(key: &Path, files: &[PathBuf], fps: f64, mb: usize) -> Result<ExrSource, String> {
         let Ok(meta) = MetaData::read_from_file(&files[0], false) else {
-            return Ok(None);
+            return Ok(ExrSource::default());
         };
         let Some(h) = meta.headers.first() else {
             return Err("EXR 缺少图像头".into());
@@ -420,21 +421,30 @@ impl Layers {
                 .iter()
                 .all(|c| matches!(c.name.to_string().as_str(), "R" | "G" | "B" | "A" | "Y"))
         {
-            return Ok(None);
+            let gray_float = h.channels.list.len() == 1
+                && h.channels.list[0].name.to_string() == "Y"
+                && h.channels.list[0].sample_type == SampleType::F32;
+            return Ok(ExrSource {
+                layers: None,
+                gray_float,
+            });
         }
         let list = passes(&meta.headers);
         let first = list
             .first()
             .ok_or("没有可读的平面 EXR 图层，暂不支持 Deep EXR")?;
         let stream = Self::make(key, first, files.into(), fps, mb);
-        Ok(Some(Self {
-            list,
-            selected: 0,
-            key: key.to_owned(),
-            stream,
-            fps,
-            mb,
-        }))
+        Ok(ExrSource {
+            layers: Some(Self {
+                list,
+                selected: 0,
+                key: key.to_owned(),
+                stream,
+                fps,
+                mb,
+            }),
+            gray_float: false,
+        })
     }
     fn make(
         key: &Path,
@@ -654,6 +664,7 @@ mod tests {
         let f = PathBuf::from(input);
         let layers = Layers::detect(&fresh("test.pvframes"), &[f], 24., 96)
             .unwrap()
+            .layers
             .unwrap();
         let stream = &layers.stream.frames;
         let mut dst = vec![0; stream.pass.bytes()];
