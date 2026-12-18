@@ -5,7 +5,7 @@ use std::{
     os::windows::process::CommandExt,
     sync::mpsc::{self, Receiver, Sender},
 };
-type Issue = (f64, &'static str);
+pub(crate) type Issue = (f64, &'static str);
 enum Event {
     Started(usize),
     Progress(f64, Option<f64>),
@@ -46,6 +46,18 @@ impl Drop for Quality {
     }
 }
 impl Quality {
+    #[cfg(test)]
+    pub fn issue_at(&mut self, path: PathBuf) {
+        self.files.push(FileResult {
+            path,
+            ..Default::default()
+        });
+        self.findings.push(Finding {
+            file: self.files.len() - 1,
+            issue: (0.5, "闪变"),
+            checked: false,
+        });
+    }
     pub fn running(&self) -> bool {
         self.rx.is_some()
     }
@@ -284,13 +296,13 @@ fn zoom_axis(pan: f64, offset: f64, old: f64, new: f64) -> f64 {
     bounded(pan + offset * (old / new - 1.), new)
 }
 #[derive(Default)]
-struct Detector {
+pub(crate) struct Detector {
     black: bool,
     prev: Option<f64>,
     older: Option<f64>,
 }
 impl Detector {
-    fn push(&mut self, frame: &[u8; 2304], index: u64, fps: f64) -> Option<Issue> {
+    pub(crate) fn push(&mut self, frame: &[u8; 2304], index: u64, fps: f64) -> Option<Issue> {
         let mut sum = 0u32;
         let mut dark = 0usize;
         for &p in frame {
@@ -587,6 +599,9 @@ impl App {
         }
     }
     pub fn qc_action(&mut self, action: Action) {
+        if matches!(action, GoQc(_) | StepQc(_)) {
+            self.end_input(true);
+        }
         let action = if let StepQc(forward) = action {
             let Some(i) = self.qc.next_open(forward) else {
                 self.session.notice = Some("没有待复核的候选".into());
@@ -645,6 +660,10 @@ impl App {
                     return;
                 }
                 if n != s.queue.cursor() || !s.ready {
+                    if n != s.queue.cursor() && s.notes.dirty() {
+                        s.notice = Some("请先保存当前批注".into());
+                        return;
+                    }
                     s.start(n);
                 }
                 self.qc.selected = Some(i);

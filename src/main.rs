@@ -1415,6 +1415,10 @@ impl App {
         let s = &mut self.session;
         self.pan.deselect();
         match decision {
+            prompt::Decision::Leave(a) => {
+                self.dispatch_action(a);
+                return;
+            }
             prompt::Decision::Photo(next) => {
                 s.browse_photo(next);
                 self.v.toast = None;
@@ -1459,7 +1463,35 @@ impl App {
         self.display_tick(true, false);
         self.refresh();
     }
+    fn leaves_media(&self, a: Action) -> bool {
+        match a {
+            Prev => self.session.queue.previous_path().is_some(),
+            Next => self.session.queue.next_path().is_some(),
+            Pick(n) => self
+                .session
+                .queue
+                .items()
+                .get(n)
+                .is_some_and(|p| Some(p.as_path()) != self.session.queue.current()),
+            Open | Folder | Close | Quit | Stop => true,
+            _ => false,
+        }
+    }
     fn action(&mut self, a: Action) {
+        let replacing = self.leaves_media(a);
+        if replacing || matches!(a, WriteNotes | ChartOpen(_) | Photo(_) | Reload | Pick(_)) {
+            self.end_input(true);
+        }
+        if replacing && self.session.notes.dirty() {
+            self.prompt(
+                prompt::Decision::Leave(a),
+                locale::tr("继续将放弃当前批注修改。点取消后可按 Ctrl+S 保存。").into_owned(),
+            );
+            return;
+        }
+        self.dispatch_action(a);
+    }
+    fn dispatch_action(&mut self, a: Action) {
         if matches!(a, ChannelView(_) | Interpret(_) | SetBackground(_)) {
             self.clear_plane();
         }
@@ -1535,7 +1567,7 @@ impl App {
                 s.monitor.probe = None;
             }
             ChartOpen(i) => {
-                if !s.notes.items.is_empty() && !s.notes.remember {
+                if s.notes.dirty() {
                     self.prompt(
                         prompt::Decision::Chart(i),
                         locale::tr("切换素材将丢失未保存的批注。").into_owned(),
@@ -1721,7 +1753,7 @@ impl App {
                 }
             }
             EditNote(frame) => self.begin_input(input::Field::Note(frame)),
-            WriteNotes if s.ready => {
+            WriteNotes if s.ready || s.notes.dirty() => {
                 s.notice = Some(match s.notes.manual() {
                     Ok(()) => "批注已保存".into(),
                     Err(e) => format!("{} · {e}", locale::tr("保存失败")),
@@ -1995,7 +2027,7 @@ impl App {
             Mute => s.toggle_mute(),
             Photo(next) => {
                 let decision = prompt::Decision::Photo(next);
-                if !s.notes.items.is_empty() && !s.notes.remember {
+                if s.notes.dirty() {
                     self.prompt(
                         decision,
                         locale::tr("切换素材将丢失未保存的批注。").into_owned(),
@@ -2067,9 +2099,7 @@ impl App {
     fn key(&mut self, key: usize, repeat: bool) {
         if self.creator.preview && self.v.entry.is_none() && matches!(key, 27 | 32) {
             if !repeat {
-                unsafe {
-                    PostQuitMessage(0);
-                }
+                self.action(Quit);
             }
             return;
         }
@@ -2573,7 +2603,7 @@ impl App {
                     return Some(0);
                 }
                 WM_CLOSE => {
-                    self.close_window();
+                    self.action(Close);
                     return Some(0);
                 }
                 _ => {}
@@ -2906,8 +2936,7 @@ impl App {
                 WM_MOUSEWHEEL if self.v.edit_note.is_some() => return Some(0),
                 WM_MOUSEWHEEL => {
                     let d = (w >> 16) as i16 as i32;
-                    let R(_, top, video_width, height) = self.v.viewport();
-                    let over_sidebar = R(video_width, top, self.v.side(), height).hit(self.v.mouse);
+                    let over_sidebar = self.v.sidebar().hit(self.v.mouse);
                     if self.v.hit() == Seek && w & 8 != 0 {
                         self.zoom_time(d);
                     } else if self.v.hit() == Seek {
@@ -3078,7 +3107,7 @@ fn run(verify_startup: bool) -> Result<(), String> {
         {
             return Ok(());
         }
-        let class = wide("PvPlayer.Main.1");
+        let class = wide(integration::window_class(preview));
         let instance = GetModuleHandleW(null());
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
@@ -3131,16 +3160,11 @@ fn run(verify_startup: bool) -> Result<(), String> {
         let target = drop_zone::register(win);
         if preview {
             a.creator.preview = true;
-            a.prefs[prefs::warm] = 0;
-            a.prefs[prefs::updates] = 0;
-            a.prefs[prefs::remember_layout] = 0;
-            a.prefs[prefs::follow_file] = 0;
-            a.prefs[prefs::resume_file] = 0;
             a.v.frameless = true;
             a.session.pause_on_start = true;
         }
         a.session.open(files);
-        if a.prefs.flag(prefs::updates) {
+        if !preview && a.prefs.flag(prefs::updates) {
             let download = a.prefs[prefs::updates] == 2;
             a.background(move || integration::updates(download, false));
         }
@@ -3169,6 +3193,9 @@ fn run(verify_startup: bool) -> Result<(), String> {
         KillTimer(win, 1);
         ShowWindow(win, SW_HIDE);
         if let Some(mut app) = APP.with(|cell| cell.take()) {
+            app.creator
+                .checking
+                .store(true, std::sync::atomic::Ordering::Release);
             app.shutdown();
         }
         DestroyWindow(win);

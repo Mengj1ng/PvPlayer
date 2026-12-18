@@ -500,6 +500,7 @@ fn aces_neutral_axis_and_exposure() {
 }
 pub struct Sequence {
     color: crate::exr_color::Source,
+    pub(crate) explicit_frame: bool,
     pub(crate) ev: f32,
     pub path: PathBuf,
     pub layers: Option<layers::Layers>,
@@ -664,6 +665,7 @@ fn build_mode(file: PathBuf, c: prefs::Prefs, mode: u8) -> Result<Sequence, Stri
         };
     let mut seq = Sequence {
         color,
+        explicit_frame: false,
         shaders: Vec::new(),
         ev,
         path: tmp,
@@ -705,6 +707,19 @@ pub fn scan(file: PathBuf, c: prefs::Prefs, mode: u8) -> IndexJob {
     }
 }
 impl Sequence {
+    // An explicit frame selection takes precedence over saved playback
+    // seconds, even when selecting the first frame or changing frame rate.
+    fn restore_frame(&mut self, resume: Resume, target: Option<&Path>) -> usize {
+        self.explicit_frame = true;
+        if let (Some(layers), Some(n)) = (&mut self.layers, resume.pass) {
+            layers.switch(n);
+        }
+        let i = resume.frame.min(self.files.len() - 1);
+        target
+            .filter(|file| self.files[i] != **file)
+            .and_then(|file| self.files.iter().position(|p| p == file))
+            .unwrap_or(i)
+    }
     fn data_pass(&self) -> bool {
         self.gray_float
             || self
@@ -885,7 +900,8 @@ impl Sequence {
             return self.ext.to_uppercase();
         }
         let i = self.index(t);
-        let no = split(&self.files[i]).map_or(self.first, |(_, n)| n);
+        // A forced camera or cache sequence has already passed grouping.
+        let no = split_mode(&self.files[i], true).map_or(self.first, |(_, n)| n);
         format!(
             "{}  #{no}  ·  {}/{}   {}{}{}",
             self.ext.to_uppercase(),
@@ -1043,10 +1059,12 @@ impl Session {
                 pass: q.layers.as_ref().map(|l| l.selected),
             })
             .or_else(|| self.scan.as_ref().and_then(|job| job.resume));
+        let target = self.scan.as_mut().and_then(|job| job.target.take());
         let mode = self.image_mode;
         self.restart_images(mode);
         if let Some(job) = self.scan.as_mut() {
             job.resume = resume;
+            job.target = target;
         }
     }
     pub fn select_pass(&mut self, n: usize) {
@@ -1065,6 +1083,7 @@ impl Session {
             self.loading = true;
             self.ready = false;
             let pos = self.st.time();
+            seq.explicit_frame = true;
             self.m
                 .set("pause", &Value::Flag(self.st.pause || self.st.eof));
             seq.load_at(self, pos);
@@ -1101,17 +1120,9 @@ impl Session {
                     self.notice = Some(format!("检测到 {} 个缺帧位置", seq.gaps));
                 }
                 let frame = if let Some(r) = resume {
-                    if let (Some(layers), Some(n)) = (&mut seq.layers, r.pass) {
-                        layers.switch(n);
-                    }
                     self.m
                         .set("pause", &Value::Flag(r.paused || seq.files.len() == 1));
-                    let i = r.frame.min(seq.files.len() - 1);
-                    target
-                        .as_ref()
-                        .filter(|file| seq.files[i] != **file)
-                        .and_then(|file| seq.files.iter().position(|p| p == file))
-                        .unwrap_or(i)
+                    seq.restore_frame(r, target.as_deref())
                 } else {
                     if seq.files.len() == 1 {
                         self.m.set("pause", &Value::Flag(true));
@@ -1132,6 +1143,61 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explicit_sequence_frame_survives_rate_changes_and_new_renders() {
+        let dir = std::env::temp_dir().join(format!("pv-resume-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let files = ["v.1001.exr", "v.1002.exr", "v.1003.exr"].map(|f| dir.join(f));
+        for file in &files {
+            fs::write(file, []).unwrap();
+        }
+        let mut cfg = prefs::Prefs::default();
+        let mut seq = build(files[0].clone(), cfg).unwrap();
+        assert!(!seq.explicit_frame);
+        let mut r = Resume {
+            frame: 1,
+            paused: true,
+            pass: None,
+        };
+        assert_eq!(seq.restore_frame(r, None), 1);
+        assert!(seq.explicit_frame);
+        let seconds = 1. / seq.fps;
+        drop(seq);
+        cfg[prefs::img_rate] = RATES.iter().position(|fps| *fps == 48.).unwrap();
+        let mut seq = build(files[0].clone(), cfg).unwrap();
+        assert_ne!(seq.index(seconds), 1);
+        assert_eq!(seq.restore_frame(r, None), 1);
+        assert_eq!(seq.restore_frame(r, Some(&files[0])), 0);
+        r.frame = usize::MAX;
+        assert_eq!(seq.restore_frame(r, None), 2);
+        assert!(seq.explicit_frame);
+        drop(seq);
+        for file in files {
+            fs::remove_file(file).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
+    }
+    #[test]
+    fn forced_camera_sequence_labels_each_source_and_respects_still_mode() {
+        let dir = std::env::temp_dir().join(format!("pv-camera-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let files = ["IMG_1001.png", "IMG_1002.png"].map(|f| dir.join(f));
+        for file in &files {
+            fs::write(file, []).unwrap();
+        }
+        let cfg = prefs::Prefs::default();
+        let seq = build_mode(files[0].clone(), cfg, 2).unwrap();
+        assert!(seq.label(0.).contains("#1001"));
+        assert!(seq.label(1. / seq.fps).contains("#1002"));
+        drop(seq);
+        let still = build_mode(files[1].clone(), cfg, 1).unwrap();
+        assert_eq!(still.files, [files[1].clone()]);
+        drop(still);
+        for file in files {
+            fs::remove_file(file).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
+    }
     #[test]
     fn large_photo_folder_keeps_one_index_for_repeated_keys() {
         let dir = std::env::temp_dir().join(format!(

@@ -7,6 +7,11 @@ mod equalizer;
 pub const ABOUT: usize = 13;
 const WIDTH: i32 = 820;
 const HEIGHT: i32 = 610;
+const MIN_WIDTH: i32 = 676;
+const MIN_HEIGHT: i32 = 416;
+const SIDEBAR: i32 = 190;
+const TOP: i32 = 86;
+const FOOT: i32 = 63;
 
 fn transfer_bar(c: &Canvas, r: R, progress: integration::Progress) {
     c.pill(r, c.p.track);
@@ -254,9 +259,31 @@ pub fn enumerate_outputs(list: &Value) {
         })
         .collect();
     OUTPUTS.with(|x| *x.borrow_mut() = v);
+    audio_changed(true);
 }
 pub fn actual(s: &str) {
-    ACTUAL.with(|x| *x.borrow_mut() = s.to_string())
+    ACTUAL.with(|x| *x.borrow_mut() = s.to_string());
+    audio_changed(false);
+}
+fn audio_changed(list: bool) {
+    EDITOR.with(|cell| {
+        if let Ok(mut editor) = cell.try_borrow_mut()
+            && let Some(e) = editor.as_mut()
+        {
+            e.audio_dirty = true;
+            if list && e.message == "正在刷新设备" {
+                e.message.clear();
+            }
+            if list && e.expanded == Some(endpoint as usize) {
+                // A hot-plug can reuse the same row number for another device.
+                // Discard stale hits before a pending button-up is dispatched.
+                e.expanded = None;
+                e.pressed = None;
+                e.hits
+                    .retain(|(_, a)| !matches!(a, Hit::Select(i, _) if *i == endpoint as usize));
+            }
+        }
+    });
 }
 
 impl Default for Prefs {
@@ -382,12 +409,21 @@ impl Prefs {
     #[cfg(test)]
     pub fn exercise(mut self, step: usize) -> Self {
         for (k, f) in FIELDS.iter().enumerate().skip(prefetch as usize) {
-            self.0[k] = step % f.options.len().max(2);
+            self.0[k] = step % Self::choices(k, f);
         }
         self
     }
     pub fn flag(self, k: Key) -> bool {
         self[k] != 0
+    }
+    fn choices(i: usize, field: &Field) -> usize {
+        // A single label describes a command, not a two-state option. Only
+        // the EQ command also persists an on/off bit in this slot.
+        if field.options.is_empty() || i == eq as usize {
+            2
+        } else {
+            field.options.len()
+        }
     }
     pub fn step(self) -> f64 {
         [1., 5., 10., 30.][self[jump]]
@@ -436,7 +472,7 @@ impl Prefs {
             if let Some((key, v)) = line.split_once('=')
                 && let Some(i) = FIELDS.iter().position(|f| f.key == key)
                 && let Ok(n) = v.parse::<usize>()
-                && n < FIELDS[i].options.len().max(2)
+                && n < Self::choices(i, &FIELDS[i])
             {
                 value.0[i] = n;
             }
@@ -809,6 +845,7 @@ enum Hit {
     Reset,
     Ok,
     Cancel,
+    Close,
     Apply,
     Search,
     Clear,
@@ -821,18 +858,22 @@ enum Hit {
     Release,
 }
 struct Editor {
+    canvas: Option<Canvas>,
     equalize: bool,
     page: usize,
     draft: Prefs,
     applied: Prefs,
     hits: Vec<(R, Hit)>,
     pressed: Option<Hit>,
+    grab: i32,
     indicator: Option<(usize, f32, Instant)>,
     mouse: (i32, i32),
     anim: bool,
     focus: Option<usize>,
+    binding: Option<usize>,
     message: String,
     update_label: Option<String>,
+    audio_dirty: bool,
     scale: f32,
     query: String,
     typing: bool,
@@ -850,25 +891,28 @@ struct Editor {
     last: Instant,
     w: i32,
     h: i32,
-    nav: i32,
     move_from: f32,
     move_at: Instant,
 }
 impl Editor {
     fn new(draft: Prefs, page: usize, scale: f32) -> Self {
         Self {
+            canvas: None,
             page,
             equalize: false,
             draft,
             applied: draft,
             hits: vec![],
             pressed: None,
+            grab: 0,
             indicator: None,
             mouse: (-1, -1),
             anim: draft.flag(motion) && motion_allowed(),
             focus: None,
+            binding: None,
             message: String::new(),
             update_label: None,
+            audio_dirty: false,
             scale,
             query: String::new(),
             typing: false,
@@ -886,13 +930,28 @@ impl Editor {
             last: Instant::now(),
             w: WIDTH,
             h: HEIGHT,
-            nav: 0,
             move_from: page as f32,
             move_at: Instant::now(),
         }
     }
     fn row(&self) -> i32 {
-        if self.draft[compact] == 0 { 46 } else { 58 }
+        // Pack a whole number of rows before the footer. Even the smallest
+        // layout leaves a full title and description plus the divider.
+        let space = (self.h - TOP - FOOT - 8).max(1);
+        let (target, minimum) = if self.draft[compact] == 0 {
+            (46, 43)
+        } else {
+            (58, 53)
+        };
+        let count = ((space + target / 2) / target).min(space / minimum).max(1);
+        (space / count).max(minimum)
+    }
+    fn minimum(page: usize) -> (i32, i32) {
+        if page == ABOUT {
+            (412, 248)
+        } else {
+            (MIN_WIDTH, MIN_HEIGHT)
+        }
     }
     fn visible(&self) -> Vec<usize> {
         let q = self.query.to_lowercase();
@@ -933,6 +992,30 @@ impl Editor {
             self.offset = self.target;
         }
     }
+    fn scrollbar(&self) -> R {
+        let full = self.h - TOP - FOOT;
+        let grip = ((i64::from(full) * i64::from(full)) / i64::from((full + self.max).max(1)))
+            .clamp(23, full.max(23) as i64) as i32;
+        let travel = (full - grip).max(0);
+        let y = TOP + (self.offset * travel as f32 / self.max.max(1) as f32).round() as i32;
+        R(self.w - 14, y, 4, grip)
+    }
+    fn drag_scroll(&mut self, start: bool) {
+        let R(_, y, _, h) = self.scrollbar();
+        let travel = (self.h - TOP - FOOT - h).max(1);
+        if start {
+            // Keep the exact point grabbed on the thumb under the pointer.
+            if (y..y + h).contains(&self.mouse.1) {
+                self.grab = self.mouse.1 - y;
+                self.target = self.offset;
+                return;
+            }
+            self.grab = h / 2;
+        }
+        let distance = (self.mouse.1 - self.grab - TOP).clamp(0, travel);
+        self.target = self.max as f32 * distance as f32 / travel as f32;
+        self.offset = self.target;
+    }
     fn finish_number(&mut self) {
         if let Some(n) = self.number.take()
             && let Ok(x) = n.parse::<i32>()
@@ -945,18 +1028,28 @@ impl Editor {
         self.finish_number();
         self.typing = cmd == Hit::Search;
         self.record = None;
+        self.binding = None;
         if !matches!(cmd, Hit::Expand(_) | Hit::Scroll) {
             self.expanded = None;
         }
         match cmd {
-            Hit::Search => {}
+            Hit::Search => {
+                if self.query.is_empty() {
+                    self.positions[self.page] = self.target;
+                }
+                self.focus = None;
+            }
             Hit::Scroll => {}
             Hit::CloseList => {}
-            Hit::Bind(i) => self.record = Some(i),
+            Hit::Bind(i) => {
+                self.record = Some(i);
+                self.binding = Some(i);
+                self.focus = None;
+            }
             Hit::Clear => {
                 self.query.clear();
-                self.target = 0.;
-                self.offset = 0.;
+                self.target = self.positions[self.page];
+                self.offset = self.target;
                 self.focus = None;
             }
             Hit::Page(i) => {
@@ -1005,6 +1098,11 @@ impl Editor {
                             app.session.m.get(
                                 43,
                                 "audio-device-list",
+                                pvplayer::mpv::sys::MPV_FORMAT_NODE,
+                            );
+                            app.session.m.get(
+                                45,
+                                "audio-out-params",
                                 pvplayer::mpv::sys::MPV_FORMAT_NODE,
                             );
                         }
@@ -1074,7 +1172,7 @@ impl Editor {
                     SW_SHOWNORMAL,
                 );
             },
-            Hit::Cancel => return true,
+            Hit::Close | Hit::Cancel => return true,
             Hit::Ok | Hit::Apply => {
                 if let Err(err) = self.draft.save() {
                     self.message = format!("保存失败 {err}");
@@ -1102,15 +1200,25 @@ impl Editor {
                 n.push(ch);
             }
         } else if self.typing {
+            let previous = self.query.is_empty();
             if ch == '\u{8}' {
                 self.query.pop();
             } else if !ch.is_control() && self.query.chars().count() < 32 {
                 self.query.push(ch);
+            } else {
+                return;
+            }
+            if previous && !self.query.is_empty() {
+                self.positions[self.page] = self.target;
             }
             self.focus = None;
             self.expanded = None;
-            self.offset = 0.;
-            self.target = 0.;
+            self.target = if self.query.is_empty() {
+                self.positions[self.page]
+            } else {
+                0.
+            };
+            self.offset = self.target;
         }
     }
     fn settle(&mut self) {
@@ -1124,12 +1232,76 @@ impl Editor {
         self.settle();
         close
     }
+    fn shortcut(&mut self, k: usize, ctrl: bool, shift: bool) -> bool {
+        if self.page != ABOUT && self.record.is_none() {
+            if ctrl && k == 70 {
+                self.select(Hit::Search);
+                self.settle();
+                return false;
+            }
+            if shift && k == 9 && self.expanded.is_none() {
+                self.finish_number();
+                self.typing = false;
+                self.navigate(-1, true);
+                self.settle();
+                return false;
+            }
+        }
+        self.key(k)
+    }
+    fn navigate(&mut self, direction: i32, tab: bool) {
+        let rows = self.visible();
+        let bindings = if self.page == 8 && self.query.is_empty() {
+            KEYS.len()
+        } else {
+            0
+        };
+        let count = rows.len() + bindings;
+        let at = self
+            .binding
+            .map(|i| rows.len() + i)
+            .or_else(|| self.focus.and_then(|f| rows.iter().position(|&i| i == f)));
+        if at.is_none() && !tab && self.query.is_empty() {
+            let page = (self.page as i32 + direction).rem_euclid(PAGES.len() as i32);
+            self.select(Hit::Page(page as usize));
+            return;
+        }
+        let index = at.map_or_else(
+            || if direction > 0 { 0 } else { count as i32 - 1 },
+            |i| i as i32 + direction,
+        );
+        self.focus = None;
+        self.binding = None;
+        if !(0..count as i32).contains(&index) {
+            self.typing = !self.query.is_empty();
+            return;
+        }
+        let (y, h) = if let Some(&i) = rows.get(index as usize) {
+            self.focus = Some(i);
+            (index * self.row(), self.row())
+        } else {
+            let i = index as usize - rows.len();
+            self.binding = Some(i);
+            (rows.len() as i32 * self.row() + i as i32 * 40, 40)
+        };
+        self.target = self
+            .target
+            .min(y as f32)
+            .max((y + h + 8 - (self.h - TOP - FOOT)) as f32);
+    }
     fn handle_key(&mut self, k: usize) -> bool {
         if self.page == ABOUT {
             match k {
-                9 | 37 | 39 => self.focus = Some(if self.focus == Some(0) { 1 } else { 0 }),
+                9 | 37 | 39 => {
+                    self.focus = Some(usize::from(
+                        self.focus == Some(0) && integration::snapshot().progress.is_none(),
+                    ))
+                }
                 13 | 32 => {
                     if let Some(i) = self.focus {
+                        if i == 1 && integration::snapshot().progress.is_some() {
+                            return false;
+                        }
                         return self.select(if i == 0 { Hit::Author } else { Hit::Release });
                     } else {
                         return k == 13;
@@ -1141,6 +1313,9 @@ impl Editor {
             return false;
         }
         if let Some(i) = self.record {
+            if matches!(k, 16..=18) {
+                return false;
+            }
             self.record = None;
             if matches!(k,32|65..=90|112..=123) {
                 if let Some(j) = self.draft.2.iter().position(|v| *v as usize == k) {
@@ -1154,16 +1329,20 @@ impl Editor {
         if self.number.is_some() {
             if k == 27 {
                 self.number = None;
-            } else if k == 13 {
+            } else if k == 13 || k == 9 {
                 self.finish_number();
+                if k == 9 {
+                    self.navigate(1, true);
+                }
             }
             return false;
         }
         if self.typing {
             if k == 27 {
                 self.select(Hit::Clear);
-            } else if k == 13 {
+            } else if matches!(k, 9 | 13 | 38 | 40) {
                 self.typing = false;
+                self.navigate(if k == 38 { -1 } else { 1 }, true);
             }
             return false;
         }
@@ -1187,8 +1366,21 @@ impl Editor {
             self.menu_cursor = Some(position);
             return false;
         }
-        let list = self.visible();
         match k {
+            13 | 32 if self.binding.is_some() => {
+                return self.select(Hit::Bind(self.binding.unwrap()));
+            }
+            13 | 32
+                if self
+                    .focus
+                    .is_some_and(|i| i != endpoint as usize && FIELDS[i].options.len() == 1) =>
+            {
+                let i = self.focus.unwrap();
+                if i == fetch_update as usize && integration::snapshot().progress.is_some() {
+                    return false;
+                }
+                return self.select(Hit::Select(i, 0));
+            }
             13 | 32 | 115
                 if self
                     .focus
@@ -1196,47 +1388,23 @@ impl Editor {
             {
                 return self.select(Hit::Expand(self.focus.unwrap()));
             }
+            27 if !self.query.is_empty() => return self.select(Hit::Clear),
             27 => return true,
-            13 if self.focus == Some(eq as usize) => {
-                return self.select(Hit::Select(eq as usize, 0));
-            }
             13 => return self.select(Hit::Ok),
             33 | 34 => self.scroll((self.h - 186) as f32 * if k == 33 { -1. } else { 1. }),
-            9 | 38 | 40 => {
-                let sign = if k == 38 { -1 } else { 1 };
-                if self.focus.is_none() && k != 9 {
-                    let i = (self.page as i32 + sign).rem_euclid(PAGES.len() as i32) as usize;
-                    return self.select(Hit::Page(i));
-                }
-                let focus_idx = self
-                    .focus
-                    .and_then(|f| list.iter().position(|v| *v == f))
-                    .map_or(0, |i| i as i32 + sign);
-                self.focus = list.get(focus_idx as usize).copied();
-                self.expanded = None;
-                if self.focus.is_some() {
-                    let y = (focus_idx * self.row()) as f32;
-                    self.target = self
-                        .target
-                        .min(y)
-                        .max(y + self.row() as f32 - (self.h - 164) as f32);
-                }
-            }
+            9 | 38 | 40 => self.navigate(if k == 38 { -1 } else { 1 }, k == 9),
             37 | 39 | 32 => {
                 if let Some(i) = self.focus {
                     let count = if i == endpoint as usize {
                         devices().len()
+                    } else if FIELDS[i].options.len() == 1 {
+                        // Left/right must never invoke commands such as
+                        // downloading a release or opening a system setting.
+                        return false;
                     } else {
-                        FIELDS[i].options.len().max(2)
+                        Prefs::choices(i, &FIELDS[i])
                     };
-                    let old = if i == endpoint as usize {
-                        devices()
-                            .iter()
-                            .position(|d| device_id(&d.0) == self.draft.1)
-                            .unwrap_or(0)
-                    } else {
-                        self.draft.0[i]
-                    };
+                    let old = self.selected(i);
                     return self.select(Hit::Select(
                         i,
                         (old + if k == 37 { count - 1 } else { 1 }) % count,
@@ -1253,6 +1421,17 @@ impl Editor {
             .rev()
             .find(|(r, _)| r.hit(self.mouse))
             .map(|e| e.1)
+    }
+    fn hover(&self) -> (Option<Hit>, Option<i32>) {
+        let pane = R(
+            SIDEBAR + 18,
+            TOP,
+            self.w - SIDEBAR - 42,
+            self.h - TOP - FOOT,
+        );
+        let row = (self.expanded.is_none() && self.page != ABOUT && pane.hit(self.mouse))
+            .then(|| (self.mouse.1 + self.offset.round() as i32 - TOP - 4).div_euclid(self.row()));
+        (self.hit(), row)
     }
     fn indicator_pos(&self, i: usize, index: usize) -> f32 {
         let target = index as f32;
@@ -1274,9 +1453,18 @@ impl Editor {
         self.move_from + (self.page as f32 - self.move_from) * t
     }
     fn action_btn(&mut self, c: &Canvas, r: R, st: &str, a: Hit) {
+        if a == Hit::Apply && self.draft == self.applied && self.number.is_none() {
+            c.round(r, 6, c.p.chip);
+            c.text(r, st, -13, c.p.faint, true);
+            return;
+        }
         self.hits.push((r, a));
         let primary = a == Hit::Ok;
-        let hot = r.hit(self.mouse);
+        let hot = self.expanded.is_none() && r.hit(self.mouse);
+        let binding = matches!(a, Hit::Bind(i) if self.binding == Some(i));
+        if binding {
+            c.outline(r, c.p.accent);
+        }
         c.round(
             r,
             8,
@@ -1284,7 +1472,7 @@ impl Editor {
                 view::blend(if primary { c.p.accent } else { c.p.active }, c.p.ink, 0.16)
             } else if primary {
                 view::blend(c.p.accent, c.p.ink, if hot { 0.09 } else { 0. })
-            } else if hot {
+            } else if hot || binding {
                 c.p.active
             } else {
                 c.p.chip
@@ -1296,13 +1484,35 @@ impl Editor {
             -13,
             if primary {
                 c.p.on
-            } else if hot {
+            } else if hot || binding {
                 c.p.accent
             } else {
                 c.p.ink
             },
             true,
         );
+    }
+    fn text_button(&mut self, c: &Canvas, r: R, title: &str, hit: Hit) {
+        let hot = self.expanded.is_none() && r.hit(self.mouse);
+        if hot {
+            c.round(
+                r,
+                4,
+                if self.pressed == Some(hit) {
+                    c.p.active
+                } else {
+                    c.p.hot
+                },
+            );
+        }
+        c.text(r, title, 13, if hot { c.p.accent } else { c.p.dim }, true);
+        self.hits.push((r, hit));
+    }
+    fn close_button(&mut self, c: &Canvas) {
+        let r = R(self.w - 42, 6, 36, 32);
+        let hot = self.expanded.is_none() && r.hit(self.mouse);
+        c.close_button(r, hot, self.pressed == Some(Hit::Close));
+        self.hits.push((r, Hit::Close));
     }
     fn selected(&self, i: usize) -> usize {
         if i == endpoint as usize {
@@ -1361,8 +1571,9 @@ impl Editor {
             self.menu_birth = None;
         }
         let mut paint = || {
-            c.round(R(x - XXS, top - XXS, w + XS, height + XS), MD, c.p.floor);
-            c.round(R(x, top, w, height), SM, c.p.bar);
+            let menu = R(x, top, w, height);
+            c.outline(menu, c.p.track);
+            c.round(menu, SM, c.p.flyout);
             for (n, name) in names.iter().enumerate().skip(self.menu_first).take(count) {
                 let row = R(
                     x + XS,
@@ -1371,12 +1582,21 @@ impl Editor {
                     XXL,
                 );
                 let selected = n == current;
-                let hover = row.hit(self.mouse) || self.menu_cursor == Some(n) && !selected;
+                let keyboard = self.menu_cursor == Some(n);
+                let hover = row.hit(self.mouse) || keyboard;
                 if hover || selected {
                     c.round(row, SM - XXS, if selected { c.p.active } else { c.p.hot });
                 }
+                if keyboard && !selected {
+                    c.pill(R(row.0 + XXS, row.1 + SM, 3, LG), c.p.accent);
+                }
                 let tint = if selected { c.p.accent } else { c.p.ink };
-                c.text(R(x + MD, row.1, w - 3 * LG, XXL), name, MONO, tint, false);
+                let label = R(x + MD, row.1, w - 3 * LG, XXL);
+                if i == endpoint as usize && n > 0 {
+                    c.raw_text(label, name, MONO, tint, false);
+                } else {
+                    c.text(label, name, MONO, tint, false);
+                }
                 if selected {
                     c.glyph(icons::CHECK, x + w - LG - XS, row.1 + LG, TEXT, tint);
                 }
@@ -1410,12 +1630,7 @@ impl Editor {
         let (w, h) = (self.w, self.h);
         if self.page == ABOUT {
             c.rect(R(0, 0, w, h), c.p.floor);
-            let close = R(w - 42, 4, 36, 36);
-            if close.hit(self.mouse) {
-                c.round(close, 8, c.p.hot);
-            }
-            self.hits.push((close, Hit::Cancel));
-            c.glyph(icons::CLOSE, w - 24, 22, 14, c.p.dim);
+            self.close_button(c);
             c.logo(w / 2, 48, 48);
             c.raw_text(
                 R(16, 84, w - 32, 28),
@@ -1466,10 +1681,10 @@ impl Editor {
             );
             return;
         }
-        let left = 190;
+        let left = SIDEBAR;
         let mut x = left + 18;
-        let top = 86;
-        let bottom = h - 63;
+        let top = TOP;
+        let bottom = h - FOOT;
         let rows = self.visible();
         let keys = self.page == 8 && self.query.is_empty();
         let height = self.row();
@@ -1503,13 +1718,12 @@ impl Editor {
             icons::SETTING,
             icons::PICTURE,
         ];
-        let line = 33.min((h - 128) / 13).max(27);
-        self.nav = self.nav.clamp(0, (13 * line - h + 128).max(0));
+        let line = ((h - 128) / PAGES.len() as i32).clamp(22, 33);
         if self.query.is_empty() {
             c.round(
                 R(
                     10,
-                    85 + (line as f32 * self.nav_pos()).round() as i32 - self.nav,
+                    85 + (line as f32 * self.nav_pos()).round() as i32,
                     170,
                     line - 2,
                 ),
@@ -1518,24 +1732,20 @@ impl Editor {
             );
         }
         for (i, (label, _)) in PAGES.iter().enumerate() {
-            let sy = 85 + i as i32 * line - self.nav;
-            if sy < 55 || sy >= h - 31 {
-                continue;
-            }
+            let sy = 85 + i as i32 * line;
             let r = R(10, sy, 170, line - 2);
-            if sy >= 82 {
-                self.hits.push((r, Hit::Page(i)));
-            }
+            self.hits.push((r, Hit::Page(i)));
             let on = i == self.page && self.query.is_empty();
-            if !on && r.hit(self.mouse) {
+            if !on && r.hit(self.mouse) && self.expanded.is_none() {
                 c.round(r, 8, c.p.hot);
             }
             let col = if on { c.p.accent } else { c.p.icon };
+            let size = if line < 27 { 13 } else { 14 };
             c.glyph(icons[i], 30, r.mid().1, 15, col);
             c.text(
                 R(48, sy, 130, line - 2),
                 label,
-                if on { -14 } else { 14 },
+                if on { -size } else { size },
                 col,
                 false,
             );
@@ -1544,39 +1754,47 @@ impl Editor {
         c.logo(27, 23, 26);
         c.text(R(48, 0, 134, 46), "PvPlayer", -15, c.p.ink, false);
         let search = R(11, 46, 168, 31);
-        c.round(search, 8, if self.typing { c.p.active } else { c.p.floor });
+        if self.typing || search.hit(self.mouse) {
+            c.outline(search, if self.typing { c.p.accent } else { c.p.track });
+        }
+        c.round(search, 8, c.p.floor);
         self.hits.push((search, Hit::Search));
-        c.text(
-            R(22, 46, 130, 31),
-            if self.query.is_empty() {
-                if self.typing { "│" } else { "搜索设置" }
-            } else {
-                &self.query
-            },
-            13,
-            c.p.icon,
-            false,
-        );
+        let field = R(22, 46, 123, 31);
+        if !self.typing && self.query.is_empty() {
+            c.text(R(22, 46, 94, 31), "搜索设置", 13, c.p.dim, false);
+            c.mono(R(116, 46, 58, 31), "Ctrl+F", 11, c.p.dim, true);
+        } else if self.typing {
+            c.name(field, &format!("{}│", self.query), 13, c.p.ink);
+        } else {
+            c.raw_text(field, &self.query, 13, c.p.ink, false);
+        }
         if !self.query.is_empty() {
-            c.glyph(icons::CLOSE, 163, 61, 11, c.p.icon);
-            self.hits.push((R(148, 46, 30, 31), Hit::Clear));
+            let clear = R(148, 48, 28, 27);
+            if clear.hit(self.mouse) {
+                c.round(clear, 4, c.p.active);
+            }
+            c.glyph(icons::CLOSE, clear.mid().0, clear.mid().1, 11, c.p.icon);
+            self.hits.push((clear, Hit::Clear));
         }
         c.rect(R(0, h - 41, left, 41), c.p.bar);
         let reset = R(13, h - 37, 163, 30);
-        c.text(reset, "恢复全部默认", 13, c.p.dim, true);
-        self.hits.push((reset, Hit::Reset));
+        self.text_button(c, reset, "恢复全部默认", Hit::Reset);
         let width = w - x - 24;
         let control_w = (width * 42 / 100).clamp(182, 344);
         let cx = x + width - control_w - 12;
         let pane = R(x, top, width, bottom - top);
         c.round(pane, 12, c.p.layer);
+        let page_start = self.hits.len();
+        let inside = pane.hit(self.mouse) && self.expanded.is_none();
+        let no_matches = !self.query.is_empty() && rows.is_empty();
         for (n, i) in rows.into_iter().enumerate() {
             let field = &FIELDS[i];
             let sz = field.options.len();
             let idx = self.draft.0[i];
-            let show = y + height > top && y < bottom;
+            let show =
+                y + height > top && y < bottom && (self.offset != 0. || y + height <= bottom);
             let eligible = y + height / 2 >= top && y + height / 2 < bottom;
-            let hot = R(x, y, width, height).hit(self.mouse);
+            let hot = inside && R(x, y, width, height).hit(self.mouse);
             if show {
                 if hot || self.focus == Some(i) {
                     c.round(
@@ -1588,6 +1806,9 @@ impl Editor {
                     c.rect(R(x + 14, y, width - 28, 1), c.p.chip);
                 }
                 let center = y + height / 2;
+                if self.focus == Some(i) {
+                    c.pill(R(x + 4, center - 10, 3, 20), c.p.accent);
+                }
                 if i == fetch_update as usize
                     && let Some(progress) = integration::snapshot().progress
                 {
@@ -1617,38 +1838,42 @@ impl Editor {
                     continue;
                 }
                 let detail = if i == refresh_ao as usize {
-                    ACTUAL.with(|a| a.borrow().clone())
+                    ACTUAL.with(|a| {
+                        let value = a.borrow();
+                        if value.is_empty() {
+                            field.desc.to_owned()
+                        } else {
+                            value.clone()
+                        }
+                    })
                 } else if i == fetch_update as usize {
                     crate::integration::update_status().unwrap_or_else(|| field.desc.into())
                 } else {
                     field.desc.to_string()
                 };
+                let text_w = if sz == 0 { width - 80 } else { cx - x - 23 };
                 c.text(
-                    R(x + 15, center - 21, cx - x - 23, 22),
+                    R(x + 15, center - 21, text_w, 22),
                     field.title,
                     -14,
                     c.p.ink,
                     false,
                 );
-                c.text(
-                    R(x + 15, center, cx - x - 23, 20),
-                    &detail,
-                    12,
-                    c.p.dim,
-                    false,
-                );
+                c.text(R(x + 15, center, text_w, 20), &detail, 12, c.p.dim, false);
                 if sz == 0 {
                     let state = self.indicator_pos(i, idx).clamp(0., 1.);
                     let right = x + width - 17;
+                    let track = view::blend(c.p.track, c.p.dim, if c.p.dark { 0.12 } else { 0.35 });
+                    let knob = if c.p.dark { c.p.icon } else { c.p.bar };
                     c.pill(
                         R(right - 36, center - 10, 36, 20),
-                        view::blend(c.p.track, c.p.accent, state),
+                        view::blend(track, c.p.accent, state),
                     );
                     c.circle(
                         right - 26 + (state * 16.).round() as i32,
                         center,
                         8,
-                        view::blend(c.p.bar, c.p.on, state),
+                        view::blend(knob, c.p.on, state),
                     );
                     if eligible {
                         self.hits
@@ -1656,10 +1881,9 @@ impl Editor {
                     }
                 } else if i != language as usize
                     && (2..=4).contains(&sz)
-                    && field
-                        .options
-                        .iter()
-                        .all(|s| s.chars().count() as i32 * 13 + 11 <= control_w / sz as i32)
+                    && field.options.iter().all(|s| {
+                        c.text_width(&locale::tr(s), 13, false) + 11 <= control_w / sz as i32
+                    })
                 {
                     c.round(R(cx, center - 15, control_w, 30), 8, c.p.chip);
                     let dx = (self.indicator_pos(i, idx) * control_w as f32 / sz as f32) as i32;
@@ -1671,7 +1895,7 @@ impl Editor {
                     for (j, title) in field.options.iter().enumerate() {
                         let x0 = cx + j as i32 * control_w / sz as i32;
                         let r = R(x0 + 2, center - 13, control_w / sz as i32 - 3, 26);
-                        if j != idx && r.hit(self.mouse) {
+                        if j != idx && inside && r.hit(self.mouse) {
                             c.round(
                                 r,
                                 5,
@@ -1712,26 +1936,40 @@ impl Editor {
                             .as_ref()
                             .map_or_else(|| format!("{} ms", self.draft.3), |n| format!("{n}│"))
                     } else {
-                        field.options[idx].to_owned()
+                        field
+                            .options
+                            .get(idx)
+                            .unwrap_or(&field.options[0])
+                            .to_string()
                     };
+                    let editing = self.expanded == Some(i)
+                        || (i == offset_ms as usize && self.number.is_some());
+                    if editing {
+                        c.outline(r, c.p.accent);
+                    }
                     c.round(
                         r,
                         7,
-                        if self.expanded == Some(i) {
-                            c.p.selected
-                        } else if r.hit(self.mouse) {
+                        if editing || r.hit(self.mouse) && self.pressed == Some(Hit::Select(i, 0)) {
+                            c.p.active
+                        } else if inside && r.hit(self.mouse) {
                             c.p.hot
                         } else {
                             c.p.chip
                         },
                     );
-                    c.text(
-                        R(cx + 12, r.1, control_w - 36, 30),
-                        &text,
-                        13,
-                        if drop { c.p.ink } else { c.p.accent },
-                        false,
-                    );
+                    let label = R(cx + 12, r.1, control_w - if drop { 36 } else { 24 }, 30);
+                    if i == endpoint as usize && self.selected(i) > 0 {
+                        c.raw_text(label, &text, 13, c.p.ink, false);
+                    } else {
+                        c.text(
+                            label,
+                            &text,
+                            13,
+                            if drop { c.p.ink } else { c.p.accent },
+                            false,
+                        );
+                    }
                     if drop {
                         c.glyph(icons::DOWN, cx + control_w - 16, center, 11, c.p.icon);
                     }
@@ -1767,11 +2005,17 @@ impl Editor {
                 y += 40;
             }
         }
-        if !self.query.is_empty() && self.visible().is_empty() {
+        // The header and footer cover partially scrolled rows. Their blank
+        // space must never trigger a switch or a binding beneath them.
+        for (r, _) in &mut self.hits[page_start..] {
+            *r = r.intersect(pane).unwrap_or_default();
+        }
+        if no_matches {
             c.text(pane, "没有匹配的选项", 14, c.p.dim, true);
         }
         c.rect(R(left, 0, w - left, top), c.p.floor);
         c.rect(R(left, bottom, w - left, h - bottom), c.p.floor);
+        c.rect(R(left, 0, 1, h), c.p.track);
         c.text(
             R(x + 3, 9, 230, 28),
             "PvPlayer    /    偏好设置",
@@ -1790,26 +2034,36 @@ impl Editor {
             c.p.ink,
             false,
         );
-        self.hits.push((R(w - 46, 0, 46, 44), Hit::Cancel));
-        c.glyph(icons::CLOSE, w - 23, 22, 14, c.p.icon);
+        self.close_button(c);
         if self.query.is_empty() {
-            let r = R(w - 134, 43, 107, 31);
-            self.hits.push((r, Hit::Category));
-            c.text(r, "重置此分类", 13, c.p.dim, true);
+            let r = R(w - 134, 46, 107, 31);
+            self.text_button(c, r, "重置此分类", Hit::Category);
         }
         if self.max > 0 {
             let full = bottom - top;
-            let grip = (full * full / (full + self.max)).max(23);
-            let sy = top + (self.offset * (full - grip) as f32 / self.max as f32) as i32;
-            c.pill(R(w - 14, sy, 4, grip), c.p.faint);
-            self.hits.push((R(w - 23, top, 21, full), Hit::Scroll));
+            let track = R(w - 23, top, 18, full);
+            c.pill(
+                self.scrollbar(),
+                if self.pressed == Some(Hit::Scroll) || track.hit(self.mouse) {
+                    c.p.accent
+                } else {
+                    c.p.faint
+                },
+            );
+            self.hits.push((track, Hit::Scroll));
         }
         x += 3;
+        let btn_width = ((w - x) / 7).clamp(72, 86);
+        let action_x = w - 25 - 3 * btn_width - 16;
         c.text(
-            R(x, h - 50, (w - x - 288).max(36), 34),
+            R(x, h - 50, (action_x - x - 8).max(36), 34),
             &self.message,
             12,
-            c.p.accent,
+            if self.message.starts_with("保存失败") {
+                c.p.danger
+            } else {
+                c.p.accent
+            },
             false,
         );
         for (i, (label, act)) in [
@@ -1820,7 +2074,12 @@ impl Editor {
         .into_iter()
         .enumerate()
         {
-            self.action_btn(c, R(w - 299 + i as i32 * 94, h - 50, 86, 34), label, act);
+            self.action_btn(
+                c,
+                R(action_x + i as i32 * (btn_width + 8), h - 50, btn_width, 34),
+                label,
+                act,
+            );
         }
         if let Some(i) = self.expanded {
             self.paint_choices(c, i)
@@ -1829,6 +2088,9 @@ impl Editor {
 }
 thread_local! {static EDITOR:RefCell<Option<Editor>>=const{RefCell::new(None)};}
 pub fn open(owner: HWND, draft: Prefs, page: usize) {
+    if page > ABOUT || EDITOR.with(|e| e.borrow().is_some()) {
+        return;
+    }
     unsafe {
         let name = wide("PvPlayer.Options");
         let module = GetModuleHandleW(null());
@@ -1841,21 +2103,19 @@ pub fn open(owner: HWND, draft: Prefs, page: usize) {
         };
         RegisterClassW(&class);
         let work = monitor(owner).rcWork;
-        let (width, height) = if page == ABOUT {
-            (412, 248)
+        let minimum = Editor::minimum(page);
+        let desired = if page == ABOUT {
+            minimum
         } else {
             (WIDTH, HEIGHT)
         };
-        let scale = (GetDpiForWindow(owner) as f32 / 96.)
-            .min((work.bottom - work.top - 8) as f32 / height as f32)
-            .min((work.right - work.left - 8) as f32 / width as f32);
-        let w = (width as f32 * scale).round() as i32;
-        let h = (height as f32 * scale).round() as i32;
-        let mut r = RECT::default();
+        let mut r = work;
         GetWindowRect(owner, &mut r);
-        let x = ((r.left + r.right - w) / 2).clamp(work.left, work.right - w);
-        let y = ((r.top + r.bottom - h) / 2).clamp(work.top, work.bottom - h);
-        EDITOR.with(|e| e.replace(Some(Editor::new(draft, page, scale))));
+        let d = skin::DialogLayout::fit(work, r, GetDpiForWindow(owner), desired, minimum);
+        let mut editor = Editor::new(draft, page, d.scale);
+        editor.w = (d.w as f32 / d.scale).round() as i32;
+        editor.h = (d.h as f32 / d.scale).round() as i32;
+        EDITOR.with(|e| e.replace(Some(editor)));
         let win = CreateWindowExW(
             0,
             name.as_ptr(),
@@ -1866,16 +2126,17 @@ pub fn open(owner: HWND, draft: Prefs, page: usize) {
             })
             .as_ptr(),
             WS_POPUP,
-            x,
-            y,
-            w,
-            h,
+            d.x,
+            d.y,
+            d.w,
+            d.h,
             owner,
             null_mut(),
             module,
             null(),
         );
         if win.is_null() {
+            EDITOR.with(|e| e.take());
             return;
         }
         skin::frame(win, false);
@@ -1933,26 +2194,32 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
             let mut close = false;
             match msg {
                 WM_DPICHANGED => {
-                    e.scale = (w as u16) as f32 / 96.;
-                    let rect = *(l as *const RECT);
+                    let d = skin::DialogLayout::moved(
+                        *(l as *const RECT),
+                        w as u16 as u32,
+                        (e.w, e.h),
+                        Editor::minimum(e.page),
+                    );
+                    e.scale = d.scale;
                     SetWindowPos(
                         win,
                         null_mut(),
-                        rect.left,
-                        rect.top,
-                        rect.right - rect.left,
-                        rect.bottom - rect.top,
+                        d.x,
+                        d.y,
+                        d.w,
+                        d.h,
                         SWP_NOZORDER | SWP_NOACTIVATE,
                     );
                 }
+                WM_SIZE => {}
                 WM_GETMINMAXINFO => {
                     if e.page == ABOUT {
                         return Some(0);
                     }
                     let m = &mut *(l as *mut MINMAXINFO);
                     m.ptMinTrackSize = POINT {
-                        x: (676. * e.scale) as i32,
-                        y: (416. * e.scale) as i32,
+                        x: (MIN_WIDTH as f32 * e.scale).round() as i32,
+                        y: (MIN_HEIGHT as f32 * e.scale).round() as i32,
                     };
                     return Some(0);
                 }
@@ -1992,10 +2259,10 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                     GetClientRect(win, &mut r);
                     e.w = (r.right as f32 / e.scale).round() as i32;
                     e.h = (r.bottom as f32 / e.scale).round() as i32;
-                    let canvas = Canvas::new(dc, (r.right, r.bottom), e.scale);
+                    let canvas = Canvas::reuse(e.canvas.take(), dc, (r.right, r.bottom), e.scale);
                     e.paint(&canvas);
-                    canvas.present(dc);
-                    drop(canvas);
+                    canvas.present_region(dc, ps.rcPaint);
+                    e.canvas = Some(canvas);
                     EndPaint(win, &ps);
                     return Some(0);
                 }
@@ -2008,11 +2275,12 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                     skin::frame(win, false);
                 }
                 WM_TIMER if w == 2 => {
-                    if e.page != ABOUT && e.page != 0 && e.query.is_empty() {
+                    let audio = std::mem::take(&mut e.audio_dirty);
+                    if !audio && e.page != ABOUT && e.page != 0 && e.query.is_empty() {
                         return Some(0);
                     }
                     let status = integration::update_status();
-                    if e.update_label == status {
+                    if !audio && e.update_label == status {
                         return Some(0);
                     }
                     e.update_label = status;
@@ -2047,15 +2315,23 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                 }
                 WM_MOUSEWHEEL => {
                     let delta = (w >> 16) as i16 as f32 / 120.;
+                    let (x, y) = xy(l);
+                    let mut p = POINT { x, y };
+                    ScreenToClient(win, &mut p);
+                    e.mouse = (
+                        (p.x as f32 / e.scale).floor() as i32,
+                        (p.y as f32 / e.scale).floor() as i32,
+                    );
                     if let Some(i) = e.expanded {
                         e.menu_scroll(i, (-delta * 3.).round() as isize);
-                    } else if e.mouse.0 < 190 {
-                        e.nav -= (delta * 55.) as i32;
+                    } else if e.page != ABOUT && e.mouse.0 >= SIDEBAR {
+                        e.scroll(-delta * (2 * e.row()) as f32);
                     } else {
-                        e.scroll(-delta * 84.);
+                        return Some(0);
                     }
                     SetTimer(win, 1, 16, None);
                 }
+                MOUSE_LEAVE => e.mouse = (-1, -1),
                 WM_CAPTURECHANGED => {
                     e.pressed = None;
                     e.mouse = (-1, -1);
@@ -2063,18 +2339,39 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                 WM_KILLFOCUS | WM_CANCELMODE | WM_RBUTTONDOWN => {
                     e.expanded = None;
                     e.pressed = None;
+                    if GetCapture() == win {
+                        ReleaseCapture();
+                    }
                 }
                 WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {
                     let (x, y) = xy(l);
-                    e.mouse = ((x as f32 / e.scale) as i32, (y as f32 / e.scale) as i32);
+                    let point = (
+                        (x as f32 / e.scale).floor() as i32,
+                        (y as f32 / e.scale).floor() as i32,
+                    );
+                    if msg == WM_MOUSEMOVE {
+                        TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: win,
+                            dwHoverTime: 0,
+                        });
+                        if point == e.mouse {
+                            return Some(0);
+                        }
+                    }
+                    let old = e.hover();
+                    e.mouse = point;
+                    if msg == WM_MOUSEMOVE && e.pressed.is_none() && old == e.hover() {
+                        return Some(0);
+                    }
                     if msg == WM_LBUTTONDOWN {
+                        e.target = e.offset;
                         e.pressed = e.hit();
                         SetCapture(win);
                     }
                     if e.pressed == Some(Hit::Scroll) {
-                        e.target = e.max as f32
-                            * ((e.mouse.1 - 86) as f32 / (e.h - 149).max(1) as f32).clamp(0., 1.);
-                        e.offset = e.target;
+                        e.drag_scroll(msg == WM_LBUTTONDOWN);
                     }
                     let touch = msg == WM_LBUTTONUP && crate::touch_message();
                     let pressed = if msg == WM_LBUTTONUP {
@@ -2108,7 +2405,10 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                     }
                 }
                 WM_KEYDOWN => {
-                    close = e.key(w);
+                    if matches!(w, 13 | 32) && l & (1 << 30) != 0 {
+                        return Some(0);
+                    }
+                    close = e.shortcut(w, GetKeyState(17) < 0, GetKeyState(16) < 0);
                     KillTimer(win, 1);
                 }
                 _ => return None,
@@ -2241,6 +2541,196 @@ pub(super) fn validate_layout(dc: HDC, folder: Option<&std::ffi::OsStr>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn output_refresh_invalidates_pressed_device_rows() {
+        let mut e = Editor::new(Prefs::default(), 7, 1.);
+        let row = Hit::Select(endpoint as usize, 1);
+        e.select(Hit::Expand(endpoint as usize));
+        e.hits.push((R(0, 0, 120, 30), row));
+        e.pressed = Some(row);
+        e.message = "正在刷新设备".into();
+        EDITOR.with(|cell| cell.replace(Some(e)));
+        enumerate_outputs(&Value::List(vec![Value::Map(vec![(
+            "name".into(),
+            Value::Str("replacement".into()),
+        )])]));
+        let e = EDITOR.with(|cell| cell.take().unwrap());
+        assert!(e.audio_dirty && e.message.is_empty());
+        assert_eq!(e.expanded, None);
+        assert_eq!(e.pressed, None);
+        assert!(!e.hits.iter().any(|(_, hit)| *hit == row));
+        assert_eq!(e.draft.choose(), "auto");
+        OUTPUTS.with(|v| v.borrow_mut().clear());
+    }
+    #[test]
+    fn command_rows_ignore_invalid_settings_but_keep_eq_power() {
+        for (i, field) in FIELDS.iter().enumerate() {
+            if field.options.len() == 1 {
+                let cfg = Prefs::parse(&format!("{}=1", field.key));
+                assert_eq!(cfg.0[i], usize::from(i == eq as usize), "{}", field.key);
+            }
+        }
+    }
+    #[test]
+    fn arrows_never_invoke_single_action_rows() {
+        let mut e = Editor::new(Prefs::default(), 7, 1.);
+        for key in [offset_ms, eq] {
+            e.focus = Some(key as usize);
+            for arrow in [37, 39] {
+                assert!(!e.key(arrow));
+                assert!(!e.equalize && e.number.is_none());
+            }
+        }
+        e.focus = Some(offset_ms as usize);
+        assert!(!e.key(13));
+        e.character('-');
+        e.character('8');
+        assert!(!e.key(13));
+        assert_eq!(e.draft.3, -8);
+        assert_eq!(e.applied.3, 0);
+        assert!(!e.key(32));
+        e.character('9');
+        assert!(!e.key(27));
+        assert_eq!(e.draft.3, -8);
+    }
+    #[test]
+    fn keyboard_search_returns_to_saved_category_and_scroll() {
+        let mut e = Editor::new(Prefs::default(), 7, 1.);
+        e.target = 212.;
+        assert!(!e.shortcut(70, true, false));
+        for ch in "video_zoom".chars() {
+            e.character(ch);
+        }
+        assert_eq!(e.visible(), vec![video_zoom as usize]);
+        assert!(!e.key(40));
+        assert_eq!(e.focus, Some(video_zoom as usize));
+        assert_eq!(e.query, "video_zoom");
+        assert!(!e.key(27));
+        assert_eq!((e.page, e.offset), (7, 212.));
+        assert!(e.query.is_empty());
+        assert!(e.key(27));
+    }
+    #[test]
+    fn binding_rows_are_reachable_in_both_directions() {
+        let mut e = Editor::new(Prefs::default(), 8, 1.);
+        e.h = MIN_HEIGHT;
+        e.shortcut(9, false, true);
+        assert_eq!(e.binding, Some(KEYS.len() - 1));
+        assert!(e.offset > 0.);
+        assert!(!e.key(13));
+        assert_eq!(e.record, e.binding);
+        e.key(27);
+        assert!(e.record.is_none());
+        assert_eq!(e.draft, e.applied);
+        e.key(9);
+        e.key(9);
+        assert_eq!(e.focus, Some(control as usize));
+        e.key(9);
+        assert_eq!(e.binding, Some(0));
+        e.key(32);
+        e.key(68);
+        assert_eq!(e.draft.remap(68), 32);
+        assert_eq!(e.draft.remap(32), 68);
+        assert_eq!(e.applied, Prefs::default());
+    }
+    #[test]
+    fn scrollbar_preserves_grab_and_reaches_both_limits() {
+        let mut e = Editor::new(Prefs::default(), 7, 1.5);
+        for h in [MIN_HEIGHT, HEIGHT, 940] {
+            e.h = h;
+            e.max = 1600;
+            for offset in [0., 385., 1600.] {
+                e.offset = offset;
+                let grip = e.scrollbar();
+                for dy in [0, grip.3 / 2, grip.3 - 1] {
+                    e.offset = offset;
+                    e.mouse = (grip.0, grip.1 + dy);
+                    e.drag_scroll(true);
+                    assert_eq!(offset, e.offset);
+                    e.mouse.1 = h - FOOT;
+                    e.drag_scroll(false);
+                    assert_eq!(e.offset, e.max as f32);
+                    e.mouse.1 = TOP;
+                    e.drag_scroll(false);
+                    assert_eq!(e.offset, 0.);
+                }
+            }
+        }
+    }
+    #[test]
+    fn compact_preferences_keep_visible_hits_inside_their_regions() {
+        // Exercise the actual paint/hit list in memory. No windows are created.
+        unsafe {
+            let mut token = 0;
+            assert_eq!(
+                GdiplusStartup(
+                    &mut token,
+                    &GdiplusStartupInput {
+                        GdiplusVersion: 1,
+                        ..Default::default()
+                    },
+                    null_mut()
+                ),
+                0
+            );
+            let dc = GetDC(null_mut());
+            assert!(!dc.is_null());
+            for scale in [1., 1.25, 1.5, 2.] {
+                skin::select(if scale == 1.25 || scale == 2. { 2 } else { 1 });
+                draw::set_font(if scale > 1. { 2 } else { 0 });
+                let mut e = Editor::new(Prefs::default(), 0, scale);
+                e.w = MIN_WIDTH;
+                e.h = MIN_HEIGHT;
+                let size = (
+                    (e.w as f32 * scale).round() as i32,
+                    (e.h as f32 * scale).round() as i32,
+                );
+                let canvas = Canvas::new(dc, size, scale);
+                for page in [0, 7, 8, 12] {
+                    e.select(Hit::Page(page));
+                    e.anim = false;
+                    e.target = 21.;
+                    e.paint(&canvas);
+                    assert_eq!(
+                        e.hits
+                            .iter()
+                            .filter(|(_, a)| matches!(a, Hit::Page(_)))
+                            .count(),
+                        PAGES.len()
+                    );
+                    for &(r, hit) in &e.hits {
+                        assert!(r.2 > 0 && r.3 > 0, "{hit:?}");
+                        assert_eq!(r.intersect(R(0, 0, e.w, e.h)), Some(r), "{hit:?}");
+                        if matches!(hit, Hit::Select(..) | Hit::Expand(_) | Hit::Bind(_)) {
+                            assert!(r.1 >= TOP && r.1 + r.3 <= e.h - FOOT, "{hit:?}");
+                        }
+                        if matches!(hit, Hit::Page(_)) {
+                            assert!(r.1 >= 82 && r.1 + r.3 <= e.h - 41);
+                        }
+                        e.mouse = r.mid();
+                        assert_eq!(e.hit(), Some(hit));
+                    }
+                    assert!(!e.hits.iter().any(|(_, h)| *h == Hit::Apply));
+                    assert!(e.hits.iter().any(|(_, h)| *h == Hit::Close));
+                    if let Some(out) = std::env::var_os("MPLAYER_TEST_FRAMES")
+                        && matches!(page, 0 | 7)
+                    {
+                        e.mouse = (-1, -1);
+                        e.target = 0.;
+                        e.paint(&canvas);
+                        canvas.save_frame(
+                            PathBuf::from(out)
+                                .join(format!("settings-min-{page}-{}x{}.bgr", size.0, size.1)),
+                        );
+                    }
+                }
+            }
+            draw::set_font(0);
+            skin::select(1);
+            ReleaseDC(null_mut(), dc);
+            GdiplusShutdown(token);
+        }
+    }
     proptest::proptest! {
         #[test]
         fn preference_replay_and_cancel(k in 0usize..10000,ms in -9999i32..9999,option in 0usize..4){

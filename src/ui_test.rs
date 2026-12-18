@@ -3613,6 +3613,59 @@ fn sidebar_wheel_targets_visible_controls() {
     assert!(failures.is_empty(), "Ctrl+wheel misrouted: {failures:?}");
 }
 
+#[test]
+#[ignore = "requires hidden Win32 window and the pinned libmpv DLL"]
+fn queue_bottom_wheel_and_note_safety() {
+    hidden_control_probe(|app| unsafe {
+        app.v.w = 1200;
+        app.v.h = 700;
+        app.v.scale = 1.;
+        app.v.panel = Panel::Queue;
+        app.v.reveal_current = true;
+        app.v.offset = 5;
+        app.v.mouse = (1100, 680);
+        assert!(app.v.sidebar().hit(app.v.mouse));
+        assert!(!app.v.viewport().hit(app.v.mouse));
+        let mut pt = POINT { x: 1100, y: 680 };
+        ClientToScreen(app.win, &mut pt);
+        let at = ((pt.y as isize) << 16) | (pt.x as u16 as isize);
+        app.event(WM_MOUSEWHEEL, 120 << 16, at);
+        assert!(!app.v.reveal_current && app.v.offset < 5);
+        app.session.notes.remember = false;
+        app.session.notes.update(100, "keep this draft").unwrap();
+        assert!(app.session.notes.dirty());
+        for a in [Open, Folder, Stop, Quit, Close] {
+            assert!(app.leaves_media(a), "{a:?}");
+        }
+        for a in [
+            Tab(Panel::Notes),
+            WriteNotes,
+            Reload,
+            BackFrame,
+            Play,
+            Next,
+            Pick(100),
+        ] {
+            assert!(!app.leaves_media(a), "{a:?}");
+        }
+        app.dispatch_action(Tab(Panel::Queue));
+        assert_eq!(app.v.panel, Panel::Queue);
+        assert!(app.session.notes.dirty());
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("samples");
+        let a = dir.join("h264-aac.mp4");
+        let b = dir.join("alpha-4444.mov");
+        app.session.queue = pvplayer::app::play_queue::PlayQueue::single(a.clone());
+        let generation = app.session.generation;
+        assert_eq!(app.session.enqueue(vec![b.clone()]), 1);
+        app.qc.issue_at(b);
+        app.action(GoQc(0));
+        assert_eq!(app.session.queue.current(), Some(a.as_path()));
+        assert_eq!(app.session.generation, generation);
+        assert!(app.session.notes.dirty());
+        assert_eq!(app.session.notice.as_deref(), Some("请先保存当前批注"));
+    });
+}
+
 /// Holding a toggle key must not undo the first press on auto-repeat.
 #[test]
 #[ignore = "requires hidden Win32 window and the pinned libmpv DLL"]

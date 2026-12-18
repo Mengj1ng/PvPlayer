@@ -301,6 +301,11 @@ pub fn request_id(base: u64, serial: u64) -> u64 {
     base | (serial & (SEEK_BASE - 1))
 }
 
+enum Pending {
+    Open(usize),
+    ReloadImages,
+}
+
 pub struct Session {
     pub seq: Option<crate::sequence::Sequence>,
     pub scan: Option<crate::sequence::IndexJob>,
@@ -350,7 +355,7 @@ pub struct Session {
     pub loading: bool,
     pub error: String,
     pub title: String,
-    pending: Option<usize>,
+    pending: Option<Pending>,
     pending_sub: Vec<PathBuf>,
     pub notice: Option<String>,
     // Delay frame commands until mpv actually presents the sought frame.
@@ -712,7 +717,7 @@ impl Session {
     pub fn enqueue(&mut self, paths: Vec<PathBuf>) -> usize {
         let batch = self.batch(paths);
         let added = self.queue.append(batch);
-        if added > 0 && !self.ready && !self.loading {
+        if added > 0 && !self.ready && !self.loading && !self.notes.dirty() {
             self.start(self.queue.len() - added);
         }
         self.notice = Some(if added == 0 {
@@ -811,10 +816,19 @@ impl Session {
             self.queue_revision = self.queue_revision.wrapping_add(1);
             self.queue.len() - 1
         };
+        // A later colour or rate change must reopen this exact still, even
+        // when it belongs to a numbered sequence in the same folder.
+        self.image_mode = 1;
         self.start_item(index);
         true
     }
     pub fn restart_images(&mut self, mode: u8) {
+        if self.loading && self.scan.is_none() {
+            // Coalesce preference changes while mpv finishes loading. A
+            // pending explicit open always takes priority over this reload.
+            self.pending.get_or_insert(Pending::ReloadImages);
+            return;
+        }
         self.photos = None;
         self.image_mode = mode;
         self.start_item(self.queue.cursor())
@@ -829,9 +843,10 @@ impl Session {
             return;
         }
         if self.loading && self.scan.is_none() {
-            self.pending = Some(index);
+            self.pending = Some(Pending::Open(index));
             return;
         }
+        self.pending = None;
         self.scan = None;
         self.ts_retry = false;
         self.ts_resume = None;
@@ -854,7 +869,6 @@ impl Session {
         self.monitor.reset_source(&self.m);
         self.scopes.reset();
         self.health = Default::default();
-        self.notes.reset();
         self.st.tc.clear();
         self.st.tracks.clear();
         self.loading = true;
@@ -1197,8 +1211,14 @@ impl Session {
             self.step(back);
         }
         if !self.loading {
-            if let Some(n) = self.pending.take() {
-                self.start(n)
+            if let Some(next) = self.pending.take() {
+                match next {
+                    Pending::Open(n) => self.start(n),
+                    Pending::ReloadImages if self.ready && !self.settled() => {
+                        self.pending = Some(next)
+                    }
+                    Pending::ReloadImages => self.reload_sequence(),
+                }
             } else if self.photo_pending() {
                 changed |= self.advance_photo();
             } else if self.ready
@@ -1207,6 +1227,7 @@ impl Session {
                 && self.st.eof
                 && self.continue_playing
                 && !self.repeat
+                && !self.notes.dirty()
                 && self.queue.next_path().is_some()
             {
                 self.start(self.queue.cursor() + 1);

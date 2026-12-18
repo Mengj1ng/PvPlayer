@@ -120,7 +120,10 @@ pub struct Notebook {
     pub items: Vec<Note>,
     pub remember: bool,
     pub start: Option<u64>,
+    media: Option<PathBuf>,
     store: Option<PathBuf>,
+    saved: Vec<Note>,
+    modified: bool,
     undo: Vec<Change>,
     redo: Vec<Change>,
 }
@@ -290,6 +293,7 @@ impl Notebook {
             self.items.sort_by_key(|n| n.frame);
             if let Err(e) = self.save() {
                 self.items.retain(|n| occupied.contains(&n.frame));
+                self.modified = self.items != self.saved;
                 return Err(e);
             }
             self.redo.clear();
@@ -299,27 +303,72 @@ impl Notebook {
     }
 
     pub fn bind(&mut self, file: &Path) -> io::Result<()> {
-        self.store = None;
-        let path = note_path(file)?;
+        // The queue may already point to a different file by the time a
+        // sequence is reindexed. Only carry edits and history for this path.
+        let same = self.media.as_deref() == Some(file);
+        let keep = same && self.dirty();
+        if keep && self.store.is_some() {
+            return Ok(());
+        }
+        let path = note_path(file);
+        let same_store = same && path.as_ref().is_ok_and(|p| self.store.as_ref() == Some(p));
+        if !keep && !same_store {
+            self.reset();
+            self.media = Some(file.to_owned());
+        }
+        let path = path?;
         let data = match fs::read_to_string(&path) {
             Ok(s) => s,
             Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(e),
         };
         self.store = Some(path);
-        let mut occupied: std::collections::HashSet<_> =
-            self.items.iter().map(|n| n.frame).collect();
-        for note in data.lines().filter_map(Note::parse) {
-            if occupied.insert(note.frame) {
-                self.items.push(note);
+        let mut frames = std::collections::HashSet::new();
+        let mut saved: Vec<_> = data
+            .lines()
+            .filter_map(Note::parse)
+            .filter(|note| frames.insert(note.frame))
+            .collect();
+        saved.sort_by_key(|n| n.frame);
+        if same_store {
+            if self.saved == saved {
+                return Ok(());
             }
+            // Another window saved new notes. Its edits are not part of
+            // the undo stack from the previously loaded snapshot.
+            self.start = None;
+            self.undo.clear();
+            self.redo.clear();
         }
-        self.items.sort_by_key(|n| n.frame);
+        self.saved = saved;
+        if keep {
+            // A failed first bind can succeed on retry. Merge any edits
+            // made in the meantime without treating them as persisted.
+            let occupied: std::collections::HashSet<_> =
+                self.items.iter().map(|n| n.frame).collect();
+            self.items.extend(
+                self.saved
+                    .iter()
+                    .filter(|n| !occupied.contains(&n.frame))
+                    .cloned(),
+            );
+            self.items.sort_by_key(|n| n.frame);
+            self.modified = self.items != self.saved;
+        } else {
+            self.items.clone_from(&self.saved);
+        }
         Ok(())
+    }
+    // Called on the playback clock. Compare snapshots only when editing.
+    pub fn dirty(&self) -> bool {
+        self.modified
     }
     pub fn reset(&mut self) {
         self.items.clear();
+        self.saved.clear();
+        self.modified = false;
         self.start = None;
+        self.media = None;
         self.store = None;
         self.redo.clear();
         self.undo.clear();
@@ -460,10 +509,23 @@ impl Notebook {
         };
         Some((i, self.items[i].frame))
     }
-    pub fn save(&self) -> io::Result<()> {
-        if self.remember { self.manual() } else { Ok(()) }
+    pub fn save(&mut self) -> io::Result<()> {
+        if self.remember {
+            return self.manual();
+        }
+        self.modified = self.items != self.saved;
+        Ok(())
     }
-    pub fn manual(&self) -> io::Result<()> {
+    pub fn manual(&mut self) -> io::Result<()> {
+        if let Err(e) = self.write_store() {
+            self.modified = self.items != self.saved;
+            return Err(e);
+        }
+        self.saved.clone_from(&self.items);
+        self.modified = false;
+        Ok(())
+    }
+    fn write_store(&self) -> io::Result<()> {
         let path = self.store.as_ref().ok_or(io::ErrorKind::NotFound)?;
         fs::create_dir_all(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
         let mut next = Vec::new();
@@ -492,6 +554,7 @@ impl Notebook {
         let old = std::mem::replace(&mut self.items, next);
         if let Err(e) = self.manual() {
             self.items = old;
+            self.modified = self.items != self.saved;
             return Err(e);
         }
         self.start = None;
@@ -574,6 +637,79 @@ impl Notebook {
         out
     }
 }
+#[test]
+fn sequence_rebind_preserves_edits_and_history_for_the_same_path_only() {
+    let dir = std::env::temp_dir().join(format!("pv-rebind-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("shot.001.exr");
+    let b = dir.join("shot.002.exr");
+    fs::write(&a, a.to_string_lossy().as_bytes()).unwrap();
+    fs::write(&b, b.to_string_lossy().as_bytes()).unwrap();
+    let mut book = Notebook::default();
+    book.bind(&a).unwrap();
+    book.mark(11, Region([0, 0, 20, 30]), "edge").unwrap();
+    book.bind(&a).unwrap();
+    assert!(book.dirty() && book.can(false));
+    assert_eq!(book.items[0].marks.len(), 1);
+    book.history(11, false).unwrap();
+    assert!(!book.dirty());
+    book.bind(&a).unwrap();
+    book.history(11, true).unwrap();
+    assert!(book.dirty());
+    book.manual().unwrap();
+    assert!(!book.dirty());
+    book.remove(11, None).unwrap();
+    book.bind(&a).unwrap();
+    assert!(book.dirty() && book.items.is_empty());
+    book.history(11, false).unwrap();
+    assert!(!book.dirty());
+    book.update(11, "unsaved").unwrap();
+    book.bind(&b).unwrap();
+    assert!(!book.dirty() && !book.can(false) && book.items.is_empty());
+    book.bind(&a).unwrap();
+    assert_eq!(book.items[0].text, "edge");
+    let store = book.store.clone().unwrap();
+    book.manual().unwrap();
+    assert!(!store.with_extension("prev1").exists());
+    fs::write(&store, "12\tother window\n").unwrap();
+    book.bind(&a).unwrap();
+    assert_eq!(book.items[0].text, "other window");
+    assert!(!book.dirty() && !book.can(false));
+    fs::write(&a, b.to_string_lossy().as_bytes()).unwrap();
+    book.bind(&a).unwrap();
+    assert!(book.items.is_empty());
+    fs::remove_file(store).unwrap();
+    fs::remove_file(a).unwrap();
+    fs::remove_file(b).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn sequence_rebind_retries_failed_autosaves_without_losing_changes() {
+    let file = std::env::temp_dir().join(format!("pv-bind-retry-{}.exr", std::process::id()));
+    let mut book = Notebook {
+        remember: true,
+        ..Default::default()
+    };
+    assert!(book.bind(&file).is_err());
+    assert!(book.update(0, "keep me").is_err());
+    assert!(book.dirty());
+    assert!(book.bind(&file).is_err());
+    fs::write(&file, file.to_string_lossy().as_bytes()).unwrap();
+    book.bind(&file).unwrap();
+    assert!(book.dirty());
+    assert_eq!(book.items[0].text, "keep me");
+    book.manual().unwrap();
+    assert!(!book.dirty());
+    let store = book.store.replace(file.clone().join("denied")).unwrap();
+    assert!(book.remove(0, None).is_err());
+    assert!(book.dirty() && book.items.is_empty());
+    book.reset();
+    assert!(!book.dirty());
+    fs::remove_file(store).unwrap();
+    fs::remove_file(file).unwrap();
+}
+
 #[test]
 fn moved_media_and_csv() {
     let root = std::env::temp_dir().join(format!("PvPlayerTest-{}", std::process::id()));

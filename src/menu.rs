@@ -302,6 +302,11 @@ pub fn review(app: &App) -> Vec<Item> {
         ]);
     }
     qc.push(cmd("测量最近音峰与当前帧的间隔", SyncPeak));
+    qc.push(sep());
+    if s.ready || std::sync::Arc::strong_count(&app.creator.checking) > 1 {
+        qc.push(delivery_check(app));
+    }
+    qc.push(cmd("编辑交付标准…", Create(creator::Op::EditDelivery)));
     let mut notes = vec![
         cmd("批注面板\tCtrl+N", NotesPanel).mark(app.v.panel == Panel::Notes),
         cmd(
@@ -458,6 +463,20 @@ pub fn bookmarks(s: &Session) -> Vec<Item> {
         out.push(cmd(format!("{}   {}", i + 1, name), Chapter(i)));
     }
     out
+}
+fn delivery_check(app: &App) -> Item {
+    let label = if std::sync::Arc::strong_count(&app.creator.checking) > 1 {
+        "取消交付检查"
+    } else if let Some(seq) = &app.session.seq {
+        if seq.files.len() == 1 {
+            "检查当前图片并导出报告…"
+        } else {
+            "序列像素检查…"
+        }
+    } else {
+        "检查列表并导出交付报告…"
+    };
+    cmd(label, Create(creator::Op::Inspect))
 }
 fn creator_tools(app: &App) -> Item {
     use creator::Op::*;
@@ -650,16 +669,7 @@ fn creator_tools(app: &App) -> Item {
                 out.push(make("A/B 并排截图…", Export(Pair)))
             }
             items.push(group("导出当前帧", out));
-            items.push(make(
-                if std::sync::Arc::strong_count(&app.creator.checking) > 1 {
-                    "取消交付检查"
-                } else if s.seq.is_some() {
-                    "序列像素检查…"
-                } else {
-                    "按当前规格检查列表…"
-                },
-                Inspect,
-            ));
+            items.push(delivery_check(app));
         }
     }
     let mut entries = vec![];

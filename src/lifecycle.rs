@@ -61,6 +61,44 @@ pub struct Lifetime {
     stamp: Option<(u64, SystemTime)>,
     change: Option<(u64, SystemTime)>,
 }
+impl Lifetime {
+    fn resume_position(
+        &mut self,
+        hash: u64,
+        explicit_frame: bool,
+        saved: impl FnOnce() -> Option<(f64, bool)>,
+    ) -> Option<(f64, bool)> {
+        let pending = self.pending.take();
+        if explicit_frame {
+            return None;
+        }
+        if let Some((id, t, paused)) = pending
+            && id == hash
+        {
+            return Some((t, paused));
+        }
+        if self.tick.is_none() { saved() } else { None }
+    }
+}
+#[test]
+fn explicit_sequence_frame_beats_resume_seconds() {
+    let mut life = Lifetime {
+        pending: Some((7, 3., true)),
+        ..Default::default()
+    };
+    assert_eq!(life.resume_position(7, true, || panic!()), None);
+    assert_eq!(
+        life.resume_position(7, false, || Some((1., false))),
+        Some((1., false))
+    );
+    life.pending = Some((7, 4., true));
+    assert_eq!(
+        life.resume_position(7, false, || panic!()),
+        Some((4., true))
+    );
+    life.tick = Some(Instant::now());
+    assert_eq!(life.resume_position(7, false, || panic!()), None);
+}
 fn path(name: &str) -> Option<PathBuf> {
     Some(std::env::current_exe().ok()?.with_file_name(name))
 }
@@ -131,7 +169,7 @@ impl App {
         }
     }
     pub fn close_window(&mut self) {
-        if self.prefs[prefs::warm] == 0 {
+        if self.creator.preview || self.prefs[prefs::warm] == 0 {
             unsafe {
                 PostQuitMessage(0);
             }
@@ -284,7 +322,7 @@ impl App {
                 DestroyMenu(menu);
                 match choice {
                     1 => self.wake_window(),
-                    2 => PostQuitMessage(0),
+                    2 => self.action(Quit),
                     _ => {}
                 }
             }
@@ -299,7 +337,11 @@ impl App {
         }
     }
     fn save_layout(&self) {
-        if cfg!(test) || !self.prefs.flag(prefs::remember_layout) || self.v.full {
+        if cfg!(test)
+            || self.creator.preview
+            || !self.prefs.flag(prefs::remember_layout)
+            || self.v.full
+        {
             return;
         }
         let Some(file) = path("pv-layout.ini") else {
@@ -329,7 +371,7 @@ impl App {
         let _ = fs::write(file, lines);
     }
     pub fn restore_layout(&mut self) {
-        if cfg!(test) || !self.prefs.flag(prefs::remember_layout) {
+        if cfg!(test) || self.creator.preview || !self.prefs.flag(prefs::remember_layout) {
             return;
         }
         let Some(txt) = path("pv-layout.ini").and_then(|p| fs::read_to_string(p).ok()) else {
@@ -379,13 +421,14 @@ impl App {
         }
         self.layout();
     }
-    fn record(&self) {
-        if cfg!(test) || !self.prefs.flag(prefs::resume_file) {
-            return;
-        }
-        let Some((hash, t)) = self.life.playing else {
+    fn record(&mut self) {
+        // A sleeping window must not publish its old position again on wake.
+        let Some((hash, t)) = self.life.playing.take() else {
             return;
         };
+        if cfg!(test) || self.creator.preview || !self.prefs.flag(prefs::resume_file) {
+            return;
+        }
         if let Some(file) = path("pv-progress.ini") {
             let old = fs::read_to_string(&file).unwrap_or_default();
             let id = format!("{hash:x} ");
@@ -402,7 +445,7 @@ impl App {
         }
     }
     pub fn watch(&mut self) {
-        if cfg!(test) || self.life.idle.is_some() {
+        if cfg!(test) || self.creator.preview || self.life.idle.is_some() {
             return;
         }
         let resume = self.prefs.flag(prefs::resume_file);
@@ -411,32 +454,34 @@ impl App {
             self.life.playing = None;
             return;
         }
-        let s = &self.session;
-        if self.life.generation != s.generation {
+        if self.life.generation != self.session.generation {
             self.record();
-            self.life.playing = None;
             self.life.stamp = None;
             self.life.change = None;
-            self.life.generation = s.generation;
+            self.life.generation = self.session.generation;
             self.life.tick = None;
         }
+        let s = &self.session;
         let Some(p) = s.queue.current() else { return };
         if !s.ready || s.single_image() || s.scrubbing || !s.settled() || s.st.dur <= 0. {
             return;
         }
         let hash = key(p);
-        if self.life.tick.is_none() && resume && self.life.pending.is_none() {
+        let explicit = s.seq.as_ref().is_some_and(|seq| seq.explicit_frame);
+        let position = self.life.resume_position(hash, explicit, || {
+            if !resume {
+                return None;
+            }
             let id = format!("{hash:x} ");
-            self.life.pending = path("pv-progress.ini")
+            path("pv-progress.ini")
                 .and_then(|p| fs::read_to_string(p).ok())
                 .and_then(|txt| {
                     txt.lines()
                         .find_map(|r| r.strip_prefix(&id)?.parse::<f64>().ok())
                 })
-                .map(|t| (hash, t, s.st.pause));
-        }
-        if let Some((id, t, paused)) = self.life.pending.take()
-            && id == hash
+                .map(|t| (t, s.st.pause))
+        });
+        if let Some((t, paused)) = position
             && t.is_finite()
             && t >= 0.
         {
@@ -464,7 +509,8 @@ impl App {
         self.life.tick = Some(Instant::now());
         if !follow
             || s.seq.is_some()
-            || !s.notes.remember && !s.notes.items.is_empty()
+            || self.input.is_some()
+            || s.notes.dirty()
             || self.compare.is_some()
             || p.to_string_lossy().starts_with('\\')
         {

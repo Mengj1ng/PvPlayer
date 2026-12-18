@@ -29,6 +29,7 @@ pub enum Op {
     Cut(usize),
     Export(crate::deliver::Kind),
     Inspect,
+    EditDelivery,
     Scope(u8),
     Back(u32),
 }
@@ -291,7 +292,7 @@ impl App {
                 );
             }
         }
-        if !s.ready || s.scrubbing || !s.settled() {
+        if !s.ready || s.scrubbing || !s.settled() || self.input.is_some() {
             return false;
         }
         if let Some(job) = w.depth.take() {
@@ -346,7 +347,7 @@ impl App {
         if watch == 0
             || s.image_mode == 1
             || s.seq.is_none()
-            || !s.notes.remember && !s.notes.items.is_empty()
+            || s.notes.dirty()
             || unsafe { IsIconic(self.win) != 0 }
         {
             return false;
@@ -385,7 +386,7 @@ impl App {
             seek_entry(s, &r);
             return;
         }
-        if !s.notes.remember && !s.notes.items.is_empty() {
+        if s.notes.dirty() {
             s.notice = Some("请先保存当前批注".into());
             return;
         }
@@ -478,7 +479,7 @@ impl App {
                 })
             }
             Images(n) if s.ready && s.seq.is_some() => {
-                if !s.notes.remember && !s.notes.items.is_empty() {
+                if s.notes.dirty() {
                     s.notice = Some("请先保存当前批注".into());
                     return;
                 }
@@ -650,6 +651,7 @@ impl App {
             Export(kind) => self.deliver(kind),
             Plane(n) => self.plane(n),
             Inspect => self.inspect_assets(),
+            EditDelivery => self.edit_delivery_profile(),
             Scope(n) => {
                 self.creator.scope = n;
                 s.scopes.frozen = false;

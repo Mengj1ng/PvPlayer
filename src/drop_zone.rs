@@ -269,6 +269,15 @@ impl App {
         } else if edge {
             self.compare_file(paths[0].clone())
         } else {
+            self.end_input(true);
+            if self.session.notes.dirty()
+                && paths
+                    .iter()
+                    .any(|p| !pvplayer::app::media_ext::is_subtitle(p))
+            {
+                self.session.notice = Some("请先保存当前批注".into());
+                return;
+            }
             self.session.open(paths);
         }
     }

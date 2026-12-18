@@ -1,4 +1,4 @@
-//! User initiated, local-only exports and delivery checks. No shell, no in-place edits.
+//! User-initiated local exports and delivery checks. Never edit source media.
 use super::*;
 use std::{
     fs,
@@ -23,7 +23,7 @@ struct Request {
     file: PathBuf,
     start: f64,
     duration: f64,
-    pair: Option<(PathBuf, f64)>,
+    pair: Option<(PathBuf, f64, Option<layers::Pass>)>,
     pass: Option<layers::Pass>,
 }
 fn checked(c: &mut Command) -> io::Result<()> {
@@ -100,29 +100,103 @@ fn publish(path: &Path, write: impl FnOnce(&Path) -> io::Result<()>) -> io::Resu
     }
     out
 }
+fn layer_input(path: &Path, pass: &layers::Pass) -> io::Result<(Command, Vec<u8>)> {
+    let frame = layers::FloatFrame::read(path, Some(pass))
+        .ok_or_else(|| io::Error::other("无法读取所选 EXR 图层"))?;
+    let mut c = direct()?;
+    c.args([
+        "-f",
+        "rawvideo",
+        "-video_size",
+        &format!("{}x{}", frame.width, frame.height),
+        "-pixel_format",
+        if frame.data.len() == frame.width * frame.height * 16 {
+            "gbrapf32le"
+        } else {
+            "gbrpf32le"
+        },
+        "-i",
+        "pipe:0",
+    ]);
+    Ok((c, frame.data))
+}
+
+// Materialize at most one set of float planes at a time. Only two small
+// scaled RGB panels survive until composition. Do not seek a still by the
+// sequence timestamp or fall through to a single-frame EXR export.
+fn pair_panel(path: &Path, pos: f64, pass: Option<&layers::Pass>) -> io::Result<Vec<u8>> {
+    let (mut decoder, raw) = if let Some(p) = pass {
+        let (cmd, bytes) = layer_input(path, p)?;
+        (cmd, Some(bytes))
+    } else {
+        (studio::decoder(path, "2", pos)?, None)
+    };
+    decoder.args(["-vf", "scale=960:540:force_original_aspect_ratio=decrease,pad=960:540:(ow-iw)/2:(oh-ih)/2,setsar=1",
+        "-frames:v", "1", "-an", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]).stdout(Stdio::piped());
+    let panel = if let Some(data) = raw {
+        let mut child = decoder.stdin(Stdio::piped()).spawn()?;
+        let result = child.stdin.take().unwrap().write_all(&data);
+        let panel = child.wait_with_output()?;
+        result?;
+        panel
+    } else {
+        decoder.output()?
+    };
+    if !panel.status.success() || panel.stdout.len() != 960 * 540 * 3 {
+        return Err(io::Error::other("无法读取对比帧"));
+    }
+    Ok(panel.stdout)
+}
 impl Request {
-    fn encode(self, out: &Path) -> io::Result<()> {
+    fn encode(mut self, out: &Path) -> io::Result<()> {
+        if self.kind == Pair {
+            let (other, pos, pass) = self.pair.take().ok_or(io::ErrorKind::InvalidInput)?;
+            if self.pass.is_none() && pass.is_none() {
+                let mut c = studio::decoder(&self.file, "2", self.start)?;
+                if pos > 0. {
+                    c.args(["-ss", &pos.to_string()]);
+                }
+                c.args(["-protocol_whitelist","file,pipe","-i"]).arg(other).args(["-filter_complex","[0:v]scale=960:540:force_original_aspect_ratio=decrease,pad=960:540:(ow-iw)/2:(oh-ih)/2,setsar=1[a];[1:v]scale=960:540:force_original_aspect_ratio=decrease,pad=960:540:(ow-iw)/2:(oh-ih)/2,setsar=1[b];[a][b]hstack=inputs=2","-frames:v","1","-an","-update","1"]);
+                return checked(c.arg("-n").arg(out));
+            }
+            let a = pair_panel(&self.file, self.start, self.pass.as_ref())?;
+            let b = pair_panel(&other, pos, pass.as_ref())?;
+            let mut child = direct()?
+                .args([
+                    "-f",
+                    "rawvideo",
+                    "-video_size",
+                    "960x540",
+                    "-pixel_format",
+                    "rgb24",
+                    "-i",
+                    "pipe:0",
+                    "-vf",
+                    "tile=2x1:nb_frames=2",
+                    "-frames:v",
+                    "1",
+                    "-an",
+                    "-update",
+                    "1",
+                    "-n",
+                ])
+                .arg(out)
+                .stdin(Stdio::piped())
+                .spawn()?;
+            let result = {
+                let mut input = child.stdin.take().unwrap();
+                input.write_all(&a).and_then(|()| input.write_all(&b))
+            };
+            if !child.wait()?.success() {
+                return Err(io::Error::other("对比帧合成失败"));
+            }
+            return result;
+        }
         if let Some(pass) = &self.pass {
-            let frame = layers::FloatFrame::read(&self.file, Some(pass))
-                .ok_or_else(|| io::Error::other("无法读取所选 EXR 图层"))?;
-            let mut c = direct()?;
-            c.args([
-                "-f",
-                "rawvideo",
-                "-video_size",
-                &format!("{}x{}", frame.width, frame.height),
-                "-pixel_format",
-                if frame.data.len() == frame.width * frame.height * 16 {
-                    "gbrapf32le"
-                } else {
-                    "gbrpf32le"
-                },
-                "-i",
-                "pipe:0",
-            ]);
+            let (mut c, data) = layer_input(&self.file, pass)?;
             still_options(self.kind, &mut c);
             let mut child = c.arg("-n").arg(out).stdin(Stdio::piped()).spawn()?;
-            let r = child.stdin.take().unwrap().write_all(&frame.data);
+            let r = child.stdin.take().unwrap().write_all(&data);
             if !child.wait()?.success() {
                 return Err(io::Error::other("图层转换失败"));
             }
@@ -154,10 +228,6 @@ impl Request {
                     ]);
                 }
             }
-            Pair => {
-                let (other, t) = self.pair.ok_or(io::ErrorKind::InvalidInput)?;
-                c.args(["-ss",&t.to_string(),"-protocol_whitelist","file,pipe","-i"]).arg(other).args(["-filter_complex","[0:v]scale=960:540:force_original_aspect_ratio=decrease,pad=960:540:(ow-iw)/2:(oh-ih)/2,setsar=1[a];[1:v]scale=960:540:force_original_aspect_ratio=decrease,pad=960:540:(ow-iw)/2:(oh-ih)/2,setsar=1[b];[a][b]hstack=inputs=2","-frames:v","1","-an","-update","1"]);
-            }
             Sheet => {
                 c.args(["-vf",&format!("fps=fps={:.9}:round=up,scale=384:216:force_original_aspect_ratio=decrease,pad=384:216:(ow-iw)/2:(oh-ih)/2,tile=4x4:padding=4:margin=4:color=0x12151a",16./self.duration.max(0.04)),"-frames:v","1","-an","-update","1"]);
             }
@@ -167,138 +237,167 @@ impl Request {
     }
 }
 
+#[cfg(test)]
+mod checks;
+mod measure;
+mod report;
+mod spec;
+
 #[derive(Default)]
-struct Counts {
-    bad: usize,
-    residue: usize,
-    semi: usize,
-    low: usize,
-    high: usize,
+struct Audit {
+    facts: spec::Facts,
+    raw: String,
+    notes: Vec<String>,
+    review: Vec<String>,
+    fail: Vec<String>,
 }
-impl Counts {
-    fn pixel(&mut self, c: [f32; 4]) {
-        if c.iter().any(|v| !v.is_finite()) {
-            self.bad += 1;
-            return;
+
+struct Batch {
+    paths: Vec<PathBuf>,
+    reference: PathBuf,
+    fps: Option<f64>,
+    gaps: usize,
+    pass: Option<layers::Pass>,
+}
+
+// The sequence matcher uses the final run of digits in the stem. Do not
+// mistake a repeated hold frame for another source file.
+fn frame_number(path: &Path) -> Option<u64> {
+    let stem = path.file_stem()?.to_str()?;
+    let end = stem.rfind(|c: char| c.is_ascii_digit())? + 1;
+    let start = stem[..end]
+        .trim_end_matches(|c: char| c.is_ascii_digit())
+        .len();
+    stem[start..end].parse().ok()
+}
+
+impl Batch {
+    fn run(
+        &mut self,
+        out: &Path,
+        html: bool,
+        standard: &spec::Standard,
+        stop: &AtomicBool,
+        notify: impl Fn(String),
+    ) -> io::Result<report::Totals> {
+        if self.fps.is_some() {
+            self.paths.dedup()
         }
-        self.semi += usize::from(c[3] > 0. && c[3] < 1.);
-        self.residue += usize::from(c[3] == 0. && c[..3].iter().any(|v| v.abs() > 0.00001));
-        self.low += usize::from(c[..3].iter().any(|&v| v < 0.));
-        self.high += usize::from(c[..3].iter().any(|&v| v > 1.));
+        let mut stamp = Instant::now();
+        let n = self.paths.len();
+        let mut tick = |i: usize, time: Option<f64>| -> io::Result<()> {
+            if stop.load(Ordering::Acquire) {
+                return Err(io::Error::other("交付检查已取消"));
+            }
+            if stamp.elapsed().as_secs() >= 2 {
+                stamp = Instant::now();
+                let at = time.map_or_else(String::new, |t| format!(" · {}", engine::clock(t)));
+                notify(format!("交付检查  {i} / {n}{at}"));
+            }
+            Ok(())
+        };
+        tick(1, None)?;
+        // Fail on an unwritable destination before decoding a long reference.
+        let writer = io::BufWriter::new(fs::File::create_new(out)?);
+        let mut info = Vec::new();
+        if let Some(fps) = self.fps {
+            info.push(format!(
+                "序列 {n} 个源文件 · {fps:.3} fps · 缺帧 {} · 重复占位帧仅检查一次",
+                self.gaps
+            ));
+        }
+        let mut baseline = standard.reference.then(|| {
+            info.push(format!(
+                "参考素材 · {}",
+                report::name(&self.reference, html)
+            ));
+            measure::inspect(&self.reference, self.fps, self.pass.as_ref(), &mut |time| {
+                tick(1, time)
+            })
+        });
+        tick(1, None)?;
+        let mut reference = baseline
+            .as_ref()
+            .map(|x| x.facts.clone())
+            .unwrap_or_default();
+        let missing = standard.reference
+            && !reference.contains_key(&spec::Metric::Width)
+            && !reference.contains_key(&spec::Metric::Audio);
+        if missing {
+            reference.clear();
+            info.push("参考素材无法读取，已跳过参考比较".into())
+        }
+        let mut report = report::Report::start(writer, html, &info, standard.targets())?;
+        let empty = spec::Facts::new();
+        let mut done = usize::from(baseline.is_some());
+        for (index, path) in self.paths.iter().enumerate() {
+            tick((done + 1).min(n), None)?;
+            let mut audit = if path == &self.reference {
+                baseline.take()
+            } else {
+                None
+            }
+            .unwrap_or_else(|| {
+                done += 1;
+                measure::inspect(path, self.fps, self.pass.as_ref(), &mut |time| {
+                    tick(done, time)
+                })
+            });
+            tick(done, None)?;
+            if missing {
+                audit.review.push("未能核验参考规格".into())
+            }
+            standard.check(&reference, &mut audit);
+            if self.gaps > 0
+                && index > 0
+                && let Some((a, b)) = frame_number(&self.paths[index - 1]).zip(frame_number(path))
+                && b.saturating_sub(a) > 1
+            {
+                audit.review.push(format!(
+                    "此前缺帧 · #{} 至 #{}，共 {} 帧",
+                    a + 1,
+                    b - 1,
+                    b - a - 1
+                ))
+            }
+            let comparison = if path == &self.reference {
+                &empty
+            } else {
+                &reference
+            };
+            report.entry(path, index + 1, &audit, comparison)?;
+        }
+        let totals = report.finish()?;
+        tick(done, None)?;
+        Ok(totals)
     }
 }
-fn pixels(path: &Path, pass: Option<&layers::Pass>) -> String {
-    let mut counts = Counts::default();
-    let mut size = String::new();
-    if path
-        .extension()
-        .is_some_and(|v| v.eq_ignore_ascii_case("exr"))
+
+fn edit_profile(win: HWND) -> io::Result<()> {
+    let path = spec::profile_path().ok_or(io::ErrorKind::NotFound)?;
+    fs::create_dir_all(path.parent().unwrap())?;
+    match fs::File::create_new(&path) {
+        Ok(mut f) => f.write_all(spec::TEMPLATE.replace('\n', "\r\n").as_bytes())?,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+        Err(e) => return Err(e),
+    }
+    if unsafe {
+        ShellExecuteW(
+            win,
+            wide("open").as_ptr(),
+            wide(path.as_os_str()).as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    } as usize
+        <= 32
     {
-        if let Some(frame) = layers::FloatFrame::read(path, pass) {
-            size = format!("{}×{} EXR", frame.width, frame.height);
-            for y in 0..frame.height {
-                for x in 0..frame.width {
-                    counts.pixel(frame.rgba(x, y))
-                }
-            }
-        }
-    } else if let Some(frame) = inspect::source(path, 0.) {
-        size = format!("{}×{} 8 bit", frame.w, frame.h);
-        for y in 0..frame.h {
-            for x in 0..frame.w {
-                counts.pixel(frame.at(x, y).map(|i| i as f32 / 255.))
-            }
-        }
+        return Err(io::Error::other(path.display().to_string()));
     }
-    if size.is_empty() {
-        return "未读到像素".into();
-    }
-    format!(
-        "{size} · 非有限值 {} · 负值 {} · 超过 1 {} · 半透明 {} · 透明区 RGB 残留 {}",
-        counts.bad, counts.low, counts.high, counts.semi, counts.residue
-    )
+    Ok(())
 }
-fn metadata(path: &Path) -> io::Result<String> {
-    let output=Command::new(studio::ffmpeg().ok_or(io::ErrorKind::NotFound)?.with_file_name("ffprobe.exe"))
-        .creation_flags(0x08004000).args(["-v","error","-protocol_whitelist","file,pipe","-show_entries","stream=codec_name,width,height,pix_fmt,color_space,color_transfer,color_primaries,avg_frame_rate,bit_rate,sample_rate,channels:format=duration,bit_rate","-of","compact=p=0","-i"]).arg(path).output()?;
-    if !output.status.success() {
-        return Err(io::Error::other("无法读取素材参数"));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().into())
-}
-fn field<'a>(s: &'a str, k: &str) -> Option<&'a str> {
-    s.split('|').find_map(|e| {
-        let (key, value) = e.split_once('=')?;
-        (key == k && !matches!(value, "unknown" | "N/A" | "0/0")).then_some(value)
-    })
-}
-fn differences(reference: &str, actual: &str) -> String {
-    let video = |s: &str| {
-        s.lines()
-            .find(|l| l.contains("width="))
-            .unwrap_or("")
-            .to_owned()
-    };
-    let (a, b) = (video(reference), video(actual));
-    if a.is_empty() || b.is_empty() {
-        return "无有效视频规格可比较".into();
-    }
-    let mut flags = vec![];
-    for k in [
-        "width",
-        "height",
-        "codec_name",
-        "pix_fmt",
-        "color_space",
-        "color_transfer",
-        "color_primaries",
-        "avg_frame_rate",
-    ] {
-        if let Some(expected) = field(&a, k) {
-            let value = field(&b, k).unwrap_or("未标记");
-            if expected != value {
-                flags.push(format!("{k} {value}（参考 {expected}）"))
-            }
-        }
-    }
-    if flags.is_empty() {
-        "已知画面规格一致".into()
-    } else {
-        flags.join(" · ")
-    }
-}
-fn audio(path: &Path) -> String {
-    let Ok(mut c) = studio::command(path) else {
-        return "不可用".into();
-    };
-    let Ok(o) = c
-        .args([
-            "-loglevel",
-            "info",
-            "-nostats",
-            "-map",
-            "0:a:0",
-            "-af",
-            "ebur128=peak=true:framelog=verbose",
-            "-f",
-            "null",
-            "-",
-        ])
-        .stderr(Stdio::piped())
-        .output()
-    else {
-        return "无法分析".into();
-    };
-    if !o.status.success() {
-        return "没有可分析的第一音轨".into();
-    }
-    String::from_utf8_lossy(&o.stderr)
-        .lines()
-        .map(str::trim)
-        .filter(|l| ["I:", "LRA:", "Peak:"].iter().any(|k| l.starts_with(k)))
-        .collect::<Vec<_>>()
-        .join(" · ")
-}
+
 impl App {
     pub fn deliver(&mut self, kind: Kind) {
         let s = &self.session;
@@ -314,10 +413,20 @@ impl App {
             Sheet => (0., s.st.dur),
             _ => (if s.seq.is_some() { 0. } else { time }, 0.),
         };
-        let pair = self
-            .compare
-            .as_ref()
-            .and_then(|b| Some((creator::current(&b.b)?, b.b.st.snap(b.b.st.time()))));
+        let pair = self.compare.as_ref().and_then(|b| {
+            let side = &b.b;
+            let time = if side.seq.is_some() {
+                0.
+            } else {
+                side.st.snap(side.st.time())
+            };
+            let pass = side
+                .seq
+                .as_ref()
+                .and_then(|q| q.layers.as_ref())
+                .map(|l| l.list[l.selected].clone());
+            Some((creator::current(side)?, time, pass))
+        });
         if kind == Pair
             && self
                 .compare
@@ -365,86 +474,127 @@ impl App {
             })
         })
     }
+    pub fn edit_delivery_profile(&mut self) {
+        self.session.notice = Some(match edit_profile(self.win) {
+            Ok(()) => "保存后下次检查自动应用".into(),
+            Err(e) => format!("无法打开交付标准 · {e}"),
+        })
+    }
     pub fn inspect_assets(&mut self) {
-        use std::sync::{Arc, atomic::Ordering};
         if Arc::strong_count(&self.creator.checking) > 1 {
             self.creator.checking.store(true, Ordering::Release);
-            self.session.notice = Some("处理完当前文件后停止".into());
+            self.session.notice = Some("正在取消交付检查…".into());
             return;
         }
         let s = &self.session;
-        let Some(path) = input::file_dialog(self.win, true, "交付报告\0*.txt\0", "txt") else {
+        let Some(reference) = creator::current(s) else {
             return;
         };
-        let paths = s.queue.items().to_vec();
-        if !path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("txt"))
-        {
-            self.session.notice = Some("请选择 .txt 文件名".into());
+        let standard = match spec::Standard::load() {
+            Ok(profile) => profile,
+            Err(e) => {
+                self.session.notice = Some(e.to_string());
+                return;
+            }
+        };
+        let Some(path) =
+            input::file_dialog(self.win, true, "HTML\0*.html\0UTF-8 TXT\0*.txt\0", "html")
+        else {
+            return;
+        };
+        let ext = path.extension().unwrap_or_default();
+        let html = ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm");
+        if !html && !ext.eq_ignore_ascii_case("txt") {
+            self.session.notice = Some("请使用 .html 或 .txt 扩展名".into());
             return;
         }
-        let Some(reference) = s.queue.current().map(Path::to_owned) else {
-            return;
+        let seq = s.seq.as_ref();
+        let mut batch = Batch {
+            paths: seq.map_or_else(|| s.queue.items().to_vec(), |q| q.files.clone()),
+            reference,
+            fps: seq.filter(|q| q.files.len() > 1).map(|q| q.fps),
+            gaps: seq.map_or(0, |q| q.gaps),
+            pass: seq
+                .and_then(|q| q.layers.as_ref())
+                .map(|l| l.list[l.selected].clone()),
         };
         let tx = self.jobs.0.clone();
         let stop = self.creator.checking.clone();
         stop.store(false, Ordering::Release);
-        let single = s.seq.as_ref().map(|q| {
-            (
-                q.files.clone(),
-                q.gaps,
-                q.fps,
-                q.layers.as_ref().map(|l| l.list[l.selected].clone()),
-            )
-        });
         self.session.notice = Some("正在后台检查素材…".into());
-        self.background(move||{
-            let mut stamp=Instant::now();
-            let mut progress=|i:usize,n:usize|->io::Result<()>{
-                if stop.load(Ordering::Acquire){return Err(io::Error::other("交付检查已取消"))}
-                if stamp.elapsed().as_secs()>=2{
-                    stamp=Instant::now();
-                    let _=tx.send(format!("交付检查  {} / {n}",i+1));
-                }
+        self.background(move || {
+            let mut totals = report::Totals::default();
+            let result = publish(&path, |out| {
+                totals = batch.run(out, html, &standard, &stop, |msg| {
+                    let _ = tx.send(msg);
+                })?;
                 Ok(())
-            };
-            let result=publish(&path,|out|{
-                let mut f=io::BufWriter::new(fs::File::create_new(out)?);
-                writeln!(f,"\u{feff}PvPlayer · 交付检查\n超过 1 的线性值和透明区非零 RGB 仅供检查。音频分析第一音轨。\n")?;
-                if let Some((files,gaps,fps,pass))=single{
-                    writeln!(f,"序列 {} 帧 · {fps:.3} fps · 缺帧 {gaps}",files.len())?;
-                    for (i,file) in files.iter().enumerate(){
-                        progress(i,files.len())?;
-                        if i>0 && file==&files[i-1]{continue}
-                        writeln!(f,"{}    {}",file.display(),pixels(file,pass.as_ref()))?;
-                    }
-                }else{
-                    let baseline=metadata(&reference)?;
-                    writeln!(f,"参考素材 · {}\n{baseline}\n",reference.display())?;
-                    for (i,file) in paths.iter().enumerate(){
-                        progress(i,paths.len())?;
-                        let spec=metadata(file).unwrap_or_else(|e|e.to_string());
-                        writeln!(f,"{}\n{}\n{spec}\n{}\n",file.display(),differences(&baseline,&spec),audio(file))?;
-                    }
-                }
-                if stop.load(Ordering::Acquire){return Err(io::Error::other("交付检查已取消"))}
-                f.flush()
             });
-            Some(match result{Ok(())=>format!("交付报告 · {}",path.display()),Err(e)=>e.to_string()})
+            Some(match result {
+                Ok(()) => format!(
+                    "交付报告 · {} 不符合 · {} 待复核 · {}",
+                    totals.fail,
+                    totals.review,
+                    path.display()
+                ),
+                Err(e) => e.to_string(),
+            })
         })
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spec::metadata;
     #[test]
-    fn missing_tags_are_not_assumed() {
-        let a = "width=1920|height=1080|pix_fmt=yuv420p|color_primaries=bt709\nbit_rate=123";
-        let b = "width=1920|height=1080|pix_fmt=yuv420p|color_primaries=unknown";
-        assert!(differences(a, b).contains("未标记"));
-        assert!(differences(a, &a.replace("1080", "720")).contains("720"));
-        assert!(differences(a, a).contains("一致"));
+    #[ignore = "requires bundled FFmpeg"]
+    fn selected_exr_pair_has_both_panels() {
+        use exr::prelude::{MetaData, write_rgb_file};
+        let dir = std::env::temp_dir().join(format!(
+            "pv-pair-{}-{}",
+            std::process::id(),
+            std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let left = dir.join("left.exr");
+        let right = dir.join("right.exr");
+        let out = dir.join("pair.png");
+        write_rgb_file(&left, 16, 9, |_, _| (1f32, 0f32, 0f32)).unwrap();
+        write_rgb_file(&right, 64, 36, |_, _| (0f32, 1f32, 0f32)).unwrap();
+        let pass = |p: &Path| {
+            layers::passes(&MetaData::read_from_file(p, false).unwrap().headers).remove(0)
+        };
+        let request = Request {
+            kind: Pair,
+            file: left.clone(),
+            pass: Some(pass(&left)),
+            start: 0.,
+            duration: 0.,
+            pair: Some((right.clone(), 0., Some(pass(&right)))),
+        };
+        publish(&out, |p| request.encode(p)).unwrap();
+        let data = studio::decoder(&out, "2", 0.)
+            .unwrap()
+            .args([
+                "-frames:v",
+                "1",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "pipe:1",
+            ])
+            .output()
+            .unwrap()
+            .stdout;
+        assert_eq!(data.len(), 1920 * 540 * 3);
+        let a = (270 * 1920 + 480) * 3;
+        let b = a + 960 * 3;
+        assert!(data[a] > 245 && data[a + 1] < 10 && data[b] < 10 && data[b + 1] > 245);
+        for file in [left, right, out] {
+            fs::remove_file(file).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
     }
     #[test]
     #[ignore = "requires bundled FFmpeg, FFprobe, and media samples"]
@@ -475,7 +625,7 @@ mod tests {
                 } else {
                     video.clone()
                 },
-                pair: Some((video.clone(), 0.1)),
+                pair: Some((video.clone(), 0.1, None)),
                 start: if kind == Sheet { 0. } else { 0.1 },
                 duration: 0.5,
                 pass: None,
@@ -507,18 +657,10 @@ mod tests {
             }
             fs::remove_file(out).unwrap()
         }
-        let levels = audio(&video);
-        eprintln!("{levels}");
-        assert!(levels.contains("LUFS") && levels.contains("Peak:"));
+        let result = measure::inspect(&video, None, None, &mut |_| Ok(()));
+        assert!(result.facts.contains_key(&spec::Metric::Loudness));
+        assert!(result.facts.contains_key(&spec::Metric::Peak));
         fs::remove_dir(dir).unwrap()
-    }
-    #[test]
-    fn counts_are_per_pixel() {
-        let mut c = Counts::default();
-        for v in [[f32::NAN, 1., 0., 1.], [1., 1., 0., 0.], [2., 3., -1., 0.5]] {
-            c.pixel(v)
-        }
-        assert_eq!((c.bad, c.residue, c.semi, c.low, c.high), (1, 1, 1, 1, 1))
     }
     #[test]
     fn no_overwrite_even_in_race() {

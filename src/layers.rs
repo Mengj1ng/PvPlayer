@@ -18,11 +18,11 @@ use std::{
 #[derive(Clone, Debug)]
 pub struct Pass {
     pub name: String,
-    part: usize,
-    size: Vec2<usize>,
+    pub(crate) part: usize,
+    pub(crate) size: Vec2<usize>,
     // Planar mpv order G B R [A]. Resolve names again on each frame as
     // renderers can add, remove or reorder unrelated passes during a shot.
-    channels: Vec<String>,
+    pub(crate) channels: Vec<String>,
     priority: u8,
 }
 impl Pass {
@@ -46,7 +46,7 @@ impl Pass {
         )
     }
 }
-fn passes(headers: &[Header]) -> Vec<Pass> {
+pub(crate) fn passes(headers: &[Header]) -> Vec<Pass> {
     let mut out = vec![];
     for (part, h) in headers.iter().enumerate() {
         let size = h.layer_size;
@@ -77,7 +77,7 @@ fn passes(headers: &[Header]) -> Vec<Pass> {
                 .or_default()
                 .insert(suffix.to_ascii_uppercase(), name);
         }
-        for (prefix, map) in groups {
+        for (prefix, mut map) in groups {
             let label = match (part_name.is_empty(), prefix.is_empty()) {
                 (true, true) => "RGBA".to_string(),
                 (false, true) => part_name.clone(),
@@ -93,6 +93,7 @@ fn passes(headers: &[Header]) -> Vec<Pass> {
                     priority,
                 });
             };
+            let combined = map.contains_key("R") && map.contains_key("G") && map.contains_key("B");
             if let (Some(r), Some(g), Some(b)) = (map.get("R"), map.get("G"), map.get("B")) {
                 let mut channels = vec![g.clone(), b.clone(), r.clone()];
                 channels.extend(map.get("A").cloned());
@@ -108,18 +109,33 @@ fn passes(headers: &[Header]) -> Vec<Pass> {
                     _ if prefix.is_empty() => 2,
                     _ => 3,
                 };
-                emit(label, channels, priority);
-            } else if let (Some(x), Some(y), Some(z)) = (map.get("X"), map.get("Y"), map.get("Z")) {
-                emit(label, vec![y.clone(), z.clone(), x.clone()], 4);
-            } else {
-                for key in map.values() {
-                    let title = if part_name.is_empty() {
-                        key.clone()
-                    } else {
-                        format!("{part_name}.{key}")
-                    };
-                    emit(title, vec![key.clone(); 3], 5);
+                emit(label.clone(), channels, priority);
+                for used in ["R", "G", "B", "A"] {
+                    map.remove(used);
                 }
+            }
+            if let (Some(x), Some(y), Some(z)) = (map.get("X"), map.get("Y"), map.get("Z")) {
+                let title = if label == "RGBA" {
+                    "XYZ".into()
+                } else if combined {
+                    format!("{label}.XYZ")
+                } else {
+                    label
+                };
+                emit(title, vec![y.clone(), z.clone(), x.clone()], 4);
+                for used in ["X", "Y", "Z"] {
+                    map.remove(used);
+                }
+            }
+            // A pass can have both RGBA and auxiliary scalar channels such as
+            // Z or object IDs. Keep their original names for the depth tool.
+            for key in map.values() {
+                let title = if part_name.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{part_name}.{key}")
+                };
+                emit(title, vec![key.clone(); 3], 5);
             }
         }
     }
@@ -221,7 +237,6 @@ fn decode(file: &Path, pass: &Pass) -> io::Result<Vec<u8>> {
 // then spool non-zero spans to a bounded delete-on-close file for repeat play.
 #[derive(Default)]
 struct Cache {
-    hot: VecDeque<(usize, Arc<Vec<u8>>)>,
     spool: Option<File>,
     // None denotes contiguous full planes, Some stores the packed row length.
     index: HashMap<usize, (u64, Option<usize>)>,
@@ -302,46 +317,124 @@ impl Cache {
         Some(bytes)
     }
 }
+type Plane = Arc<Vec<u8>>;
+type Pending = (usize, Weak<Vec<u8>>);
+
+// Queue weak references only. A slow or full disk can never pin a backlog of
+// 4K frames. The writer owns no playback state and exits when the stream ends.
+struct Spill {
+    disk: Arc<Mutex<Cache>>,
+    count: Arc<std::sync::atomic::AtomicUsize>,
+    writer: Option<std::sync::mpsc::SyncSender<Pending>>,
+}
+impl Spill {
+    fn new(file: File, stride: usize, limit: usize) -> Self {
+        let disk = Arc::new(Mutex::new(Cache {
+            spool: Some(file),
+            ..Cache::default()
+        }));
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        // When only one frame fits, keep the old synchronous path. Otherwise
+        // reserve a frame for the active write, including after LRU eviction.
+        let writer = (limit > 1)
+            .then(|| {
+                let (tx, rx) = std::sync::mpsc::sync_channel::<Pending>(1);
+                let file = disk.clone();
+                let total = count.clone();
+                std::thread::Builder::new()
+                    .name("exr-spool".into())
+                    .spawn(move || {
+                        while let Ok((key, pending)) = rx.recv() {
+                            let Some(data) = pending.upgrade() else {
+                                continue;
+                            };
+                            let Ok(mut cache) = file.lock() else { break };
+                            cache.save(key, &data, stride);
+                            total.store(cache.index.len(), std::sync::atomic::Ordering::Relaxed);
+                            if cache.spool.is_none() {
+                                break;
+                            }
+                        }
+                    })
+                    .ok()
+                    .map(|_| tx)
+            })
+            .flatten();
+        Self {
+            disk,
+            count,
+            writer,
+        }
+    }
+    fn offer(&self, key: usize, data: &Plane, stride: usize) {
+        if let Some(writer) = &self.writer {
+            let _ = writer.try_send((key, Arc::downgrade(data)));
+        } else if let Ok(mut disk) = self.disk.lock() {
+            disk.save(key, data, stride);
+            self.count
+                .store(disk.index.len(), std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    fn read(&self, key: usize, len: usize, stride: usize) -> Option<Vec<u8>> {
+        // Never wait behind a write on an unrelated frame.
+        self.disk.try_lock().ok()?.restore(key, len, stride)
+    }
+}
 struct Frames {
     files: Arc<[PathBuf]>,
     pass: Pass,
     limit: usize,
-    cache: Mutex<Cache>,
-    cached: std::sync::atomic::AtomicUsize,
+    hot: Mutex<VecDeque<(usize, Plane)>>,
+    miss: Mutex<()>,
+    spill: Option<Spill>,
     error: Mutex<Option<String>>,
 }
 impl Frames {
-    fn frame(&self, n: usize) -> io::Result<Arc<Vec<u8>>> {
-        let stride = self.pass.size.x() * 4;
-        let mut cache = self
-            .cache
+    fn resident(&self, n: usize) -> Option<Plane> {
+        let mut hot = self.hot.lock().ok()?;
+        let i = hot.iter().position(|item| item.0 == n)?;
+        let hit = hot.remove(i)?;
+        let data = hit.1.clone();
+        hot.push_back(hit);
+        Some(data)
+    }
+    fn frame(&self, n: usize) -> io::Result<Plane> {
+        if let Some(data) = self.resident(n) {
+            return Ok(data);
+        }
+        // A preview and playback may have separate cursors. Serialize misses
+        // only, so either cursor can seek a hot frame during a long DWA decode.
+        let _miss = self
+            .miss
             .lock()
             .map_err(|_| io::Error::other("EXR 缓存中断"))?;
-        if let Some((_, v)) = cache.hot.iter().find(|item| item.0 == n) {
-            return Ok(v.clone());
+        if let Some(data) = self.resident(n) {
+            return Ok(data);
         }
-        let bytes = if let Some(v) = cache.restore(n, self.pass.bytes(), stride) {
-            v
+        let stride = self.pass.size.x() * 4;
+        let data = if let Some(bytes) = self
+            .spill
+            .as_ref()
+            .and_then(|s| s.read(n, self.pass.bytes(), stride))
+        {
+            Arc::new(bytes)
         } else {
-            let v = decode(&self.files[n], &self.pass).inspect_err(|e| {
+            let data = Arc::new(decode(&self.files[n], &self.pass).inspect_err(|e| {
                 *self.error.lock().unwrap() = Some(format!("EXR 第 {} 帧 · {e}", n + 1));
-            })?;
-            // The entire sequence fits in the hot set. Avoid writing every
-            // frame of short loops (including single stills) back to disk.
-            if self.files.len() > self.limit {
-                cache.save(n, &v, stride);
+            })?);
+            if let Some(s) = &self.spill {
+                s.offer(n, &data, stride);
             }
-            v
+            data
         };
-        let data = Arc::new(bytes);
-        if cache.hot.len() >= self.limit {
-            cache.hot.pop_front();
+        let mut hot = self
+            .hot
+            .lock()
+            .map_err(|_| io::Error::other("EXR 缓存中断"))?;
+        if hot.len() >= self.limit {
+            hot.pop_front();
         }
-        cache.hot.push_back((n, data.clone()));
-        self.cached.store(
-            cache.hot.len().max(cache.index.len()),
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        hot.push_back((n, data.clone()));
         Ok(data)
     }
 }
@@ -445,6 +538,19 @@ pub struct ExrSource {
     pub color: crate::exr_color::Source,
 }
 
+fn direct_channels(h: &Header) -> bool {
+    // OpenEXR channel lists are sorted by name. FFmpeg's RGB and gray
+    // decoders need complete planes. Route isolated A, R, etc. via passes.
+    let mut names = h.channels.list.iter().map(|c| c.name.to_string());
+    let expected: &[&str] = match names.len() {
+        1 => &["Y"],
+        3 => &["B", "G", "R"],
+        4 => &["A", "B", "G", "R"],
+        _ => return false,
+    };
+    h.channels.list.iter().all(|c| c.sampling == Vec2(1, 1))
+        && names.by_ref().eq(expected.iter().copied())
+}
 impl Layers {
     pub fn detect(key: &Path, files: &[PathBuf], fps: f64, mb: usize) -> Result<ExrSource, String> {
         let Ok(meta) = MetaData::read_from_file(&files[0], false) else {
@@ -460,10 +566,7 @@ impl Layers {
                 h.compression,
                 exr::prelude::Compression::DWAA(_) | exr::prelude::Compression::DWAB(_)
             )
-            && h.channels
-                .list
-                .iter()
-                .all(|c| matches!(c.name.to_string().as_str(), "R" | "G" | "B" | "A" | "Y"))
+            && direct_channels(h)
         {
             let gray_float = h.channels.list.len() == 1
                 && h.channels.list[0].name.to_string() == "Y"
@@ -518,15 +621,15 @@ impl Layers {
                 )))
                 .ok()
         };
+        let spill = spool.map(|file| Spill::new(file, pass.size.x() * 4, limit));
+        let writing = spill.as_ref().is_some_and(|s| s.writer.is_some());
         let frames = Arc::new(Frames {
             files,
             pass: pass.clone(),
-            limit,
-            cache: Mutex::new(Cache {
-                spool,
-                ..Cache::default()
-            }),
-            cached: Default::default(),
+            limit: limit - usize::from(writing),
+            spill,
+            hot: Mutex::default(),
+            miss: Mutex::default(),
             error: Mutex::default(),
         });
         let owner = frames.clone();
@@ -563,10 +666,12 @@ impl Layers {
         true
     }
     pub fn cached(&self) -> usize {
-        self.stream
-            .frames
-            .cached
-            .load(std::sync::atomic::Ordering::Relaxed)
+        let f = &self.stream.frames;
+        let disk = f
+            .spill
+            .as_ref()
+            .map_or(0, |s| s.count.load(std::sync::atomic::Ordering::Relaxed));
+        disk.max(f.hot.try_lock().map_or(0, |hot| hot.len()))
     }
     pub fn error(&self) -> Option<String> {
         self.stream.frames.error.lock().ok()?.take()
@@ -604,6 +709,105 @@ mod tests {
             std::process::id(),
             std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
         ))
+    }
+    #[test]
+    fn color_pass_keeps_sibling_depth_and_ids_and_isolated_planes() {
+        use exr::prelude::ChannelDescription;
+        let header = |names: &[&str]| {
+            Header::new(
+                "View".into(),
+                (12, 8),
+                names
+                    .iter()
+                    .map(|&n| ChannelDescription::named(n, SampleType::F32))
+                    .collect(),
+            )
+        };
+        for names in [&["B", "G", "R"][..], &["A", "B", "G", "R"], &["Y"]] {
+            assert!(direct_channels(&header(names)));
+        }
+        for name in ["A", "R", "G", "B", "Z"] {
+            let h = header(&[name]);
+            assert!(!direct_channels(&h));
+            assert_eq!(passes(&[h])[0].channels, [name; 3]);
+        }
+        let h = header(&["A", "B", "G", "ID", "R", "Z"]);
+        let list = passes(&[h]);
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].channels, ["G", "B", "R", "A"]);
+        assert_eq!(list[1].channels, ["ID"; 3]);
+        assert_eq!(list[2].channels, ["Z"; 3]);
+    }
+    #[test]
+    fn stalled_spool_does_not_block_decode_or_pin_a_backlog() {
+        use std::time::{Duration, Instant};
+        let path = fresh("spill");
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE)
+            .open(&path)
+            .unwrap();
+        let spill = Spill::new(file, 256, 3);
+        assert!(spill.writer.is_some());
+        let data = Arc::new(vec![92u8; 3072]);
+        let lock = spill.disk.lock().unwrap();
+        spill.offer(1, &data, 256);
+        let start = Instant::now();
+        while Arc::strong_count(&data) == 1 && start.elapsed() < Duration::from_secs(5) {
+            std::thread::yield_now();
+        }
+        assert_eq!(Arc::strong_count(&data), 2);
+        let pending = Arc::new(vec![64u8; 3072]);
+        let weak = Arc::downgrade(&pending);
+        for n in 2..10_000 {
+            spill.offer(n, &pending, 256);
+        }
+        assert!(spill.read(1, data.len(), 256).is_none());
+        drop(pending);
+        assert!(weak.upgrade().is_none());
+        drop(lock);
+        let start = Instant::now();
+        let restored = loop {
+            if let Some(bytes) = spill.read(1, data.len(), 256) {
+                break bytes;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!(&restored, data.as_ref());
+        drop(spill);
+        let start = Instant::now();
+        while !matches!(path.try_exists(), Ok(false)) {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    #[test]
+    fn preview_hits_resident_frames_during_another_cursor_miss() {
+        let frame = Arc::new(vec![0; 60]);
+        let frames = Frames {
+            files: vec![PathBuf::new(); 2].into(),
+            pass: Pass {
+                part: 0,
+                size: Vec2(5, 1),
+                channels: vec![String::new(); 3],
+                name: "rgb".into(),
+                priority: 0,
+            },
+            limit: 2,
+            hot: Mutex::new(VecDeque::from([
+                (0, frame.clone()),
+                (1, Arc::new(vec![1; 60])),
+            ])),
+            miss: Mutex::default(),
+            spill: None,
+            error: Mutex::default(),
+        };
+        let _miss = frames.miss.lock().unwrap();
+        assert!(Arc::ptr_eq(&frames.frame(0).unwrap(), &frame));
+        assert_eq!(frames.hot.lock().unwrap().front().unwrap().0, 1);
     }
     proptest! {
         #[test]
@@ -647,15 +851,15 @@ mod tests {
         #[test]
         fn arbitrary_reads_and_seeks_match_flat_frames(n in 1usize..5,offset in 0usize..400,len in 0usize..176) {
             let size=5*12;
-            let mut cache=Cache::default();
+            let mut hot=VecDeque::new();
             let mut flat=Vec::new();
             for i in 0..n {
                 let frame=vec![i as u8+1;size];
                 flat.extend_from_slice(&frame);
-                cache.hot.push_back((i,Arc::new(frame)));
+                hot.push_back((i,Arc::new(frame)));
             }
             let pass=Pass{part:0,size:Vec2(5,1),channels:vec![String::new();3],name:"rgb".into(),priority:0};
-            let frames=Arc::new(Frames{files:vec![PathBuf::new();n].into(),pass,limit:n,cache:Mutex::new(cache),cached:Default::default(),error:Mutex::default()});
+            let frames=Arc::new(Frames{files:vec![PathBuf::new();n].into(),pass,limit:n,hot:Mutex::new(hot),miss:Mutex::default(),spill:None,error:Mutex::default()});
             let mut cur=Cursor{frames,at:0,current:None};
             let ok=cur.seek(SeekFrom::Start(offset as u64)).is_ok();
             prop_assert_eq!(ok,offset<=flat.len());
@@ -827,7 +1031,7 @@ mod tests {
             first / times[11]
         );
         assert!(dst.iter().any(|v| *v != 0));
-        assert!(stream.cache.lock().unwrap().index.is_empty());
+        assert!(stream.spill.is_none());
         assert_eq!(stream.frame(0).unwrap().as_slice(), dst);
     }
 }

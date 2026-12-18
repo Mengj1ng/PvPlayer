@@ -1,13 +1,13 @@
 //! Modeless Win32 surface, modal to its owner only. Keep playback polling.
 use super::*;
-use crate::draw::icons;
-use crate::view::kit::{LG, MD, SM, TEXT, XL, XXL};
+use crate::view::kit::{LG, SM, TEXT, XL, XXL};
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Decision {
     Clear,
     Recover(usize),
     Chart(usize),
     Photo(bool),
+    Leave(Action),
     Failure,
 }
 use Decision::*;
@@ -18,49 +18,73 @@ impl Decision {
             Recover(_) => ("恢复历史批注？", "恢复版本"),
             Chart(_) => ("打开色彩测试片？", "打开测试片"),
             Self::Photo(_) => ("切换图片？", "切换图片"),
-            Failure => ("PvPlayer 启动失败", "关闭"),
+            Leave(_) => ("有未保存的批注", "放弃修改"),
+            Failure => ("PvPlayer 启动失败", "确定"),
         }
     }
 }
 const WIDTH: i32 = 412;
 const HEIGHT: i32 = 192;
+const SIZE: (i32, i32) = (WIDTH, HEIGHT);
+const CLOSE: R = R(WIDTH - 42, 6, 36, 32);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Button {
+    Accept,
+    Cancel,
+    Dismiss,
+}
 struct Card {
+    canvas: Option<Canvas>,
     decision: Decision,
     generation: u64,
     detail: String,
     scale: f32,
     mouse: (i32, i32),
     focused: bool,
-    down: Option<bool>,
+    down: Option<Button>,
 }
 impl Card {
     fn button(primary: bool) -> R {
         R(
-            WIDTH - XL - 112 - if primary { 0 } else { 112 + SM },
+            WIDTH - XL - 128 - if primary { 0 } else { 128 + SM },
             HEIGHT - LG - XXL,
-            112,
+            128,
             XXL,
         )
     }
-    fn hit(&self) -> Option<bool> {
+    fn hit(&self) -> Option<Button> {
         if Self::button(true).hit(self.mouse) {
-            Some(true)
-        } else if Self::button(false).hit(self.mouse) && self.decision != Failure
-            || R(WIDTH - 40, 4, 36, 36).hit(self.mouse)
-        {
-            Some(false)
+            Some(Button::Accept)
+        } else if Self::button(false).hit(self.mouse) && self.decision != Failure {
+            Some(Button::Cancel)
+        } else if CLOSE.hit(self.mouse) {
+            Some(Button::Dismiss)
         } else {
             None
         }
     }
+    fn release(&mut self) -> Option<bool> {
+        let pressed = self.down.take()?;
+        (Some(pressed) == self.hit()).then_some(pressed == Button::Accept)
+    }
+    fn key(&mut self, code: usize, repeated: bool) -> Option<bool> {
+        match code {
+            27 => return Some(false),
+            9 if self.decision != Failure => self.focused = !self.focused,
+            37 | 39 if self.decision != Failure => self.focused = code == 39,
+            13 | 32 if !repeated => return Some(self.focused),
+            _ => {}
+        }
+        None
+    }
     fn paint(&self, c: &Canvas) {
         let (title, act) = self.decision.labels();
         c.rect(R(0, 0, WIDTH, HEIGHT), c.p.floor);
-        let close = R(WIDTH - 40, 4, 36, 36);
-        if close.hit(self.mouse) {
-            c.round(close, 5, c.p.hot);
-        }
-        c.glyph(icons::CLOSE, WIDTH - 22, 22, MD, c.p.dim);
+        c.close_button(
+            CLOSE,
+            CLOSE.hit(self.mouse),
+            self.down == Some(Button::Dismiss),
+        );
         c.text(R(XL, XL, WIDTH - XL - 44, 32), title, -18, c.p.ink, false);
         c.paragraph(R(XL, 64, WIDTH - 2 * XL, 72), &self.detail, TEXT, c.p.dim);
         for (go, label) in [(false, "取消"), (true, act)] {
@@ -69,7 +93,8 @@ impl Card {
             }
             let r = Self::button(go);
             let hot = r.hit(self.mouse);
-            let danger = go && self.decision == Clear;
+            let pressed = self.down == Some(if go { Button::Accept } else { Button::Cancel });
+            let danger = go && matches!(self.decision, Clear | Leave(_));
             let fill = if danger {
                 c.p.danger
             } else if go {
@@ -78,11 +103,13 @@ impl Card {
                 c.p.layer
             };
             if self.focused == go {
-                c.round(R(r.0 - 2, r.1 - 2, r.2 + 4, r.3 + 4), 8, c.p.accent);
-                c.round(R(r.0 - 1, r.1 - 1, r.2 + 2, r.3 + 2), 7, c.p.floor);
+                c.round(R(r.0 - 2, r.1 - 2, r.2 + 4, r.3 + 4), 6, c.p.accent);
+                c.outline(r, c.p.floor);
+            } else if !go {
+                c.outline(r, c.p.track);
             }
             let fill = if hot {
-                view::blend(fill, c.p.ink, if self.down == Some(go) { 0.2 } else { 0.1 })
+                view::blend(fill, c.p.ink, if pressed { 0.2 } else { 0.1 })
             } else {
                 fill
             };
@@ -112,27 +139,21 @@ pub(super) fn open(owner: HWND, generation: u64, decision: Decision, detail: Str
         if !owner.is_null() {
             GetWindowRect(owner, &mut parent);
         }
-        let scale = (if owner.is_null() {
+        let dpi = if owner.is_null() {
             GetDpiForSystem()
         } else {
             GetDpiForWindow(owner)
-        }) as f32
-            / 96.;
-        let w = (WIDTH as f32 * scale).round() as i32;
-        let h = (HEIGHT as f32 * scale).round() as i32;
-        let x = ((parent.left + parent.right - w) / 2)
-            .clamp(work.left, (work.right - w).max(work.left));
-        let y =
-            ((parent.top + parent.bottom - h) / 2).clamp(work.top, (work.bottom - h).max(work.top));
+        };
+        let d = skin::DialogLayout::fit(work, parent, dpi, SIZE, SIZE);
         let win = CreateWindowExW(
             WS_EX_DLGMODALFRAME,
             name.as_ptr(),
             wide(locale::tr(title).as_ref()).as_ptr(),
             WS_POPUP | WS_SYSMENU,
-            x,
-            y,
-            w,
-            h,
+            d.x,
+            d.y,
+            d.w,
+            d.h,
             owner,
             null_mut(),
             module,
@@ -143,10 +164,11 @@ pub(super) fn open(owner: HWND, generation: u64, decision: Decision, detail: Str
         }
         CARD.with(|c| {
             c.replace(Some(Card {
+                canvas: None,
                 decision,
                 generation,
                 detail,
-                scale,
+                scale: d.scale,
                 mouse: (-1, -1),
                 focused: decision == Failure,
                 down: None,
@@ -191,23 +213,24 @@ unsafe extern "system" fn proc(win: HWND, msg: u32, w: usize, l: isize) -> isize
                     let dc = BeginPaint(win, &mut ps);
                     let mut r = RECT::default();
                     GetClientRect(win, &mut r);
-                    let canvas = Canvas::new(dc, (r.right, r.bottom), c.scale);
+                    let canvas = Canvas::reuse(c.canvas.take(), dc, (r.right, r.bottom), c.scale);
                     c.paint(&canvas);
-                    canvas.present(dc);
-                    drop(canvas);
+                    canvas.present_region(dc, ps.rcPaint);
+                    c.canvas = Some(canvas);
                     EndPaint(win, &ps);
                     return Some(0);
                 }
                 WM_DPICHANGED => {
-                    c.scale = (w as u16) as f32 / 96.;
-                    let r = *(l as *const RECT);
+                    let d =
+                        skin::DialogLayout::moved(*(l as *const RECT), w as u16 as u32, SIZE, SIZE);
+                    c.scale = d.scale;
                     SetWindowPos(
                         win,
                         null_mut(),
-                        r.left,
-                        r.top,
-                        r.right - r.left,
-                        r.bottom - r.top,
+                        d.x,
+                        d.y,
+                        d.w,
+                        d.h,
                         SWP_NOZORDER | SWP_NOACTIVATE,
                     );
                 }
@@ -225,26 +248,40 @@ unsafe extern "system" fn proc(win: HWND, msg: u32, w: usize, l: isize) -> isize
                 }
                 WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP => {
                     let (x, y) = xy(l);
-                    c.mouse = ((x as f32 / c.scale) as i32, (y as f32 / c.scale) as i32);
+                    let old = c.hit();
+                    c.mouse = (
+                        (x as f32 / c.scale).floor() as i32,
+                        (y as f32 / c.scale).floor() as i32,
+                    );
+                    if msg == WM_MOUSEMOVE {
+                        TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: win,
+                            dwHoverTime: 0,
+                        });
+                        if old == c.hit() {
+                            return Some(0);
+                        }
+                    }
                     if msg == WM_LBUTTONDOWN {
                         c.down = c.hit();
                         SetCapture(win);
                     }
                     if msg == WM_LBUTTONUP {
-                        let old = c.down.take();
+                        answer = c.release();
                         ReleaseCapture();
-                        if old == c.hit() {
-                            answer = old;
-                        }
                     }
                 }
-                WM_CAPTURECHANGED | WM_CANCELMODE => c.down = None,
-                WM_KEYDOWN => match w {
-                    27 => answer = Some(false),
-                    9 | 37 | 39 if c.decision != Failure => c.focused = !c.focused,
-                    13 | 32 if l & (1 << 30) == 0 => answer = Some(c.focused),
-                    _ => {}
-                },
+                MOUSE_LEAVE => c.mouse = (-1, -1),
+                WM_CAPTURECHANGED | WM_CANCELMODE | WM_KILLFOCUS => {
+                    c.down = None;
+                    c.mouse = (-1, -1);
+                    if msg != WM_CAPTURECHANGED && GetCapture() == win {
+                        ReleaseCapture();
+                    }
+                }
+                WM_KEYDOWN => answer = c.key(w, l & (1 << 30) != 0),
                 _ => return None,
             }
             InvalidateRect(win, null(), 0);
@@ -281,6 +318,7 @@ unsafe extern "system" fn proc(win: HWND, msg: u32, w: usize, l: isize) -> isize
 pub fn snapshot(dc: HDC, path: PathBuf) {
     let c = Canvas::new(dc, (WIDTH, HEIGHT), 1.);
     let card = Card {
+        canvas: None,
         decision: Clear,
         generation: 1,
         detail: "批注  3      标记  7\n可按 Ctrl+Z 撤销。原视频不会改变。".into(),
@@ -291,4 +329,59 @@ pub fn snapshot(dc: HDC, path: PathBuf) {
     };
     card.paint(&c);
     c.save_frame(path.join("confirm-412x192.bgr"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn card(decision: Decision) -> Card {
+        Card {
+            canvas: None,
+            decision,
+            generation: 0,
+            detail: String::new(),
+            scale: 1.,
+            mouse: (-1, -1),
+            focused: decision == Failure,
+            down: None,
+        }
+    }
+    #[test]
+    fn destructive_action_requires_an_explicit_choice() {
+        let mut c = card(Clear);
+        assert_eq!(c.key(13, false), Some(false));
+        for _ in 0..2 {
+            c.key(39, false);
+            assert_eq!(c.key(13, true), None);
+            assert_eq!(c.key(13, false), Some(true));
+        }
+        c.key(37, false);
+        assert_eq!(c.key(32, false), Some(false));
+        c.key(9, false);
+        assert_eq!(c.key(27, false), Some(false));
+    }
+    #[test]
+    fn activation_requires_press_and_release_on_same_visible_button() {
+        let mut c = card(Recover(0));
+        for point in [
+            CLOSE.mid(),
+            Card::button(false).mid(),
+            Card::button(true).mid(),
+        ] {
+            c.mouse = point;
+            c.down = c.hit();
+            c.mouse = Card::button(true).mid();
+            assert_eq!(c.release(), (point == c.mouse).then_some(true));
+            assert!(c.down.is_none());
+        }
+        c.mouse = Card::button(false).mid();
+        c.down = c.hit();
+        c.mouse = CLOSE.mid();
+        assert_eq!(c.release(), None);
+        let mut failure = card(Failure);
+        failure.mouse = Card::button(false).mid();
+        assert_eq!(failure.hit(), None);
+        failure.key(37, false);
+        assert_eq!(failure.key(13, false), Some(true));
+    }
 }

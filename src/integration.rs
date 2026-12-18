@@ -66,9 +66,21 @@ struct Transfer {
     payload: *const u16,
 }
 const MAGIC: usize = 0x50565037;
+pub fn window_class(preview: bool) -> &'static str {
+    if preview {
+        "PvPlayer.Preview.1"
+    } else {
+        "PvPlayer.Main.1"
+    }
+}
+#[test]
+fn preview_cannot_receive_regular_file_opens() {
+    assert_eq!(window_class(false), "PvPlayer.Main.1");
+    assert_ne!(window_class(false), window_class(true));
+}
 pub fn reuse(paths: &[PathBuf], mode: usize) -> bool {
     unsafe {
-        let class = wide("PvPlayer.Main.1");
+        let class = wide(window_class(false));
         let sleeping = wide(lifecycle::SLEEPING);
         let mut w = null_mut();
         // An unrelated visible window may be first in Z order. Keep the
@@ -130,7 +142,7 @@ pub fn reuse(paths: &[PathBuf], mode: usize) -> bool {
 }
 pub unsafe fn accept(l: isize, app: &mut App) -> isize {
     let mode = app.prefs[prefs::instances];
-    if l == 0 || mode == 0 && app.life.idle.is_none() {
+    if l == 0 || app.creator.preview || mode == 0 && app.life.idle.is_none() {
         return 0;
     }
     let msg = unsafe { &*(l as *const Transfer) };
@@ -153,11 +165,18 @@ pub unsafe fn accept(l: isize, app: &mut App) -> isize {
     {
         return 0;
     }
+    // Returning zero lets Explorer open the incoming files in a new window.
+    let enqueue = mode == 2 && app.session.ready;
+    if !enqueue && (app.input.is_some() || app.session.notes.dirty()) {
+        app.session.notice = Some("为保留当前编辑，文件将在新窗口打开".into());
+        app.refresh();
+        return 0;
+    }
     if app.yield_cold_window() {
         return 0;
     }
     app.wake_window();
-    if mode == 2 && app.session.ready {
+    if enqueue {
         app.session.enqueue(paths);
     } else {
         app.session.open(paths);

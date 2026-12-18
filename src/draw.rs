@@ -86,6 +86,13 @@ impl R {
     pub fn mid(self) -> (i32, i32) {
         (self.0 + self.2 / 2, self.1 + self.3 / 2)
     }
+    pub fn intersect(self, bounds: R) -> Option<R> {
+        let left = self.0.max(bounds.0);
+        let top = self.1.max(bounds.1);
+        let right = (self.0 + self.2).min(bounds.0 + bounds.2);
+        let bottom = (self.1 + self.3).min(bounds.1 + bounds.3);
+        (left < right && top < bottom).then_some(R(left, top, right - left, bottom - top))
+    }
 }
 fn compact_radius(side: i32, requested: i32) -> i32 {
     requested.min(match side {
@@ -117,7 +124,7 @@ pub struct Canvas {
     g: *mut GpGraphics,
     scale: f32,
     size: (i32, i32),
-    fonts: RefCell<HashMap<(i32, Role), HFONT>>,
+    fonts: RefCell<HashMap<(i32, &'static str), HFONT>>,
     proxy_pixels: RefCell<Vec<u8>>,
 }
 type Text =
@@ -175,6 +182,11 @@ pub fn prepare_text() {
 }
 
 impl Canvas {
+    pub fn reuse(previous: Option<Self>, target: HDC, size: (i32, i32), scale: f32) -> Self {
+        previous
+            .filter(|c| c.matches(size, scale))
+            .unwrap_or_else(|| Self::new(target, size, scale))
+    }
     pub fn new(target: HDC, size: (i32, i32), scale: f32) -> Self {
         unsafe {
             let dc = CreateCompatibleDC(target);
@@ -398,6 +410,24 @@ impl Canvas {
             GdipDeletePath(path);
         })
     }
+    /// Backing for an outlined control. Draw its regular fill over the centre.
+    pub fn outline(&self, R(x, y, w, h): R, color: u32) {
+        self.round(R(x - 1, y - 1, w + 2, h + 2), 6, color);
+    }
+    pub fn close_button(&self, r: R, hot: bool, pressed: bool) {
+        if hot {
+            self.round(r, 4, if pressed { self.p.danger } else { self.p.hot });
+        }
+        let (x, y) = r.mid();
+        let color = if hot && pressed {
+            self.p.on
+        } else if hot {
+            self.p.danger
+        } else {
+            self.p.icon
+        };
+        self.glyph(icons::CLOSE, x, y, 14, color);
+    }
     /// A circular cap for sliders and switches is distinct from a continuous corner.
     pub fn pill(&self, r: R, c: u32) {
         let R(x, y, w, h) = r;
@@ -509,6 +539,9 @@ impl Canvas {
         self.label(R(0, 0, 3600, 48), text, (size, role), 0, 3)
     }
     pub fn name(&self, r: R, text: &str, size: i32, c: u32) {
+        if r.2 <= 0 || r.3 <= 0 {
+            return;
+        }
         if self.text_width(text, size, false) <= r.2 {
             self.raw_text(r, text, size, c, false);
             return;
@@ -531,7 +564,7 @@ impl Canvas {
         c: u32,
         mode: i32,
     ) -> i32 {
-        if w <= 0 || text.is_empty() {
+        if w <= 0 || h <= 0 || text.is_empty() {
             return 0;
         }
         unsafe {
@@ -565,10 +598,13 @@ impl Canvas {
                     return (value as f32 / self.scale).ceil() as i32;
                 }
             }
+            // The same backing canvas survives live language previews. A CJK
+            // role can resolve to a different family after switching language.
+            let family = face(self.dc, role);
             let font = *self
                 .fonts
                 .borrow_mut()
-                .entry((size, role))
+                .entry((size, family))
                 .or_insert_with(|| {
                     CreateFontW(
                         -f(size.abs()),
@@ -592,7 +628,7 @@ impl Canvas {
                         0,
                         ANTIALIASED_QUALITY as u32,
                         0,
-                        wide(face(self.dc, role)).as_ptr(),
+                        wide(family).as_ptr(),
                     )
                 });
             let old = SelectObject(self.dc, font);
