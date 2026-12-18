@@ -91,6 +91,7 @@ pub enum Action {
     Quit,
     Screen,
     Play,
+    Photo(bool),
     Prev,
     Next,
     List,
@@ -191,6 +192,7 @@ pub struct View {
     pub timeline: crate::timeline::Range,
     pub suppress_thumb: bool,
     pub deck: i32,
+    pub still: bool,
     pub query: String,
     pub matches: Vec<usize>,
     pub panel_width: i32,
@@ -334,6 +336,13 @@ impl View {
         self.hidden = self.slide == 1.;
         prev != self.slide
     }
+    pub fn bottom_height(&self) -> i32 {
+        if self.still && self.input.is_none() {
+            56
+        } else {
+            84 + self.deck
+        }
+    }
     fn offset(&self) -> i32 {
         let t = self.slide;
         // A control revealed from the edge should move immediately. The same
@@ -343,7 +352,7 @@ impl View {
         } else {
             theme::ease_move(t)
         };
-        ((84 + self.deck) as f32 * offset).round() as i32
+        (self.bottom_height() as f32 * offset).round() as i32
     }
     pub fn viewport(&self) -> R {
         let top = if (self.full || self.frameless) && !self.topbar {
@@ -355,7 +364,7 @@ impl View {
             0,
             top,
             self.w - self.side(),
-            self.h - top - 84 - self.deck + self.offset(),
+            self.h - top - self.bottom_height() + self.offset(),
         )
     }
     pub fn picture(&self) -> R {
@@ -569,7 +578,11 @@ impl View {
                 } else {
                     0
                 };
-                let rate_width = if s.seq.is_some() { 120 } else { 0 };
+                let rate_width = if s.seq.is_some() && !self.still {
+                    120
+                } else {
+                    0
+                };
                 if rate_width > 0 {
                     let r = R(w - width - SM - rate_width, top - 28, rate_width - SM, XL);
                     self.hits.push((r, SequenceRate));
@@ -789,6 +802,9 @@ impl View {
                     ),
                     (Review, "审片", icons::EYE, false),
                 ] {
+                    if self.still && matches!(act, StudioToggle(_) | AudioDock) && !active {
+                        continue;
+                    }
                     // Reserve two more grid units for longer translated labels.
                     let ww = if !labels {
                         XXL
@@ -1283,6 +1299,7 @@ impl View {
     // Seek is the first target added by the plain (no deck) transport.
     pub fn transport_update(&self) -> Option<(i32, usize)> {
         if self.drag != Seek
+            || self.still
             || self.panel != Panel::None
             || self.deck != 0
             || self.full
@@ -1299,6 +1316,51 @@ impl View {
         Some((((self.h - 84) as f32 * self.scale).floor() as i32, offset))
     }
 
+    fn paint_photo(&mut self, c: &Canvas, s: &Session, w: i32, h: i32) {
+        let height = self.bottom_height();
+        let y = h - height / 2;
+        c.rect(R(0, h - height, w, height), c.p.bar);
+        let full = if self.full {
+            icons::FULLSCREEN_EXIT
+        } else {
+            icons::FULLSCREEN
+        };
+        for (x, action, glyph) in [
+            (XXL, Photo(false), icons::STEP_BACKWARD),
+            (XXL * 2 + SM, Photo(true), icons::STEP_FORWARD),
+            (XXL * 3 + 2 * SM, Stop, icons::STOP),
+            (w - XXL * 3 - 2 * SM, Zoom(0), icons::EXPAND),
+            (w - XXL * 2 - SM, Full, full),
+            (w - XXL, List, icons::UNORDERED_LIST),
+        ] {
+            let r = R(x - LG, y - LG, XXL, XXL);
+            let col = self.button(c, r, action, action == List && self.panel == Panel::Queue);
+            c.icon(x, y, self.pose(action), |_| {
+                c.glyph(glyph, x, y, if action == Stop { MD } else { LG }, col)
+            });
+        }
+        let pad = 4 * XXL + SM;
+        let field = R(pad, y - LG, (w - 2 * pad).max(0), XXL);
+        let t = &s.st;
+        if let Some(text) = self
+            .sample
+            .as_deref()
+            .or_else(|| self.toast.as_ref().map(|(msg, _)| msg.as_str()))
+        {
+            c.text(field, text, 13, c.p.ink, true);
+        } else if s.ready {
+            let index = s
+                .photo_position()
+                .map_or_else(String::new, |(i, n)| format!("{i} / {n}    ·    "));
+            c.raw_text(
+                field,
+                &format!("{index}{} × {}", t.w, t.h),
+                CAPTION,
+                c.p.dim,
+                true,
+            );
+        }
+    }
     pub fn paint_transport(&mut self, c: &Canvas, s: &Session) {
         if self.hidden {
             return;
@@ -1310,6 +1372,10 @@ impl View {
             w
         };
         let h = h + self.offset();
+        if self.still && self.input.is_none() {
+            self.paint_photo(c, s, w, h);
+            return;
+        }
         if self.deck > 0 {
             s.studio.paint(self, c, s, h - 84);
         }
@@ -1646,7 +1712,7 @@ impl View {
         let y = if marker {
             // Float above the entire transport, including its waveform.
             let view = self.viewport();
-            (view.1 + view.3).min(self.h - 84 - self.deck) - SM - XXL
+            (view.1 + view.3).min(self.h - self.bottom_height()) - SM - XXL
         } else if r.1 < self.h / 2 {
             r.1 + r.3 + SM
         } else {
@@ -1703,6 +1769,9 @@ impl View {
             Mute => "静音  M",
             Prev => "上一个",
             Next => "下一个",
+            Photo(false) => "上一张  ↑",
+            Photo(true) => "下一张  ↓",
+            Zoom(0) => "重置缩放  Ctrl+0",
             BackFrame => "上一帧  D",
             ForwardFrame => "下一帧  F",
             Repeat => "单曲循环",

@@ -7,6 +7,7 @@ pub(super) enum Decision {
     Clear,
     Recover(usize),
     Chart(usize),
+    Photo(bool),
     Failure,
 }
 use Decision::*;
@@ -16,6 +17,7 @@ impl Decision {
             Clear => ("清空当前素材的全部批注？", "清空批注"),
             Recover(_) => ("恢复历史批注？", "恢复版本"),
             Chart(_) => ("打开色彩测试片？", "打开测试片"),
+            Self::Photo(_) => ("切换图片？", "切换图片"),
             Failure => ("PvPlayer 启动失败", "关闭"),
         }
     }

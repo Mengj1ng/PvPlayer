@@ -971,3 +971,12 @@ PvPlayer 启动失败	Couldn’t start PvPlayer	PvPlayer を起動できませ�
 将用所选版本替换当前素材的批注。	The selected version will replace this clip’s notes.	このクリップの注釈を選択した版で置き換えます。	이 클립의 주석을 선택한 버전으로 바꿉니다.
 可按 Ctrl+Z 撤销。原视频不会改变。	Undo with Ctrl+Z. The video stays unchanged.	Ctrl+Z で元に戻せます。元の映像は変更されません。	Ctrl+Z로 실행 취소할 수 있습니다. 원본은 변경되지 않습니다.
 请检查程序目录中的 libmpv-2.dll。	Check libmpv-2.dll in the app folder.	アプリの libmpv-2.dll を確認してください。	앱 폴더의 libmpv-2.dll을 확인하세요.
+上一张	Previous image	前の画像	이전 이미지
+下一张	Next image	次の画像	다음 이미지
+重置缩放	Reset zoom	ズームをリセット	확대/축소 재설정
+已经是最后一张	Last image in folder	最後の画像です	마지막 이미지입니다
+已经是第一张	First image in folder	最初の画像です	첫 번째 이미지입니다
+无法读取图片所在的文件夹	Cannot read image folder	画像フォルダーを開けません	이미지 폴더를 읽을 수 없습니다
+图片浏览	Browse images	画像を閲覧	이미지 탐색
+切换图片？	Switch images?	画像を切り替えますか？	이미지를 전환할까요?
+切换图片	Switch image	画像を切り替え	이미지 전환

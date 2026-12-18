@@ -304,6 +304,7 @@ pub fn request_id(base: u64, serial: u64) -> u64 {
 pub struct Session {
     pub seq: Option<crate::sequence::Sequence>,
     pub scan: Option<crate::sequence::IndexJob>,
+    photos: Option<crate::sequence::PhotoFolder>,
     pub delta: Option<(u64, Option<crate::inspect::Pixels>)>,
     pub delta_at: Option<Instant>,
     pub use_proxy: bool,
@@ -398,6 +399,7 @@ impl Session {
                 ..Default::default()
             },
             siblings: None,
+            photos: None,
             ts_retry: false,
             ts_resume: None,
             queue: PlayQueue::from_paths([]),
@@ -719,7 +721,65 @@ impl Session {
             self.siblings = Some(crate::library::siblings(p.to_owned(), mode));
         }
     }
+    pub fn single_image(&self) -> bool {
+        self.photos.is_some() || self.seq.as_ref().is_some_and(|q| q.files.len() == 1)
+    }
+    pub fn photo_position(&self) -> Option<(usize, usize)> {
+        self.photos.as_ref()?.position()
+    }
+    pub fn photo_pending(&self) -> bool {
+        self.photos.as_ref().is_some_and(|q| q.pending())
+    }
+    pub fn browse_photo(&mut self, next: bool) {
+        if self.photos.is_none() {
+            let Some(q) = self.seq.as_ref().filter(|q| q.files.len() == 1) else {
+                return;
+            };
+            self.photos = Some(crate::sequence::PhotoFolder::new(q.files[0].clone()));
+        }
+        self.photos.as_mut().unwrap().step(next);
+    }
+    fn advance_photo(&mut self) -> bool {
+        let Some(folder) = self.photos.as_mut() else {
+            return false;
+        };
+        let path = match folder.poll() {
+            Ok(None) => return false,
+            Ok(Some(p)) => p,
+            Err(msg) => {
+                if folder.position().is_none() {
+                    self.photos = None;
+                }
+                self.notice = Some(msg.into());
+                return true;
+            }
+        };
+        // Preserve an explicitly assembled playlist. Only append a visited
+        // neighbor if it isn't already there, never replace an unrelated item.
+        let index = if self.queue.len() == 1 {
+            self.queue = PlayQueue::single(path);
+            self.queue_revision = self.queue_revision.wrapping_add(1);
+            0
+        } else if let Some(i) = self
+            .queue
+            .items()
+            .iter()
+            .position(|p| p.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
+        {
+            i
+        } else {
+            self.queue.append(PlayQueue::single(path));
+            self.queue_revision = self.queue_revision.wrapping_add(1);
+            self.queue.len() - 1
+        };
+        self.start_item(index);
+        true
+    }
     pub fn start(&mut self, index: usize) {
+        self.photos = None;
+        self.start_item(index);
+    }
+    fn start_item(&mut self, index: usize) {
         if index >= self.queue.len() {
             return;
         }
@@ -778,12 +838,19 @@ impl Session {
             // lifecycle still releases the renderer after idle.
             self.m.set("force-window", &Value::Str("yes".into()));
             self.m.command(1, &["stop"]);
-            self.scan = Some(crate::sequence::scan(path.to_owned(), self.audio_cfg));
+            let mut cfg = self.audio_cfg;
+            // Arrow navigation opens exactly the selected file. Direct opens
+            // and normal playlist selections still use sequence detection.
+            if self.photos.is_some() {
+                cfg[crate::prefs::img_detect] = 0;
+            }
+            self.scan = Some(crate::sequence::scan(path.to_owned(), cfg));
             return;
         }
         engine::load_video(&self.m, path, 101, self.software);
     }
     pub fn stop(&mut self) {
+        self.photos = None;
         self.ts_retry = false;
         self.ts_resume = None;
         self.siblings = None;
@@ -1071,7 +1138,10 @@ impl Session {
         if !self.loading {
             if let Some(n) = self.pending.take() {
                 self.start(n)
+            } else if self.photo_pending() {
+                changed |= self.advance_photo();
             } else if self.ready
+                && !self.single_image()
                 && !self.scrubbing
                 && self.st.eof
                 && self.continue_playing

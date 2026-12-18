@@ -1,6 +1,7 @@
 //! Local image sequences. A bounded, seekable mpv image list references the originals.
 use super::*;
 use crate::inspect::{Channel, Interpretation};
+use pvplayer::app::play_queue::PlayQueue;
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
@@ -21,6 +22,78 @@ struct Resume {
 pub fn image(path: &Path) -> bool {
     pvplayer::app::media_ext::is_sequence_image(path)
 }
+
+// A folder snapshot belongs to a single browsing session. Keep it separate
+// from the playlist so opening one photo doesn't enqueue a whole image cache.
+pub struct PhotoFolder {
+    scan: mpsc::Receiver<std::io::Result<PlayQueue>>,
+    files: Option<PlayQueue>,
+    delta: isize,
+}
+impl PhotoFolder {
+    fn index(file: &Path) -> std::io::Result<PlayQueue> {
+        let dir = file.parent().ok_or(std::io::ErrorKind::NotFound)?;
+        let paths = fs::read_dir(dir)?.filter_map(|e| {
+            let entry = e.ok()?;
+            let path = entry.path();
+            (image(&path) && entry.file_type().ok()?.is_file()).then_some(path)
+        });
+        let mut q = PlayQueue::from_paths(paths);
+        let i = q
+            .items()
+            .iter()
+            .position(|p| p.as_os_str().eq_ignore_ascii_case(file.as_os_str()))
+            .ok_or(std::io::ErrorKind::NotFound)?;
+        q.select(i);
+        Ok(q)
+    }
+    pub fn new(file: PathBuf) -> Self {
+        let (tx, scan) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(Self::index(&file));
+        });
+        Self {
+            scan,
+            files: None,
+            delta: 0,
+        }
+    }
+    pub fn step(&mut self, next: bool) {
+        self.delta = self.delta.saturating_add(if next { 1 } else { -1 });
+    }
+    pub fn pending(&self) -> bool {
+        self.delta != 0
+    }
+    pub fn position(&self) -> Option<(usize, usize)> {
+        let q = self.files.as_ref()?;
+        Some((q.cursor() + 1, q.len()))
+    }
+    pub fn poll(&mut self) -> Result<Option<PathBuf>, &'static str> {
+        if !self.pending() {
+            return Ok(None);
+        }
+        if self.files.is_none() {
+            match self.scan.try_recv() {
+                Ok(Ok(q)) => self.files = Some(q),
+                Err(mpsc::TryRecvError::Empty) => return Ok(None),
+                _ => return Err("无法读取图片所在的文件夹"),
+            }
+        }
+        let q = self.files.as_mut().unwrap();
+        let delta = std::mem::take(&mut self.delta);
+        let i = q.cursor().saturating_add_signed(delta).min(q.len() - 1);
+        if i == q.cursor() {
+            return Err(if delta > 0 {
+                "已经是最后一张"
+            } else {
+                "已经是第一张"
+            });
+        }
+        q.select(i);
+        Ok(q.current().map(Path::to_owned))
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Hash)]
 struct Pattern {
     dir: PathBuf,
@@ -560,6 +633,9 @@ impl Sequence {
         }
     }
     pub fn label(&self, t: f64) -> String {
+        if self.files.len() == 1 {
+            return self.ext.to_uppercase();
+        }
         let i = self.index(t);
         let no = split(&self.files[i]).map_or(self.first, |(_, n)| n);
         format!(
@@ -755,6 +831,47 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn large_photo_folder_keeps_one_index_for_repeated_keys() {
+        let dir = std::env::temp_dir().join(format!(
+            "pv-photos-{}-{}",
+            std::process::id(),
+            std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let path = |i| dir.join(format!("图像{i}.PNG"));
+        for i in 1..=2048 {
+            fs::File::create_new(path(i)).unwrap();
+        }
+        let started = std::time::Instant::now();
+        let mut folder = PhotoFolder::new(path(2));
+        for _ in 0..100 {
+            folder.step(true);
+        }
+        while folder.pending() {
+            if let Some(next) = folder.poll().unwrap() {
+                assert_eq!(next, path(102));
+            }
+            assert!(started.elapsed().as_secs() < 10);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(folder.position(), Some((102, 2048)));
+        eprintln!("Photo index 2048 images {:?}", started.elapsed());
+        let started = std::time::Instant::now();
+        for i in 103..=2048 {
+            folder.step(true);
+            assert_eq!(folder.poll().unwrap(), Some(path(i)));
+        }
+        eprintln!("Photo cursor 1946 cached steps {:?}", started.elapsed());
+        folder.step(true);
+        assert!(folder.poll().is_err());
+        assert!(!folder.pending());
+        for i in 1..=2048 {
+            fs::remove_file(path(i)).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
+    }
+
     #[test]
     fn float_y_is_full_range_and_the_inspector_keeps_source_values() {
         use exr::prelude::{Image, SpecificChannels, WritableImage};

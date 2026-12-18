@@ -577,25 +577,40 @@ fn render(app: &mut App, name: &str) {
         if name.starts_with("live-") {
             app.session.scopes.paint_test(&c, app.v.viewport());
         }
-        if matches!(
+        let photo = matches!(name, "single-photo" | "next-photo");
+        let frame;
+        let shot = if photo {
+            let s = &mut app.session;
+            s.m.command(91, &["screenshot-raw", "window", "rgba"]);
+            frame = inspect::Pixels::read(preview::wait(&mut s.m, true).unwrap()).unwrap();
+            Some(&frame)
+        } else if matches!(
             name,
             "review" | "scopes" | "vector" | "histogram" | "basic" | "wave-hd"
         ) {
-            let shot = app
-                .session
-                .monitor
-                .probe
-                .as_ref()
-                .unwrap()
-                .output
-                .as_ref()
-                .unwrap();
+            Some(
+                app.session
+                    .monitor
+                    .probe
+                    .as_ref()
+                    .unwrap()
+                    .output
+                    .as_ref()
+                    .unwrap(),
+            )
+        } else {
+            None
+        };
+        if let Some(shot) = shot {
             let mut bgra = Vec::with_capacity(shot.w * shot.h * 4);
             for y in 0..shot.h {
                 for x in 0..shot.w {
                     let [r, g, b, a] = shot.at(x, y);
                     bgra.extend([b, g, r, a]);
                 }
+            }
+            if photo {
+                assert!(bgra.as_chunks::<4>().0.iter().any(|p| p[1] > 80));
             }
             c.bitmap(app.v.viewport(), shot.w as i32, shot.h as i32, &bgra);
         }
@@ -3114,6 +3129,137 @@ fn hidden_control_probe<T>(probe: impl FnOnce(&mut App) -> T) -> T {
         GdiplusShutdown(token);
         result
     }
+}
+
+#[test]
+#[ignore = "requires hidden Win32 window, libmpv and ffmpeg"]
+fn still_photo_folder_navigation() {
+    let root = std::env::temp_dir().join(format!(
+        "pv-photo-{}-{}",
+        std::process::id(),
+        std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let png = root.join("设计图1.PNG");
+    let jpg = root.join("设计图2.jpg");
+    let last = root.join("设计图10.JPEG");
+    std::fs::copy("docs/about.png", &png).unwrap();
+    assert!(
+        studio::command(&png)
+            .unwrap()
+            .args(["-vframes", "1", "-vf", "scale=320:180", "-update", "1"])
+            .arg(&jpg)
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::copy(&jpg, &last).unwrap();
+    let other = root.join("设计图3.mp4");
+    std::fs::write(&other, []).unwrap();
+    let nested = root.join("设计图5.png");
+    std::fs::create_dir(&nested).unwrap();
+    hidden_control_probe(|app| {
+        app.apply_prefs(prefs::Prefs::default(), false);
+        app.v.motion = false;
+        let ready = |app: &mut App, path: &std::path::Path| {
+            wait_for(app, |a| {
+                let s = &a.session;
+                s.ready
+                    && s.settled()
+                    && s.st.pause
+                    && !s.photo_pending()
+                    && s.queue.current() == Some(path)
+                    && s.st.w > 0
+            });
+            assert!(app.v.still && app.v.banner.is_none());
+        };
+        app.session.open(vec![png.clone()]);
+        ready(app, &png);
+        let vol = app.session.st.vol;
+        render(app, "single-photo");
+        assert!(app.v.hits.iter().any(|(_, a)| *a == Photo(true)));
+        assert!(app.v.hits.iter().any(|(_, a)| *a == Photo(false)));
+        assert!(
+            !app.v
+                .hits
+                .iter()
+                .any(|(_, a)| matches!(a, Seek | Play | Speed | Volume | Time | SequenceRate))
+        );
+        app.key(40, false);
+        ready(app, &jpg);
+        assert_eq!(app.session.st.w, 320);
+        render(app, "next-photo");
+        assert_eq!(app.session.photo_position(), Some((2, 3)));
+        app.key(40, true);
+        ready(app, &last);
+        app.key(40, false);
+        ready(app, &last);
+        assert_eq!(app.session.photo_position(), Some((3, 3)));
+        assert_eq!(app.session.queue.len(), 1);
+        app.key(38, false);
+        app.key(38, true);
+        ready(app, &png);
+        assert_eq!(app.session.st.vol, vol);
+        assert_eq!(app.session.photo_position(), Some((1, 3)));
+        app.key(38, false);
+        ready(app, &png);
+        assert_eq!(app.session.photo_position(), Some((1, 3)));
+        // A multi-selection must keep its existing entries and deduplicate
+        // images visited by the photo toolbar.
+        app.session.open(vec![png.clone(), last.clone()]);
+        ready(app, &png);
+        assert_eq!(app.session.queue.len(), 2);
+        for target in [&jpg, &last] {
+            app.action(Photo(true));
+            ready(app, target);
+        }
+        assert_eq!(app.session.queue.len(), 3);
+        assert!(app.session.queue.items().contains(&png));
+        app.action(Photo(false));
+        ready(app, &jpg);
+        assert_eq!(app.session.queue.len(), 3);
+        // A normal direct open still detects numbered frames.
+        let first = root.join("render.0001.png");
+        let second = root.join("render.0002.png");
+        for p in [&first, &second] {
+            std::fs::copy(&png, p).unwrap();
+        }
+        app.session.pause_on_start = true;
+        app.session.open(vec![first.clone()]);
+        wait_for(app, |a| {
+            a.session.ready && a.session.st.pause && a.session.settled()
+        });
+        assert!(!app.v.still && app.session.photo_position().is_none());
+        assert_eq!(app.session.seq.as_ref().unwrap().files.len(), 2);
+        render(app, "numbered-sequence");
+        assert!(app.v.hits.iter().any(|(_, a)| *a == Seek));
+        app.key(40, false);
+        wait_for(app, |a| a.session.st.vol < vol);
+        assert_eq!(app.session.queue.current(), Some(first.as_path()));
+        let clip = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("samples/h264-aac.mp4");
+        if clip.is_file() {
+            app.session.open(vec![clip.clone()]);
+            wait_for(app, |a| {
+                a.session.ready && a.session.st.pause && a.session.settled()
+            });
+            assert!(!app.v.still);
+            render(app, "video-after-photo");
+            assert!(app.v.hits.iter().any(|(_, a)| *a == Seek));
+            let quiet = app.session.st.vol;
+            app.key(38, false);
+            wait_for(app, |a| a.session.st.vol > quiet);
+            assert_eq!(app.session.queue.current(), Some(clip.as_path()));
+        }
+        app.session.stop();
+        for p in [first, second] {
+            std::fs::remove_file(p).unwrap();
+        }
+    });
+    for p in [png, jpg, last, other] {
+        std::fs::remove_file(p).unwrap();
+    }
+    std::fs::remove_dir(nested).unwrap();
+    std::fs::remove_dir(root).unwrap();
 }
 
 /// A sidebar should consume wheel input only inside its actual content bounds.

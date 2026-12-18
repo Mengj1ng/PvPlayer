@@ -421,7 +421,7 @@ impl App {
             self.life.tick = None;
         }
         let Some(p) = s.queue.current() else { return };
-        if !s.ready || s.scrubbing || !s.settled() || s.st.dur <= 0. {
+        if !s.ready || s.single_image() || s.scrubbing || !s.settled() || s.st.dur <= 0. {
             return;
         }
         let hash = key(p);

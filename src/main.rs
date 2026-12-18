@@ -422,6 +422,7 @@ impl App {
                 && self.compare.is_none()
                 && (self.panel_growth.is_none() || self.v.full || self.v.maximized);
             let cover = self.v.deck > 0
+                && !self.v.still
                 && self.compare.is_none()
                 && !self.v.full
                 && !self.v.frameless
@@ -803,6 +804,7 @@ impl App {
             || self.v.suppress_thumb
             || s.limit_preview()
             || !self.prefs.flag(prefs::preview)
+            || s.single_image()
             || !s.ready
             || s.st.w == 0
             || s.st.dur <= 0.
@@ -872,6 +874,10 @@ impl App {
             return;
         }
         let mut dirty = self.session.poll();
+        // Keep the photo bar stable while a newly selected image is indexed.
+        let still = self.session.single_image() || self.v.still && self.session.scan.is_some();
+        dirty |= self.v.still != still;
+        self.v.still = still;
         self.watch();
         dirty |= self.qc_tick();
         dirty |= self.report_tick();
@@ -927,6 +933,7 @@ impl App {
             dirty |= b.b.studio_tick(self.prefs, true);
         }
         if let Some(q) = &self.session.seq
+            && (!self.v.still || q.layers.is_some())
             && self.v.banner.is_none()
             && !self.v.full
             && !self.v.frameless
@@ -956,6 +963,7 @@ impl App {
         self.preview.reset(self.session.generation);
         let s = &mut self.session;
         let pace = if !s.ready
+            || s.single_image()
             || s.seq.as_ref().is_some_and(|q| q.layers.is_some())
             || !s.strip_enabled
             || s.st.w == 0
@@ -1100,6 +1108,7 @@ impl App {
             || anim
             || (self.v.slide > 0. && self.v.slide < 1.)
             || self.session.scan.is_some()
+            || self.session.photo_pending()
             || self.session.quick.visible()
             || self.session.studio.busy()
             || self.v.motion && self.session.studio.growing()
@@ -1150,7 +1159,8 @@ impl App {
                 unsafe {
                     let mut r = RECT::default();
                     GetClientRect(self.win, &mut r);
-                    r.top = (r.bottom - ((86 + self.v.deck) as f32 * self.v.scale).ceil() as i32)
+                    r.top = (r.bottom
+                        - ((2 + self.v.bottom_height()) as f32 * self.v.scale).ceil() as i32)
                         .max(0);
                     InvalidateRect(self.win, &r, 0);
                 }
@@ -1387,6 +1397,11 @@ impl App {
         let s = &mut self.session;
         self.pan.deselect();
         match decision {
+            prompt::Decision::Photo(next) => {
+                s.browse_photo(next);
+                self.v.toast = None;
+                self.tick();
+            }
             prompt::Decision::Chart(i) => {
                 let name = format!("{}.mkv", pvplayer::quality::MODES[i]);
                 let mut file = std::env::current_exe()
@@ -1853,6 +1868,7 @@ impl App {
             ),
             Gain(n) => s.volume(s.st.vol + self.prefs.gain() * n as f64),
             Size(n) => self.resize_video(n),
+            Jump if s.single_image() => {}
             Jump => self.begin_address(),
             Capture(display) if s.ready => {
                 if let Some(file) = input::file_dialog(self.win, true, "PNG 图像\0*.png\0", "png")
@@ -1914,6 +1930,7 @@ impl App {
             Screen if !self.prefs.flag(prefs::click) && s.ready => {}
             Screen if s.queue.is_empty() => self.action(Open),
             Play if s.queue.is_empty() => self.action(Open),
+            Screen | Play if s.single_image() => {}
             Screen | Play => s.toggle(),
             Pin => unsafe {
                 self.v.pinned = !self.v.pinned;
@@ -1949,6 +1966,17 @@ impl App {
             Close => self.close_window(),
             Quit => unsafe { PostQuitMessage(0) },
             Mute => s.toggle_mute(),
+            Photo(next) => {
+                let decision = prompt::Decision::Photo(next);
+                if !s.notes.items.is_empty() && !s.notes.remember {
+                    self.prompt(
+                        decision,
+                        locale::tr("切换素材将丢失未保存的批注。").into_owned(),
+                    );
+                } else {
+                    self.confirmed(decision);
+                }
+            }
             BackFrame | ForwardFrame => s.step(a == BackFrame),
             Prev if s.queue.previous_path().is_some() => s.start(s.queue.cursor() - 1),
             Next if s.queue.next_path().is_some() => s.start(s.queue.cursor() + 1),
@@ -2332,6 +2360,7 @@ impl App {
 
             37 => Step(-1),
             39 => Step(1),
+            38 | 40 if !ctrl && !shift && !alt && s.single_image() => Photo(key == 40),
             38 => Gain(1),
             40 => Gain(-1),
             220 => LoopAB,
@@ -2390,8 +2419,14 @@ impl App {
         {
             let y = self.v.mouse.1;
             let top = (0..if self.v.topbar { 46 } else { 6 }).contains(&y);
-            let bottom =
-                y >= self.v.h - if self.v.bottom { 84 + self.v.deck } else { 6 } && y < self.v.h;
+            let bottom = y
+                >= self.v.h
+                    - if self.v.bottom {
+                        self.v.bottom_height()
+                    } else {
+                        6
+                    }
+                && y < self.v.h;
             if (top, bottom) != (self.v.topbar, self.v.bottom) {
                 self.v.topbar = top;
                 self.v.bottom = bottom;

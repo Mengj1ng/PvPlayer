@@ -209,7 +209,7 @@ fn channel_tools(s: &Session) -> Vec<Item> {
     use inspect::{Channel::*, Interpretation::*};
     let m = &s.monitor;
     let mut v = vec![];
-    if s.seq.is_some() {
+    if s.seq.is_some() && !s.single_image() {
         v.push(group("序列帧率", sequence_rates(s)));
     }
     if s.seq.as_ref().is_some_and(|q| q.layers.is_some()) {
@@ -478,40 +478,55 @@ pub fn root(app: &App) -> Vec<Item> {
         .icon(icons::FOLDER_OPEN),
         cmd("关闭播放\tF4", Stop).icon(icons::CLOSE_CIRCLE),
         sep(),
-        group(
-            "播放",
-            vec![
-                cmd(
-                    if s.ready && !s.st.pause {
-                        "暂停\tSpace"
-                    } else {
-                        "播放\tSpace"
-                    },
-                    Play,
-                ),
-                cmd("上一个文件\tPgUp", Prev),
-                cmd("下一个文件\tPgDn", Next),
-                sep(),
-                group(
-                    "跳转",
-                    vec![
-                        cmd(format!("后退 {step} 秒\t←"), Step(-1)),
-                        cmd(format!("前进 {step} 秒\t→"), Step(1)),
-                        cmd("上一帧\tD", BackFrame),
-                        cmd("下一帧\tF", ForwardFrame),
-                        cmd("转到时间码…\tG", Jump),
-                    ],
-                ),
-                group("播放速度", choices(app, Speed)),
-                cmd("单个循环\tShift+R", Repeat).mark(s.repeat),
-                group("区段循环\tB", loops()),
-                group("章节与书签\tH", bookmarks(s)),
-                cmd("切换时间显示\tShift+T", Time).mark(app.v.tc_mode != 0),
-                sep(),
-                cmd("播放设置…", Options(2)),
-            ],
-        )
-        .icon(icons::PLAY_CIRCLE),
+        if s.single_image() {
+            group(
+                "图片浏览",
+                vec![
+                    cmd("上一张\t↑", Photo(false)),
+                    cmd("下一张\t↓", Photo(true)),
+                    sep(),
+                    cmd("重置缩放\tCtrl+0", Zoom(0)),
+                    cmd("顺时针旋转 90°", Rotate),
+                    group("透明背景", choices(app, Alpha)),
+                ],
+            )
+            .icon(icons::PICTURE)
+        } else {
+            group(
+                "播放",
+                vec![
+                    cmd(
+                        if s.ready && !s.st.pause {
+                            "暂停\tSpace"
+                        } else {
+                            "播放\tSpace"
+                        },
+                        Play,
+                    ),
+                    cmd("上一个文件\tPgUp", Prev),
+                    cmd("下一个文件\tPgDn", Next),
+                    sep(),
+                    group(
+                        "跳转",
+                        vec![
+                            cmd(format!("后退 {step} 秒\t←"), Step(-1)),
+                            cmd(format!("前进 {step} 秒\t→"), Step(1)),
+                            cmd("上一帧\tD", BackFrame),
+                            cmd("下一帧\tF", ForwardFrame),
+                            cmd("转到时间码…\tG", Jump),
+                        ],
+                    ),
+                    group("播放速度", choices(app, Speed)),
+                    cmd("单个循环\tShift+R", Repeat).mark(s.repeat),
+                    group("区段循环\tB", loops()),
+                    group("章节与书签\tH", bookmarks(s)),
+                    cmd("切换时间显示\tShift+T", Time).mark(app.v.tc_mode != 0),
+                    sep(),
+                    cmd("播放设置…", Options(2)),
+                ],
+            )
+            .icon(icons::PLAY_CIRCLE)
+        },
         group(
             "字幕",
             vec![
@@ -545,8 +560,22 @@ pub fn root(app: &App) -> Vec<Item> {
             "声音",
             vec![
                 group("选择音轨", tracks(app, false)),
-                cmd("增加音量\t↑", Gain(1)),
-                cmd("减小音量\t↓", Gain(-1)),
+                cmd(
+                    if s.single_image() {
+                        "增加音量"
+                    } else {
+                        "增加音量\t↑"
+                    },
+                    Gain(1),
+                ),
+                cmd(
+                    if s.single_image() {
+                        "减小音量"
+                    } else {
+                        "减小音量\t↓"
+                    },
+                    Gain(-1),
+                ),
                 cmd("静音\tM", Mute).mark(s.st.mute),
                 sep(),
                 cmd("音频波形\tShift+W", StudioToggle(prefs::waveform))

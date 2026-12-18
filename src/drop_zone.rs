@@ -244,7 +244,12 @@ impl App {
         let queue = client
             && self.v.panel == Panel::Queue
             && point.0 >= video_w
-            && (top..self.v.h - if video_w < 560 { 84 + self.v.deck } else { 0 })
+            && (top..self.v.h
+                - if video_w < 560 {
+                    self.v.bottom_height()
+                } else {
+                    0
+                })
                 .contains(&point.1);
         let edge = client
             && self.v.viewport().hit(point)
