@@ -938,6 +938,164 @@ fn exr_desktop(app: &App) -> [[u8; 3]; 12] {
     }
 }
 
+// Values for [0.33, 0.19, 0.08] were generated independently with
+// OpenColorIO 2.6, cg-config-v4.0.0_aces-v2.0_ocio-v2.5, to sRGB Rec.709.
+// Use the actual EXR header, decoder, GPU output and optional desktop readback.
+fn check_exr_gamuts(app: &mut App, desktop: bool) {
+    use exr::meta::attribute::{AttributeValue, Chromaticities};
+    use exr::prelude::{Image, SpecificChannels, Vec2, WritableImage};
+    let temp = std::env::temp_dir().join(format!(
+        "pv-gamut-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&temp).unwrap();
+    let old = app.session.audio_cfg;
+    let mut cfg = prefs::Prefs::default();
+    // Each tagged chart is a separate image, even when its filename is numbered.
+    cfg[prefs::img_detect] = 0;
+    app.session.pause_on_start = true;
+    let mut max_delta = 0;
+    for (i, (id, prim, expected)) in [
+        ("lin_rec709_scene", 0, [155, 121, 80]),
+        ("lin_ap1_scene", 1, [177, 115, 69]),
+        ("lin_ap0_scene", 2, [201, 112, 69]),
+        ("lin_p3d65_scene", 3, [162, 119, 73]),
+        ("lin_rec2020_scene", 4, [175, 116, 72]),
+        ("lin_adobergb_scene", 5, [167, 121, 78]),
+        ("xy", 1, [177, 115, 69]),
+        ("srgb_rec709_scene", 0, [84, 48, 20]),
+        ("srgb_ap1_scene", 1, [102, 41, 8]),
+        ("srgb_p3d65_scene", 3, [90, 46, 12]),
+        ("straight", 1, [177, 115, 69]),
+        ("manual", 0, [155, 121, 80]),
+        ("stops", 1, [177, 115, 69]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let f = temp.join(format!("{id}-color-{i}-fixture.exr"));
+        let gain = if id == "stops" { 4.0f32 } else { 1. };
+        let mut image = Image::from_channels(
+            (384, 216),
+            SpecificChannels::rgba(|p: Vec2<usize>| {
+                if p.x() >= 256 {
+                    return (0.18 * gain, 0.18 * gain, 0.18 * gain, 1.0f32);
+                }
+                let a = if p.x() < 128 || id.starts_with("srgb") {
+                    1.0f32
+                } else {
+                    0.5
+                };
+                (0.33 * gain, 0.19 * gain, 0.08 * gain, a)
+            }),
+        );
+        if id == "xy" {
+            image.attributes.chromaticities = Some(Chromaticities {
+                red: Vec2(0.713, 0.293),
+                green: Vec2(0.165, 0.830),
+                blue: Vec2(0.128, 0.044),
+                white: Vec2(0.32168, 0.33767),
+            });
+        } else {
+            let tag = if matches!(id, "manual" | "stops" | "straight") {
+                "lin_ap1_scene"
+            } else {
+                id
+            };
+            image
+                .attributes
+                .other
+                .insert("colorInteropID".into(), AttributeValue::Text(tag.into()));
+        }
+        image.write().to_file(&f).unwrap();
+        cfg[prefs::img_prim] = if id == "manual" {
+            0
+        } else {
+            crate::exr_color::AUTO
+        };
+        cfg[prefs::img_ev] = if id == "stops" { 6 } else { 9 };
+        cfg[prefs::img_alpha] = usize::from(id == "straight");
+        app.session.audio_cfg = cfg;
+        app.session.open(vec![f]);
+        wait_for(app, |a| {
+            a.session.ready && a.session.st.pause && a.session.settled() && a.session.st.w == 384
+        });
+        let seq = app.session.seq.as_ref().unwrap();
+        assert_eq!(seq.files.len(), 1);
+        assert_eq!(seq.primaries(), prim, "{id} {:?}", seq.exr_input());
+        app.session.backdrop(Backdrop::Black);
+        let t = Instant::now();
+        wait_for(app, |_| t.elapsed() >= Duration::from_millis(200));
+        let s = &mut app.session;
+        s.m.command(91, &["screenshot-raw", "window", "rgba"]);
+        let shot = inspect::Pixels::read(preview::wait(&mut s.m, true).unwrap()).unwrap();
+        let w = shot.w.min(shot.h * 16 / 9);
+        let bands = [1, 3, 5].map(|i| {
+            let [r, g, b, _] = shot.at((shot.w - w) / 2 + w * i / 6, shot.h / 2);
+            [r, g, b]
+        });
+        let gray = if id.starts_with("srgb") { 46 } else { 118 };
+        let soft = if id == "straight" {
+            [129, 83, 48]
+        } else {
+            expected
+        };
+        let reference = [expected, soft, [gray; 3]];
+        report::verify_exr_black(&app.session, reference);
+        eprintln!("EXR RGB {id} output={bands:?} reference={reference:?}");
+        let mut verify = |values: [[u8; 3]; 3]| {
+            let diff = values
+                .into_iter()
+                .flatten()
+                .zip(reference.into_iter().flatten())
+                .map(|(x, y)| x.abs_diff(y))
+                .max()
+                .unwrap();
+            assert!(diff <= 2, "{id} {values:?} expected {reference:?}");
+            max_delta = max_delta.max(diff);
+        };
+        verify(bands);
+        if desktop {
+            let rgb = exr_desktop(app);
+            verify([rgb[1], rgb[5], rgb[9]]);
+        }
+        if id == "lin_ap1_scene" {
+            let generation = app.session.generation;
+            let prev = app.prefs;
+            let mut adjusted = prev;
+            adjusted[prefs::img_ev] = 7;
+            app.apply_prefs(adjusted, false);
+            assert_eq!(generation, app.session.generation);
+            assert!(app.session.ready && app.session.scan.is_none());
+            let t = Instant::now();
+            wait_for(app, |_| t.elapsed() >= Duration::from_millis(250));
+            let s = &mut app.session;
+            s.m.command(91, &["screenshot-raw", "window", "rgba"]);
+            let shot = inspect::Pixels::read(preview::wait(&mut s.m, true).unwrap()).unwrap();
+            let neutral = shot.at((shot.w - w) / 2 + 5 * w / 6, shot.h / 2);
+            assert!(
+                neutral[..3].iter().all(|x| x.abs_diff(85) <= 2),
+                "{neutral:?}"
+            );
+            app.apply_prefs(prev, false);
+            assert_eq!(generation, app.session.generation);
+        }
+    }
+    eprintln!("EXR color checks max_delta={max_delta} desktop={desktop}");
+    app.session.stop();
+    app.session.audio_cfg = old;
+    std::fs::remove_dir_all(temp).unwrap();
+}
+#[test]
+#[ignore = "requires the Windows renderer"]
+fn exr_ocio_output() {
+    hidden_control_probe(|app| check_exr_gamuts(app, false));
+}
+
 fn check_exr_reference(app: &mut App, dir: PathBuf) {
     let mut cfg = prefs::Prefs::default();
     cfg[prefs::img_rate] = 8;
@@ -1026,6 +1184,7 @@ fn check_exr_reference(app: &mut App, dir: PathBuf) {
         }
     }
     app.session.stop();
+    check_exr_gamuts(app, true);
 }
 
 fn check_sequences(app: &mut App) {
@@ -1367,6 +1526,16 @@ fn drag_bench(app: &mut App, file: &str) {
         assert!(!app.session.quick.visible());
         app.event(WM_LBUTTONUP, 0, point(282));
         wait_for(app, source);
+        let hot_targets = [637, 182, 823, 427, 110, 711, 264, 539];
+        let all_hot = hot_targets.iter().all(|&x| {
+            app.session
+                .quick
+                .at(app
+                    .session
+                    .st
+                    .snap(f64::from(x) * app.session.st.dur / 1000.))
+                .is_some()
+        });
         app.action(Play);
         wait_for(app, |a| !a.session.st.pause);
         app.event(WM_LBUTTONDOWN, 1, point(302));
@@ -1389,11 +1558,7 @@ fn drag_bench(app: &mut App, file: &str) {
                 wait_for(app, |a| source(a) && !a.session.quick.visible());
                 let mut elapsed = Vec::new();
                 let mut cached = 0;
-                for x in [637, 182, 823, 427, 110, 711, 264, 539]
-                    .into_iter()
-                    .cycle()
-                    .take(24)
-                {
+                for x in hot_targets.into_iter().cycle().take(24) {
                     let start = Instant::now();
                     app.event(WM_MOUSEMOVE, 1, point(x));
                     loop {
@@ -1414,6 +1579,16 @@ fn drag_bench(app: &mut App, file: &str) {
                     "HELD fast={enabled} cached={cached}/24 p50_us={} p95_us={} data={elapsed:?}",
                     elapsed[11], elapsed[22]
                 );
+                if enabled
+                    && all_hot
+                    && matches!(file, "stress/scrub60.mp4" | "stress/scrub60.mov")
+                    && !studio::pressure(Instant::now()).0
+                {
+                    assert!(
+                        cached >= 22,
+                        "warm drag lost its short-clip previews after playback"
+                    );
+                }
             }
             app.prefs[prefs::quick_mp4] = 1;
         }

@@ -40,7 +40,7 @@ struct Field {
     default: usize,
 }
 macro_rules! settings{
-    ($($name:ident,$pg:literal,$title:literal,$desc:literal,$options:expr,$default:literal;)*)=>{
+    ($($name:ident,$pg:literal,$title:literal,$desc:literal,$options:expr,$default:expr;)*)=>{
         #[allow(non_camel_case_types)]
         #[derive(Debug,Copy,Clone,PartialEq,Eq)]
         #[repr(usize)]
@@ -140,9 +140,9 @@ settings! {
     render_watch,12,"渲染目录更新","文件稳定后刷新序列，保留当前帧或跳到最新帧",&["关闭","保留当前帧","跟随最新帧"],0;
     img_detect,12,"自动识别序列","按目录、前后缀和编号位数归组",&[],1;
     img_rate,12,"序列帧率","按渲染或合成项目的帧率解释",crate::sequence::RATE_LABELS,1;
-    img_prim,12,"线性输入原色","在线性合成前转换至 Rec.709",&["Rec.709","ACEScg","ACES2065-1"],0;
+    img_prim,12,"图像输入原色","自动读取 EXR 标记，缺失时按 Rec.709 预览",crate::exr_color::OPTIONS,crate::exr_color::AUTO;
     img_ev,12,"序列曝光补偿","仅影响线性素材的合成预览 · EV",&["−10","−8","−6","−5","−4","−3","−2","−1","−0.5","0","+0.5","+1","+2","+3","+4","+5","+6","+8","+10"],9;
-    img_space,12,"输入传递函数","自动按 EXR 线性、其他 sRGB 解释",&["自动","线性","sRGB"],0;
+    img_space,12,"输入传递函数","优先读取 EXR 标记，缺失时按线性解释",&["自动","线性","sRGB"],0;
     img_alpha,12,"Alpha 解释","EXR 默认黑底预乘，PNG 默认直通",&["自动","直通","预乘"],0;
     img_blend,12,"Alpha 合成空间","自动随输入，线性合成在显示转换前完成",&["自动","线性","显示"],0;
     img_display,12,"显示变换","sRGB 输出使用 Rec.709 原色",&["sRGB","跟随色彩管理"],0;
@@ -765,12 +765,10 @@ impl App {
         if changed(alpha) {
             s.backdrop(Backdrop::ALL[cfg[alpha]]);
         }
-        if !first
-            && (s.seq.is_some() || s.scan.is_some())
-            && [
+        if !first && (s.seq.is_some() || s.scan.is_some()) {
+            let reload = [
                 img_rate,
                 img_space,
-                img_ev,
                 img_prim,
                 img_blend,
                 img_display,
@@ -780,9 +778,23 @@ impl App {
                 img_cache,
             ]
             .into_iter()
-            .any(changed)
-        {
-            s.reload_sequence();
+            .any(changed);
+            if reload {
+                s.reload_sequence();
+            } else if changed(img_ev) {
+                if s.ready
+                    && self.creator.shader.is_none()
+                    && let Some(seq) = s.seq.as_mut()
+                    && seq.update_exposure(cfg[img_ev])
+                {
+                    let q = s.seq.as_ref().unwrap();
+                    q.composite(s);
+                    s.scopes.invalidate();
+                    s.monitor.probe = None;
+                } else {
+                    s.reload_sequence();
+                }
+            }
         }
         if !cfg.flag(preview) {
             self.hide_preview();

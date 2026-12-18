@@ -168,6 +168,17 @@ impl Plan {
     }
     fn lanes(self, cores: usize, dual: bool) -> usize {
         // Reserve cores for playback, audio, analysis and the compositor.
+        // A second lane can cover the tail of a short PV before the pointer
+        // reaches it. Avoid parallel 4K passes and nested A/B decoders.
+        if !self.paged
+            && !dual
+            && !self.high_resolution()
+            && self.quality != 0
+            && cores >= 24
+            && (960..1800).contains(&self.frames)
+        {
+            return 2;
+        }
         if self.paged || self.frames < 1800 {
             return 1;
         }
@@ -297,38 +308,45 @@ impl Buffer {
             "{filter}fps={:.8}:start_time={phase:.9}:round=near,setpts=PTS-STARTPTS,scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags={flags}",
             self.fps
         );
+        let mut command = decoder(
+            file,
+            if plan.paged && quality == 0 {
+                "1"
+            } else if plan.paged {
+                "2"
+            } else {
+                "4"
+            },
+            start,
+        )?;
+        if !plan.paged
+            && quality > 0
+            && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 16)
+        {
+            command.args(["-filter_threads", "2"]);
+        }
         let mut p = Process(
-            decoder(
-                file,
-                if plan.paged && quality == 0 {
-                    "1"
-                } else if plan.paged {
-                    "2"
-                } else {
-                    "4"
-                },
-                start,
-            )?
-            .args([
-                "-map",
-                "0:V:0",
-                "-an",
-                "-sn",
-                "-vf",
-                &filter,
-                "-frames:v",
-                &slots.len().to_string(),
-                "-c:v",
-                "mjpeg",
-                "-q:v",
-                "5",
-                "-threads",
-                if quality == 0 { "1" } else { "2" },
-                "-f",
-                "image2pipe",
-                "pipe:1",
-            ])
-            .spawn()?,
+            command
+                .args([
+                    "-map",
+                    "0:V:0",
+                    "-an",
+                    "-sn",
+                    "-vf",
+                    &filter,
+                    "-frames:v",
+                    &slots.len().to_string(),
+                    "-c:v",
+                    "mjpeg",
+                    "-q:v",
+                    "5",
+                    "-threads",
+                    if quality == 0 { "1" } else { "2" },
+                    "-f",
+                    "image2pipe",
+                    "pipe:1",
+                ])
+                .spawn()?,
         );
         let mut input = BufReader::with_capacity(65536, p.0.stdout.take().unwrap());
         for slot in slots {
@@ -436,6 +454,19 @@ impl Drop for Quick {
     }
 }
 impl Quick {
+    // Slow seeks are exactly when previously decoded frames matter most.
+    // Suspend production separately from resizing the cache. A temporary
+    // backlog must not turn a hot index into a cold on-demand page.
+    fn low_memory_plan(&mut self, now: Instant, low: bool, dragging: bool) -> bool {
+        if low {
+            self.recover = Some(now + Duration::from_secs(5));
+        }
+        if dragging || self.visible() {
+            self.light
+        } else {
+            low || self.recover.is_some_and(|until| now < until)
+        }
+    }
     pub fn at(&self, t: f64) -> Option<&[u8]> {
         if self.failed || self.suspended {
             return None;
@@ -648,17 +679,9 @@ impl Session {
             st.pause,
             dragging,
         );
-        let now = Instant::now();
-        let under_load =
-            light || critical || mode == 0 && self.health.constrained() && profile == 0;
-        if under_load {
-            self.quick.recover = Some(now + Duration::from_secs(5));
-        }
-        let light = if dragging || self.quick.visible() {
-            self.quick.light
-        } else {
-            under_load || self.quick.recover.is_some_and(|t| now < t)
-        };
+        let light = self
+            .quick
+            .low_memory_plan(Instant::now(), light || critical, dragging);
         if critical && !dragging && !self.quick.visible() {
             self.quick = Quick::default();
             self.quick.throttled = true;
@@ -707,7 +730,8 @@ impl Session {
         }
         self.quick.light = light;
         self.quick.throttled = hold || light;
-        let can_fill = !hold && plan.can_fill(st.pause, ready, dragging);
+        let can_fill =
+            !hold && (!light || st.pause && !dragging) && plan.can_fill(st.pause, ready, dragging);
         self.quick
             .fill(path, plan, st.time(), st.pause, can_fill, dual);
         if let Some(t) = self.quick.shown {
@@ -915,6 +939,20 @@ mod tests {
 mod checks {
     use super::*;
     use proptest::prelude::*;
+    #[test]
+    fn contention_pauses_production_without_discarding_hot_frames() {
+        let mut q = Quick::default();
+        let now = Instant::now();
+        let (low, hold) = throttle(0, false, false, true, false, false);
+        assert!(hold);
+        assert!(!q.low_memory_plan(now, low, false));
+        assert!(!q.low_memory_plan(now, true, true));
+        assert!(q.low_memory_plan(now, true, false));
+        q.light = true;
+        assert!(q.low_memory_plan(now + Duration::from_secs(4), false, false));
+        assert!(q.low_memory_plan(now + Duration::from_secs(6), false, true));
+        assert!(!q.low_memory_plan(now + Duration::from_secs(6), false, false));
+    }
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(4096))]
         #[test]
@@ -922,7 +960,8 @@ mod checks {
             let p=Plan{source:[1920,1080],frames,fps:60.,quality,paged};
             let n=p.lanes(cores,dual);
             prop_assert!((1..=if dual{2}else{4}).contains(&n),"decoder count");
-            if paged||cores<16||frames<1800{prop_assert_eq!(n,1);}
+            if paged||cores<16||frames<960||frames<1800&&(cores<24||dual||quality==0){prop_assert_eq!(n,1);}
+            if frames<1800 {prop_assert!(n<=2);}
             let size=frames.div_ceil(n);
             let mut total=0;
             for i in 0..n {

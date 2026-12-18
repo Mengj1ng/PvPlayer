@@ -7,6 +7,7 @@ mod displays;
 mod draw;
 mod drop_zone;
 mod explorer;
+mod exr_color;
 mod health;
 mod ink;
 mod input;

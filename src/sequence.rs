@@ -36,7 +36,10 @@ pub fn snapshot(file: &Path, mode: u8) -> Option<u64> {
                 && (mode != 3 || i >= n)
                 && entry.file_type().ok()?.is_file()
             {
-                paths.push(path);
+                // Windows includes size and modification time in directory
+                // enumeration. Avoid a separate file open for every frame.
+                let meta = entry.metadata().ok()?;
+                paths.push((path, meta.len(), meta.modified().ok()?));
                 if paths.len() > 500000 {
                     return None;
                 }
@@ -44,19 +47,19 @@ pub fn snapshot(file: &Path, mode: u8) -> Option<u64> {
         }
         paths.sort_unstable();
     } else {
-        paths.push(file.to_owned())
+        let m = fs::metadata(file).ok()?;
+        paths.push((file.to_owned(), m.len(), m.modified().ok()?))
     }
     if paths.is_empty() {
         return None;
     }
-    for p in paths {
-        let m = fs::metadata(&p).ok()?;
-        if m.len() == 0 {
+    for (p, len, modified) in paths {
+        if len == 0 {
             return None;
         }
         p.hash(&mut h);
-        m.len().hash(&mut h);
-        m.modified().ok()?.hash(&mut h)
+        len.hash(&mut h);
+        modified.hash(&mut h)
     }
     Some(h.finish())
 }
@@ -421,7 +424,7 @@ rates! {
 // Columns from OCIO 2.6 cg-config-v4.0.0_aces-v2.0_ocio-v2.5.
 // Scene-linear to linear Rec.709, including the D60 to D65 adaptation.
 // No display rendering transform or clamp is involved at this stage.
-pub(crate) const PRIMARIES: [[f32; 9]; 3] = [
+pub(crate) const PRIMARIES: [[f32; 9]; 6] = [
     [1., 0., 0., 0., 1., 0., 0., 0., 1.],
     [
         1.705051,
@@ -445,8 +448,41 @@ pub(crate) const PRIMARIES: [[f32; 9]; 3] = [
         -0.09623917,
         1.1683534,
     ],
+    [
+        1.2249402,
+        -0.042056955,
+        -0.019637555,
+        -0.22494018,
+        1.0420569,
+        -0.07863604,
+        0.,
+        0.,
+        1.0982736,
+    ],
+    [
+        1.660491,
+        -0.12455048,
+        -0.018150764,
+        -0.5876411,
+        1.1328999,
+        -0.1005789,
+        -0.07284986,
+        -0.008349422,
+        1.1187297,
+    ],
+    [
+        1.3983557,
+        0.,
+        0.,
+        -0.39835575,
+        1.,
+        -0.04292899,
+        0.,
+        0.,
+        1.0429289,
+    ],
 ];
-const EV: [f32; 19] = [
+pub(crate) const EV: [f32; 19] = [
     -10., -8., -6., -5., -4., -3., -2., -1., -0.5, 0., 0.5, 1., 2., 3., 4., 5., 6., 8., 10.,
 ];
 
@@ -463,7 +499,7 @@ fn aces_neutral_axis_and_exposure() {
     }
 }
 pub struct Sequence {
-    pub(crate) prim: usize,
+    color: crate::exr_color::Source,
     pub(crate) ev: f32,
     pub path: PathBuf,
     pub layers: Option<layers::Layers>,
@@ -476,15 +512,14 @@ pub struct Sequence {
     gray_float: bool,
     ext: String,
     cache: usize,
-    linear: bool,
+    pub(crate) linear: bool,
+    shaders: Vec<PathBuf>,
 }
 impl Drop for Sequence {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
-        if self.linear {
-            for back in Backdrop::ALL {
-                let _ = fs::remove_file(self.shader(back));
-            }
+        for path in &self.shaders {
+            let _ = fs::remove_file(path);
         }
     }
 }
@@ -573,12 +608,6 @@ fn build_mode(file: PathBuf, c: prefs::Prefs, mode: u8) -> Result<Sequence, Stri
         prev = num;
     }
     let fps = RATES[c[prefs::img_rate]];
-    let transfer = match c[prefs::img_space] {
-        1 => "linear",
-        2 => "srgb",
-        _ if exr => "linear",
-        _ => "srgb",
-    };
     let premul = match c[prefs::img_alpha] {
         1 => false,
         2 => true,
@@ -599,27 +628,43 @@ fn build_mode(file: PathBuf, c: prefs::Prefs, mode: u8) -> Result<Sequence, Stri
         c[prefs::img_rate],
         ext
     ));
-    let layers::ExrSource { layers, gray_float } = if exr {
+    let layers::ExrSource {
+        layers,
+        gray_float,
+        color,
+    } = if exr {
         layers::Layers::detect(&tmp, &files, fps, cache)?
     } else {
         Default::default()
     };
-    let handle = fs::File::create_new(&tmp).map_err(|e| e.to_string())?;
-    let (prim, ev) = if transfer == "linear" {
-        (c[prefs::img_prim], EV[c[prefs::img_ev]])
-    } else {
-        (0, 0.)
+    let transfer = match c[prefs::img_space] {
+        1 => "linear",
+        2 => "srgb",
+        _ if exr && !color.srgb => "linear",
+        _ => "srgb",
     };
+    let color = if exr || transfer == "linear" {
+        color.apply(c[prefs::img_prim])
+    } else {
+        color
+    };
+    let ev = if transfer == "linear" {
+        EV[c[prefs::img_ev]]
+    } else {
+        0.
+    };
+    let handle = fs::File::create_new(&tmp).map_err(|e| e.to_string())?;
     let linear = (gray_float && transfer == "linear")
-        || prim != 0
+        || color.prim != 0
         || ev != 0.
         || match c[prefs::img_blend] {
             0 => transfer == "linear",
             1 => true,
             _ => false,
         };
-    let seq = Sequence {
-        prim,
+    let mut seq = Sequence {
+        color,
+        shaders: Vec::new(),
         ev,
         path: tmp,
         layers,
@@ -660,10 +705,43 @@ pub fn scan(file: PathBuf, c: prefs::Prefs, mode: u8) -> IndexJob {
     }
 }
 impl Sequence {
-    fn shader(&self, back: Backdrop) -> PathBuf {
-        self.path.with_extension(format!("{}.glsl", back as u8))
+    fn data_pass(&self) -> bool {
+        self.gray_float
+            || self
+                .layers
+                .as_ref()
+                .is_some_and(|l| l.list[l.selected].is_data())
     }
-    fn write_shaders(&self) -> std::io::Result<()> {
+    fn separate_data_shader(&self) -> bool {
+        self.color.prim != 0
+            && (self.gray_float
+                || self
+                    .layers
+                    .as_ref()
+                    .is_some_and(|l| l.list.iter().any(layers::Pass::is_data)))
+    }
+    pub(crate) fn primaries(&self) -> usize {
+        if self.data_pass() { 0 } else { self.color.prim }
+    }
+    pub(crate) fn exr_input(&self) -> Option<String> {
+        if self.ext != "exr" {
+            return None;
+        }
+        if self.data_pass() {
+            return Some(format!("Data · {}", self.transfer));
+        }
+        Some(format!(
+            "{} · {} · {}",
+            crate::exr_color::NAMES[self.color.prim],
+            self.transfer,
+            self.color.origin.label()
+        ))
+    }
+    fn shader(&self, back: Backdrop, prim: usize) -> PathBuf {
+        self.path
+            .with_extension(format!("{}-{prim}-{}.glsl", back as u8, self.ev.to_bits()))
+    }
+    fn write_shaders(&mut self) -> std::io::Result<()> {
         for back in Backdrop::ALL {
             let bg = match back {
                 Backdrop::Black => "vec3(0.0)",
@@ -673,8 +751,23 @@ impl Sequence {
                     "mix(vec3(85.,88.,96.),vec3(133.,136.,148.),mod(dot(floor(HOOKED_pos*HOOKED_size/16.0),vec2(1.0)),2.0))/255.0"
                 }
             };
-            let code = self.matte_code(bg);
-            fs::File::create_new(self.shader(back))?.write_all(code.as_bytes())?;
+            let variants = [
+                Some(self.color.prim),
+                self.separate_data_shader().then_some(0),
+            ];
+            for prim in variants.into_iter().flatten() {
+                let path = self.shader(back, prim);
+                if self.shaders.contains(&path) {
+                    continue;
+                }
+                let mut file = fs::File::create_new(&path)?;
+                if let Err(e) = file.write_all(self.matte_code(bg, prim).as_bytes()) {
+                    drop(file);
+                    let _ = fs::remove_file(path);
+                    return Err(e);
+                }
+                self.shaders.push(path);
+            }
         }
         Ok(())
     }
@@ -695,9 +788,26 @@ impl Sequence {
                 rgb & 255
             )
         };
-        Some(self.matte_code(&bg))
+        Some(self.matte_code(&bg, self.primaries()))
     }
-    fn matte_code(&self, bg: &str) -> String {
+    // Keep each published shader immutable for gpu-next. Reuse it when
+    // revisiting an EV, and retain the stream, decoder and selected layer.
+    pub(crate) fn update_exposure(&mut self, index: usize) -> bool {
+        if self.transfer != "linear" {
+            return true;
+        }
+        if !self.linear {
+            return false;
+        }
+        let prev = self.ev;
+        self.ev = EV[index];
+        if self.write_shaders().is_err() {
+            self.ev = prev;
+            return false;
+        }
+        true
+    }
+    fn matte_code(&self, bg: &str, prim: usize) -> String {
         include_str!("linear.glsl")
             .replace("PV_EXR", if self.ext == "exr" { "1" } else { "0" })
             .replace(
@@ -712,7 +822,7 @@ impl Sequence {
                 "PV_SCENE",
                 &format!(
                     "mat3({})",
-                    PRIMARIES[self.prim]
+                    PRIMARIES[prim]
                         .iter()
                         .map(|n| format!("{n:.9}"))
                         .collect::<Vec<_>>()
@@ -724,8 +834,12 @@ impl Sequence {
     }
     pub fn composite(&self, s: &Session) {
         if self.linear {
-            let value = if s.monitor.channel == Channel::Composite {
-                self.shader(s.back).to_string_lossy().into_owned()
+            let value = if s.monitor.channel == Channel::Composite
+                || self.ext == "exr" && s.monitor.channel == Channel::Rgb
+            {
+                self.shader(s.back, self.primaries())
+                    .to_string_lossy()
+                    .into_owned()
             } else {
                 String::new()
             };
@@ -740,11 +854,10 @@ impl Sequence {
         &self.files[self.index(t)]
     }
     pub fn filter(&self, ch: Channel, mode: Interpretation) -> String {
-        let a = match mode {
-            Interpretation::Straight => "straight",
-            Interpretation::Premul => "premul",
-            _ if self.premul => "premul",
-            _ => "straight",
+        let a = if self.premultiplied(mode) {
+            "premul"
+        } else {
+            "straight"
         };
         // A single float Y plane is image data. Copy Y unchanged to G, B, R
         // before the automatic YUV range/matrix converter can alter it.
@@ -760,6 +873,13 @@ impl Sequence {
             Channel::Composite => format!("format=gamma={}:primaries=bt.709:alpha={a}",self.transfer)
         }
     }
+    pub(crate) fn premultiplied(&self, mode: Interpretation) -> bool {
+        match mode {
+            Interpretation::Straight => false,
+            Interpretation::Premul => true,
+            Interpretation::Auto => self.premul,
+        }
+    }
     pub fn label(&self, t: f64) -> String {
         if self.files.len() == 1 {
             return self.ext.to_uppercase();
@@ -771,8 +891,10 @@ impl Sequence {
             self.ext.to_uppercase(),
             i + 1,
             self.files.len(),
-            if self.transfer == "linear" {
-                ["线性", "ACEScg", "ACES2065-1"][self.prim]
+            if self.primaries() != 0 {
+                crate::exr_color::NAMES[self.primaries()]
+            } else if self.transfer == "linear" {
+                "线性"
             } else {
                 "sRGB"
             },

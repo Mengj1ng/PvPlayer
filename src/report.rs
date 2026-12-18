@@ -122,12 +122,69 @@ impl Still {
         )
     }
 }
+// Reports have a black matte. Preserve the order of operations in linear.glsl:
+// interpreting pre-multiplied RGB after sRGB encoding darkens soft edges.
+#[derive(Clone, Copy)]
+struct ExrTransform {
+    mat: [f32; 9],
+    gain: f32,
+    premul: bool,
+    linear: bool,
+    scene_blend: bool,
+}
+impl ExrTransform {
+    fn black(&self, [r, g, b, a]: [f32; 4]) -> [u8; 3] {
+        let a = a.clamp(0., 1.);
+        let [r, g, b] = [r, g, b].map(|v| {
+            if self.linear && self.scene_blend {
+                return if self.premul { v } else { v * a };
+            }
+            let v = if self.premul { v / a.max(1e-7) } else { v };
+            if !self.scene_blend {
+                return v;
+            }
+            a * if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        std::array::from_fn(|i| {
+            let v = (self.mat[i] * r + self.mat[i + 3] * g + self.mat[i + 6] * b) * self.gain;
+            let encoded = if !(self.linear || self.scene_blend) {
+                v
+            } else if v <= 0.0031308 {
+                v * 12.92
+            } else {
+                1.055 * v.powf(1. / 2.4) - 0.055
+            };
+            let alpha = if self.scene_blend { 1. } else { a };
+            (encoded * alpha * 255. + 0.5) as u8
+        })
+    }
+}
+#[cfg(test)]
+pub(crate) fn verify_exr_black(s: &Session, reference: [[u8; 3]; 3]) {
+    let (w, h, rgb) = Source::for_note(s, 0, 0.).unwrap().exr().unwrap();
+    for (band, expected) in reference.iter().enumerate() {
+        let off = ((h / 2) * w + (2 * band + 1) * w / 6) * 3;
+        let actual = &rgb[off..off + 3];
+        assert!(
+            actual
+                .iter()
+                .zip(expected)
+                .all(|(v, e)| v.abs_diff(*e) <= 1),
+            "{actual:?} != {expected:?}"
+        );
+    }
+}
+
 #[derive(Clone)]
 struct Source {
     file: PathBuf,
     seconds: f64,
     pass: Option<crate::layers::Pass>,
-    sequence: Option<([f32; 9], f32, bool, bool)>,
+    sequence: Option<ExrTransform>,
     rotate: i64,
     track: Option<i64>,
 }
@@ -183,12 +240,13 @@ impl Source {
                 .layers
                 .as_ref()
                 .and_then(|l| l.list.get(l.selected).cloned());
-            sequence = Some((
-                crate::sequence::PRIMARIES[q.prim],
-                q.ev.exp2(),
-                q.transfer == "linear",
-                q.premul,
-            ));
+            sequence = Some(ExrTransform {
+                mat: crate::sequence::PRIMARIES[q.primaries()],
+                gain: q.ev.exp2(),
+                linear: q.transfer == "linear",
+                scene_blend: q.linear,
+                premul: q.premultiplied(s.monitor.interpretation),
+            });
             track = None;
             seconds = 0.;
         } else if !seconds.is_finite() || s.st.dur > 0. && seconds >= s.st.dur {
@@ -207,7 +265,7 @@ impl Source {
     // only during this conversion; reports contain bounded SDR illustrations.
     fn exr(&self) -> Option<(usize, usize, Vec<u8>)> {
         let src = crate::layers::FloatFrame::read(&self.file, self.pass.as_ref())?;
-        let (mat, gain, linear, premul) = self.sequence?;
+        let transform = self.sequence?;
         let scale = (1280. / src.width as f64)
             .min(900. / src.height as f64)
             .min(1.);
@@ -216,20 +274,7 @@ impl Source {
         let mut pixels = Vec::with_capacity(w * h * 3);
         for y in 0..h {
             for x in 0..w {
-                let [r, g, b, a] = src.rgba(x * src.width / w, y * src.height / h);
-                let alpha = a.clamp(0., 1.);
-                for i in 0..3 {
-                    let v = ((mat[i] * r + mat[i + 3] * g + mat[i + 6] * b) * gain).max(0.);
-                    let v = if premul && alpha > 0. { v / alpha } else { v };
-                    let encoded = if !linear {
-                        v
-                    } else if v <= 0.0031308 {
-                        v * 12.92
-                    } else {
-                        1.055 * v.powf(1. / 2.4) - 0.055
-                    };
-                    pixels.push((encoded * alpha * 255. + 0.5) as u8);
-                }
+                pixels.extend(transform.black(src.rgba(x * src.width / w, y * src.height / h)));
             }
         }
         Some((w, h, pixels))
@@ -625,7 +670,13 @@ mod tests {
             "sequence/渲染, shot.float.1001.exr",
         ] {
             let mut src = source(root.join(name), 0.);
-            src.sequence = Some((crate::sequence::PRIMARIES[0], 1., true, true));
+            src.sequence = Some(ExrTransform {
+                mat: crate::sequence::PRIMARIES[0],
+                gain: 1.,
+                linear: true,
+                scene_blend: true,
+                premul: true,
+            });
             let still = src
                 .extract()
                 .unwrap_or_else(|| panic!("failed to extract {name}"));

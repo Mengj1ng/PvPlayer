@@ -26,6 +26,9 @@ pub struct Pass {
     priority: u8,
 }
 impl Pass {
+    pub(crate) fn is_data(&self) -> bool {
+        self.priority >= 4
+    }
     fn bytes(&self) -> usize {
         self.size.area() * self.channels.len() * 4
     }
@@ -123,6 +126,30 @@ fn passes(headers: &[Header]) -> Vec<Pass> {
     out.sort_by_key(|p| p.priority);
     out
 }
+// The half crate dispatches to vectorized conversion where supported. EXR
+// tiles can be unaligned, so only use typed slices when both casts succeed.
+fn expand_half(src: &[u8], dst: &mut [u8]) {
+    #[cfg(target_endian = "little")]
+    if let (Ok(bits), Ok(floats)) = (
+        bytemuck::try_cast_slice::<u8, u16>(src),
+        bytemuck::try_cast_slice_mut::<u8, f32>(dst),
+    ) {
+        use half::slice::{HalfBitsSliceExt, HalfFloatSliceExt};
+        bits.reinterpret_cast::<f16>().convert_to_f32_slice(floats);
+        return;
+    }
+    scalar_half(src, dst)
+}
+fn scalar_half(src: &[u8], dst: &mut [u8]) {
+    for (target, sample) in dst
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(src.as_chunks::<2>().0)
+    {
+        *target = f16::from_le_bytes(*sample).to_f32().to_le_bytes();
+    }
+}
 fn decode(file: &Path, pass: &Pass) -> io::Result<Vec<u8>> {
     let reader =
         exr::block::read(BufReader::new(File::open(file)?), false).map_err(io::Error::other)?;
@@ -162,18 +189,7 @@ fn decode(file: &Path, pass: &Pass) -> io::Result<Vec<u8>> {
                 let target = &mut result[start * 4..(start + l.sample_count) * 4];
                 match ty {
                     SampleType::F32 => target.copy_from_slice(line.value),
-                    SampleType::F16 => {
-                        for (dst, src) in target
-                            .as_chunks_mut::<4>()
-                            .0
-                            .iter_mut()
-                            .zip(line.value.as_chunks::<2>().0)
-                        {
-                            dst.copy_from_slice(
-                                &f16::from_le_bytes([src[0], src[1]]).to_f32().to_le_bytes(),
-                            );
-                        }
-                    }
+                    SampleType::F16 => expand_half(line.value, target),
                     SampleType::U32 => {
                         for (dst, src) in target
                             .as_chunks_mut::<4>()
@@ -207,7 +223,8 @@ fn decode(file: &Path, pass: &Pass) -> io::Result<Vec<u8>> {
 struct Cache {
     hot: VecDeque<(usize, Arc<Vec<u8>>)>,
     spool: Option<File>,
-    index: HashMap<usize, (u64, usize)>,
+    // None denotes contiguous full planes, Some stores the packed row length.
+    index: HashMap<usize, (u64, Option<usize>)>,
     end: u64,
 }
 impl Cache {
@@ -218,7 +235,10 @@ impl Cache {
         {
             return;
         }
-        let mut spans = Vec::new();
+        // A dense 4K float frame already occupies 126.6 MiB. Decide from the
+        // row endpoints first, without copying the planes into a second buffer.
+        let mut bounds = Vec::with_capacity(bytes.len() / stride);
+        let mut size = 0;
         for row in bytes.chunks_exact(stride) {
             let first = row
                 .as_chunks::<32>()
@@ -232,17 +252,28 @@ impl Cache {
                 .position(|s| s != [0u8; 32])
                 .map_or(row.len() % 32, |i| row.len() - i * 32)
                 .max(first);
-            spans.extend_from_slice(&(first as u32).to_le_bytes());
-            spans.extend_from_slice(&((end - first) as u32).to_le_bytes());
-            spans.extend_from_slice(&row[first..end]);
+            bounds.push((first, end));
+            size += 8 + end - first;
         }
+        let mut spans;
+        let (data, packed) = if size < bytes.len() - bytes.len() / 8 {
+            spans = Vec::with_capacity(size);
+            for (row, (first, end)) in bytes.chunks_exact(stride).zip(bounds) {
+                spans.extend_from_slice(&(first as u32).to_le_bytes());
+                spans.extend_from_slice(&((end - first) as u32).to_le_bytes());
+                spans.extend_from_slice(&row[first..end]);
+            }
+            (spans.as_slice(), Some(size))
+        } else {
+            (bytes, None)
+        };
         if file
             .seek(SeekFrom::Start(self.end))
-            .and_then(|_| file.write_all(&spans))
+            .and_then(|_| file.write_all(data))
             .is_ok()
         {
-            self.index.insert(key, (self.end, spans.len()));
-            self.end += spans.len() as u64;
+            self.index.insert(key, (self.end, packed));
+            self.end += data.len() as u64;
         } else {
             self.spool = None;
             self.index.clear();
@@ -252,6 +283,11 @@ impl Cache {
         let (pos, size) = *self.index.get(&key)?;
         let file = self.spool.as_mut()?;
         file.seek(SeekFrom::Start(pos)).ok()?;
+        let Some(size) = size else {
+            let mut bytes = vec![0; len];
+            file.read_exact(&mut bytes).ok()?;
+            return Some(bytes);
+        };
         let mut spans = vec![0; size];
         file.read_exact(&mut spans).ok()?;
         let mut src = &spans[..];
@@ -290,9 +326,11 @@ impl Frames {
             let v = decode(&self.files[n], &self.pass).inspect_err(|e| {
                 *self.error.lock().unwrap() = Some(format!("EXR 第 {} 帧 · {e}", n + 1));
             })?;
-            cache.save(n, &v, stride);
-            self.cached
-                .store(cache.index.len(), std::sync::atomic::Ordering::Relaxed);
+            // The entire sequence fits in the hot set. Avoid writing every
+            // frame of short loops (including single stills) back to disk.
+            if self.files.len() > self.limit {
+                cache.save(n, &v, stride);
+            }
             v
         };
         let data = Arc::new(bytes);
@@ -300,6 +338,10 @@ impl Frames {
             cache.hot.pop_front();
         }
         cache.hot.push_back((n, data.clone()));
+        self.cached.store(
+            cache.hot.len().max(cache.index.len()),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         Ok(data)
     }
 }
@@ -400,6 +442,7 @@ impl Drop for Layers {
 pub struct ExrSource {
     pub layers: Option<Layers>,
     pub gray_float: bool,
+    pub color: crate::exr_color::Source,
 }
 
 impl Layers {
@@ -410,6 +453,7 @@ impl Layers {
         let Some(h) = meta.headers.first() else {
             return Err("EXR 缺少图像头".into());
         };
+        let color = crate::exr_color::Source::header(h);
         if meta.headers.len() == 1
             && !h.deep
             && !matches!(
@@ -427,6 +471,7 @@ impl Layers {
             return Ok(ExrSource {
                 layers: None,
                 gray_float,
+                color,
             });
         }
         let list = passes(&meta.headers);
@@ -444,6 +489,7 @@ impl Layers {
                 mb,
             }),
             gray_float: false,
+            color,
         })
     }
     fn make(
@@ -453,12 +499,16 @@ impl Layers {
         fps: f64,
         mb: usize,
     ) -> Arc<LayerStream> {
-        let spool = File::options()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE)
-            .open(key.with_extension(format!(
+        let limit = ((mb << 20) / pass.bytes()).clamp(1, 64);
+        let spool = if files.len() <= limit {
+            None
+        } else {
+            File::options()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE)
+                .open(key.with_extension(format!(
                     "{}.{}.cache",
                     pass.part,
                     std::time::UNIX_EPOCH
@@ -466,11 +516,12 @@ impl Layers {
                         .unwrap_or_default()
                         .as_nanos()
                 )))
-            .ok();
+                .ok()
+        };
         let frames = Arc::new(Frames {
             files,
             pass: pass.clone(),
-            limit: ((mb << 20) / pass.bytes()).clamp(1, 64),
+            limit,
             cache: Mutex::new(Cache {
                 spool,
                 ..Cache::default()
@@ -656,6 +707,93 @@ mod tests {
     }
 
     #[test]
+    fn all_half_values_match_scalar_on_aligned_and_offset_tiles() {
+        let bits: Vec<u8> = (0..=u16::MAX).flat_map(u16::to_le_bytes).collect();
+        let mut reference = vec![0; bits.len() * 2];
+        scalar_half(&bits, &mut reference);
+        for offset in 0..=1 {
+            let mut src = vec![0u8; offset];
+            src.extend_from_slice(&bits);
+            let mut dst = vec![0; reference.len() + offset];
+            expand_half(&src[offset..], &mut dst[offset..]);
+            for (got, want) in dst[offset..]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(reference.as_chunks::<4>().0)
+            {
+                assert!(
+                    got == want
+                        || f32::from_le_bytes(*got).is_nan() && f32::from_le_bytes(*want).is_nan()
+                );
+            }
+        }
+    }
+    #[test]
+    fn cache_4k_throughput() {
+        if std::env::var_os("PV_CACHE_BENCH").is_none() {
+            return;
+        }
+        let mut dense = vec![0x3fu8; 3840 * 2160 * 4 * 4];
+        let input = vec![0x37u8; 3840 * 2];
+        for (label, expand) in [
+            ("scalar", scalar_half as fn(&[u8], &mut [u8])),
+            ("slice", expand_half),
+        ] {
+            let mut samples = Vec::new();
+            for _ in 0..5 {
+                let start = std::time::Instant::now();
+                for row in dense.as_chunks_mut::<{ 3840 * 4 }>().0 {
+                    expand(std::hint::black_box(&input), row);
+                }
+                std::hint::black_box(&dense);
+                samples.push(start.elapsed().as_micros());
+            }
+            samples.sort_unstable();
+            eprintln!("HALF {label} us={}", samples[2]);
+        }
+        dense.fill(0x3f);
+        for (name, sparse) in [("dense", false), ("sparse", true)] {
+            if sparse {
+                for row in dense.as_chunks_mut::<{ 3840 * 4 }>().0 {
+                    row[..1680 * 4].fill(0);
+                    row[2160 * 4..].fill(0);
+                }
+            }
+            let file = fresh("cachebench");
+            let spool = File::options()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE)
+                .open(file)
+                .unwrap();
+            let mut cache = Cache {
+                spool: Some(spool),
+                ..Cache::default()
+            };
+            let mut save = Vec::new();
+            let mut read = Vec::new();
+            for key in 0..5 {
+                let t = std::time::Instant::now();
+                cache.save(key, &dense, 3840 * 4);
+                save.push(t.elapsed().as_micros());
+                let t = std::time::Instant::now();
+                let copy = cache.restore(key, dense.len(), 3840 * 4).unwrap();
+                read.push(t.elapsed().as_micros());
+                assert_eq!(copy, dense);
+            }
+            save.sort_unstable();
+            read.sort_unstable();
+            eprintln!(
+                "CACHE {name} write_us={} read_us={} bytes={}",
+                save[2],
+                read[2],
+                cache.end / 5
+            );
+        }
+    }
+    #[test]
     #[ignore = "Set PV_EXR_TEST to a local multi-channel EXR"]
     fn repeat_frame_benchmark() {
         let Some(input) = std::env::var_os("PV_EXR_TEST") else {
@@ -689,14 +827,7 @@ mod tests {
             first / times[11]
         );
         assert!(dst.iter().any(|v| *v != 0));
-        assert_eq!(
-            stream
-                .cache
-                .lock()
-                .unwrap()
-                .restore(0, dst.len(), stream.pass.size.x() * 4)
-                .unwrap(),
-            dst
-        );
+        assert!(stream.cache.lock().unwrap().index.is_empty());
+        assert_eq!(stream.frame(0).unwrap().as_slice(), dst);
     }
 }

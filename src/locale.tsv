@@ -761,8 +761,13 @@ RGB 分量	RGB parade	RGB パレード	RGB 퍼레이드
 搜索名称	Search by name	名前で検索	이름 검색
 疑似单帧闪变	Possible flash	フラッシュの候補	섬광 의심
 黑帧开始	Black frames	黒フレーム開始	검정 프레임 시작
-线性输入原色	Linear primaries	リニア入力の原色	선형 입력 원색
-在线性合成前转换至 Rec.709	Convert to Rec.709 before compositing	合成前に Rec.709 に変換	합성 전 Rec.709로 변환
+图像输入原色	Image primaries	画像の入力原色	이미지 입력 원색
+自动读取 EXR 标记，缺失时按 Rec.709 预览	EXR tags, fallback to Rec.709	EXR タグ、未指定時は Rec.709	EXR 태그 우선, 없으면 Rec.709
+优先读取 EXR 标记，缺失时按线性解释	EXR tags, linear if absent	EXR タグ、未指定時はリニア	EXR 태그 우선, 없으면 선형
+标记冲突	Tag conflict	タグ競合	태그 충돌
+未识别	Unknown	不明	알 수 없음
+推定	Assumed	推定	추정
+手动	Manual	手動	수동
 序列曝光补偿	Sequence exposure	連番の露出補正	시퀀스 노출
 仅影响线性素材的合成预览 · EV	Linear composite preview only · EV	リニア合成プレビューのみ · EV	선형 합성 미리보기만 · EV
 假色	False color	フォルスカラー	폴스 컬러

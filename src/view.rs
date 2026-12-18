@@ -1212,7 +1212,13 @@ impl View {
                                 "—".into()
                             },
                         ),
-                        ("源信号", format!("{}   {}", t.prim, t.gamma)),
+                        (
+                            "源信号",
+                            s.seq
+                                .as_ref()
+                                .and_then(|q| q.exr_input())
+                                .unwrap_or_else(|| format!("{}   {}", t.prim, t.gamma)),
+                        ),
                         (
                             "矩阵",
                             if s.seq.as_ref().is_some_and(|seq| seq.gray_float()) {

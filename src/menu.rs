@@ -502,14 +502,26 @@ fn creator_tools(app: &App) -> Item {
                     .map(|(i, t)| make(t, Watch(i)).mark(app.prefs[prefs::render_watch] == i))
                     .collect(),
             ));
-            images.push(group(
-                "线性曝光",
-                vec![
-                    make("降低一档", Exposure(-1)),
-                    make("恢复 0 EV", Exposure(0)),
-                    make("提高一档", Exposure(1)),
-                ],
-            ));
+            if let Some(seq) = s.seq.as_ref().filter(|q| q.transfer == "linear") {
+                let i = app.prefs[prefs::img_ev];
+                let mut choices = vec![];
+                for step in [-1, 0, 1] {
+                    let index = if step == 0 {
+                        9
+                    } else {
+                        (i as i32 + step).clamp(0, 18) as usize
+                    };
+                    if step == 0 || index != i {
+                        let label = if step == 0 {
+                            "恢复 0 EV".to_owned()
+                        } else {
+                            format!("{:+} EV", crate::sequence::EV[index])
+                        };
+                        choices.push(make(&label, Exposure(step)));
+                    }
+                }
+                images.push(group(&format!("线性曝光 · {:+} EV", seq.ev), choices));
+            }
             items.push(group("图片与序列", images));
         } else if s.st.w > 0 {
             let mut versions = vec![
