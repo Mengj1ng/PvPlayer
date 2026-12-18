@@ -437,8 +437,10 @@ impl App {
         }
         if let Some((id, t, paused)) = self.life.pending.take()
             && id == hash
-            && (0.0..s.st.dur).contains(&t)
+            && t.is_finite()
+            && t >= 0.
         {
+            let t = t.min((s.st.dur - 1. / s.st.fps.max(1.)).max(0.));
             self.session.seek(t);
             self.session.m.set("pause", &Value::Flag(paused));
             self.life.tick = Some(Instant::now());
@@ -460,7 +462,12 @@ impl App {
             return;
         }
         self.life.tick = Some(Instant::now());
-        if !follow || self.compare.is_some() || p.to_string_lossy().starts_with('\\') {
+        if !follow
+            || s.seq.is_some()
+            || !s.notes.remember && !s.notes.items.is_empty()
+            || self.compare.is_some()
+            || p.to_string_lossy().starts_with('\\')
+        {
             return;
         }
         if let Ok(m) = fs::metadata(p)

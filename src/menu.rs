@@ -459,6 +459,243 @@ pub fn bookmarks(s: &Session) -> Vec<Item> {
     }
     out
 }
+fn creator_tools(app: &App) -> Item {
+    use creator::Op::*;
+    use deliver::Kind::*;
+    let s = &app.session;
+    let make = |label: &str, op| cmd(label, Create(op));
+    let shell_on = explorer::enabled();
+    let mut items = vec![group(
+        "性能模式",
+        ["自动调度", "极速响应", "原画优先", "低资源"]
+            .iter()
+            .enumerate()
+            .map(|(i, t)| make(t, Speed(i)).mark(app.prefs[prefs::workload] == i))
+            .collect(),
+    )];
+    if s.ready {
+        items.push(group(
+            "文件与时间码",
+            vec![
+                make("复制当前文件\tCtrl+C", Copy(true)),
+                make("复制完整路径\tCtrl+Alt+C", Copy(false)),
+                make("定位到文件夹", Reveal),
+                cmd("复制当前画面\tCtrl+Shift+C", CopyFrame),
+                make("复制时间码", Stamp(false)),
+                make("复制帧号", Stamp(true)),
+            ],
+        ));
+        if s.seq.is_some() {
+            let mut images = vec![
+                make("自动识别", Images(0)),
+                make("单张浏览", Images(1)),
+                make("按编号打开整段", Images(2)),
+                make("从当前帧开始", Images(3)),
+                make("原始像素 / 适应窗口", Actual),
+                group("序列帧率", sequence_rates(s)),
+            ];
+            images.push(group(
+                "跟随渲染",
+                ["关闭", "更新时保留当前帧", "更新时跳到最新帧"]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| make(t, Watch(i)).mark(app.prefs[prefs::render_watch] == i))
+                    .collect(),
+            ));
+            images.push(group(
+                "线性曝光",
+                vec![
+                    make("降低一档", Exposure(-1)),
+                    make("恢复 0 EV", Exposure(0)),
+                    make("提高一档", Exposure(1)),
+                ],
+            ));
+            items.push(group("图片与序列", images));
+        } else if s.st.w > 0 {
+            let mut versions = vec![
+                make("对比上一版", Version(true)),
+                make("同一时刻打开上一版", Version(false)),
+                cmd("指定对比文件…", CompareOpen),
+            ];
+            if let Some(c) = &app.compare {
+                versions.push(cmd("切换 A / B\t按住 \x60 查看 B", CompareFlip));
+                versions.push(group(
+                    "差值显示",
+                    [
+                        "原始差值",
+                        "放大 2×",
+                        "放大 4×",
+                        "放大 8×",
+                        "亮度差",
+                        "Alpha 差",
+                    ]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| {
+                        make(t, Diff(i as u8))
+                            .mark(c.mode == compare::Mode::Diff && app.creator.diff == i as u8)
+                    })
+                    .collect(),
+                ));
+                versions.push(cmd("结束对比", CompareEnd));
+            }
+            items.push(group("版本对比", versions));
+            let mut clip = vec![
+                cmd("入点\t[", Point(0)),
+                cmd("出点\t]", Point(1)),
+                cmd("清除区间", Point(2)),
+            ];
+            if let Some((a, b)) = s.st.a.zip(s.st.b).filter(|(a, b)| b > a) {
+                let frames =
+                    s.st.timeline()
+                        .map(|tc| format!(" · {} 帧", tc.frame(b).saturating_sub(tc.frame(a))))
+                        .unwrap_or_default();
+                clip.push(cmd(format!("{:.3} s{frames}", b - a), Blank));
+                clip.extend([
+                    make("收藏此区间", Save(true)),
+                    make("快速截取 · 可能多出画面…", Export(Fast)),
+                    make("精确截取 · 无损 FFV1…", Export(Exact)),
+                ]);
+            }
+            items.push(group("循环与截取", clip));
+            let mut cuts = vec![make("导出镜头总览图…", Export(Sheet))];
+            cuts.extend(s.studio.cuts.iter().enumerate().take(100).map(|(i, t)| {
+                cmd(
+                    format!("{:02}    {}", i + 1, s.st.tc_label(*t)),
+                    Create(Cut(i)),
+                )
+            }));
+            items.push(group("镜头浏览", paged(cuts)));
+        }
+        if s.st.w > 0 {
+            let mut channels: Vec<_> = [
+                "恢复合成",
+                "红通道",
+                "绿通道",
+                "蓝通道",
+                "深度 · 对数压缩",
+                "非有限像素",
+                "半透明区域",
+                "透明区域残色",
+                "明暗溢出",
+            ]
+            .iter()
+            .enumerate()
+            .map(|(i, t)| make(t, Plane(i as u8)).mark(app.creator.plane == i as u8))
+            .collect();
+            channels.push(cmd("Alpha 灰度", ChannelView(inspect::Channel::AlphaOnly)));
+            if s.seq.as_ref().is_some_and(|q| {
+                q.files[0]
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("exr"))
+            }) {
+                channels.push(make("深度自动归一化", Depth).mark(app.creator.plane == 9));
+            }
+            channels.push(cmd("忽略 Alpha", ChannelView(inspect::Channel::Rgb)));
+            items.push(group("通道检查", channels));
+            items.push(group(
+                "OCIO 视图",
+                vec![
+                    make("sRGB → ACES 2.0 SDR", Ocio),
+                    cmd("加载监看 LUT…", LutOpen),
+                    cmd("切换监看 LUT", LutSwitch),
+                    cmd("移除监看 LUT", LutRemove),
+                ],
+            ));
+            items.push(group(
+                "透明底色",
+                vec![
+                    cmd("棋盘格", SetBackground(0)),
+                    cmd("黑色", SetBackground(1)),
+                    cmd("白色", SetBackground(2)),
+                    cmd("绿色", SetBackground(3)),
+                    make("中性灰", Back(0x808080)),
+                    make("自定义颜色…", Back(u32::MAX)),
+                    make("小格 · 8 px", Back(0x1000008)),
+                    make("标准 · 16 px", Back(0x1000010)),
+                    make("大格 · 32 px", Back(0x1000020)),
+                ],
+            ));
+            items.push(group(
+                "监看范围",
+                vec![
+                    make("输出 · 全画面", Scope(0)),
+                    make("输出 · 中央 50%", Scope(1)),
+                    make("解码画面 · 应用滤镜后", Scope(2)),
+                    cmd("冻结 / 继续", ScopeHold),
+                    cmd("像素放大镜\tX", Pixel),
+                ],
+            ));
+            let mut out = vec![
+                cmd("源画面…", Capture(false)),
+                cmd("显示画面…", Capture(true)),
+                make("16 位 PNG…", Export(Png)),
+                make("Alpha 16 位 PNG…", Export(Matte)),
+                make("浮点 EXR…", Export(Exr)),
+                cmd("带时码和批注…", ExportFrame),
+            ];
+            if app.compare.is_some() {
+                out.push(make("A/B 并排截图…", Export(Pair)))
+            }
+            items.push(group("导出当前帧", out));
+            items.push(make(
+                if std::sync::Arc::strong_count(&app.creator.checking) > 1 {
+                    "取消交付检查"
+                } else if s.seq.is_some() {
+                    "序列像素检查…"
+                } else {
+                    "按当前规格检查列表…"
+                },
+                Inspect,
+            ));
+        }
+    }
+    let mut entries = vec![];
+    if s.ready {
+        entries.push(make("收藏当前帧", Save(false)))
+    }
+    for (i, r) in app.creator.refs.iter().enumerate() {
+        let text = if let Some(end) = r.end {
+            format!("{} · {:.2} s", r.label, end - r.t)
+        } else {
+            r.label.clone()
+        };
+        entries.push(group(
+            &text,
+            vec![
+                make("打开并定位", Recall(i)),
+                make("修改名称与标签…", Tag(i)),
+                make("移出收藏", Forget(i)),
+            ],
+        ));
+    }
+    if !entries.is_empty() {
+        items.push(group("参考收藏", paged(entries)))
+    }
+    items.push(make(
+        if shell_on {
+            "移除资源管理器快速预览"
+        } else {
+            "添加资源管理器快速预览"
+        },
+        Explorer(!shell_on),
+    ));
+    group("创作工具", items)
+}
+fn paged(v: Vec<Item>) -> Vec<Item> {
+    if v.len() <= 12 {
+        return v;
+    }
+    v.chunks(10)
+        .enumerate()
+        .map(|(i, c)| {
+            group(
+                &format!("{} – {}", 1 + i * 10, i * 10 + c.len()),
+                c.to_vec(),
+            )
+        })
+        .collect()
+}
 pub fn root(app: &App) -> Vec<Item> {
     let s = &app.session;
     let cfg = app.prefs;
@@ -477,6 +714,7 @@ pub fn root(app: &App) -> Vec<Item> {
         )
         .icon(icons::FOLDER_OPEN),
         cmd("关闭播放\tF4", Stop).icon(icons::CLOSE_CIRCLE),
+        creator_tools(app),
         sep(),
         if s.single_image() {
             group(

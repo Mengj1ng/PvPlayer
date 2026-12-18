@@ -14,7 +14,7 @@ use std::{
 };
 
 // Read memory pressure on a slow clock. No WMI queries or hardware enumeration
-// in the mouse path. The quality chosen at open stays stable for this clip.
+// in the mouse path. Apply changes only at a stable presentation boundary.
 #[repr(C)]
 #[derive(Default)]
 struct Memory {
@@ -28,7 +28,7 @@ struct Memory {
 unsafe extern "system" {
     fn GlobalMemoryStatusEx(info: *mut Memory) -> i32;
 }
-fn pressure(now: Instant) -> (bool, bool) {
+pub(crate) fn pressure(now: Instant) -> (bool, bool) {
     thread_local! {static LAST:std::cell::Cell<Option<(Instant,bool,bool)>>=const{std::cell::Cell::new(None)};}
     LAST.with(|last| {
         if let Some((stamp, low, critical)) = last.get()
@@ -418,7 +418,9 @@ pub struct Quick {
     focus: Option<(usize, Instant)>,
     worker: Option<std::thread::JoinHandle<()>>,
     exhausted: bool,
-    light: Option<bool>,
+    light: bool,
+    recover: Option<Instant>,
+    direction: i8,
     pub throttled: bool,
     failed: bool,
     suspended: bool,
@@ -491,7 +493,10 @@ impl Quick {
                 return;
             }
         }
-        let range = plan.range(at);
+        // Bias a new page towards the last movement. Never predict the actual
+        // displayed frame, and always retain the exact focus inside the page.
+        let range =
+            plan.range((at + f64::from(self.direction) * (40. / plan.fps).min(0.9)).max(0.));
         // A decoder failure or a short audio tail must not trigger a process
         // loop. Interrupted jobs are eligible again at the next stable pause.
         if self
@@ -562,6 +567,12 @@ impl Quick {
     // Once the pointer rests, keep the preview in place until the exact
     // source request completes. An exact request is never satisfied by JPEG.
     pub fn follow(&mut self, t: f64, now: Instant) -> bool {
+        if let Some((prev, then)) = self.pointer
+            && t != prev
+            && now.saturating_duration_since(then) < Duration::from_millis(180)
+        {
+            self.direction = if t > prev { 1 } else { -1 };
+        }
         if self.buffer.is_none() {
             return false;
         }
@@ -593,13 +604,15 @@ impl Session {
         dual: bool,
     ) {
         let st = &self.st;
+        let profile = c[prefs::workload];
         let file = self.queue.current().filter(|_| {
             enabled
+                && profile != 2
                 && self.ready
                 && self.seq.is_none()
                 && c.flag(prefs::quick_mp4)
                 && c.flag(prefs::live)
-                && !c.flag(prefs::proxy)
+                && (profile == 3 || !c.flag(prefs::proxy))
                 && !c.flag(prefs::rotate)
                 && !c.flag(prefs::pan_fit)
         });
@@ -622,7 +635,11 @@ impl Session {
             return;
         }
         let (low, critical) = pressure(Instant::now());
-        let mode = c[prefs::scrub_load];
+        let mode = if profile == 3 {
+            1
+        } else {
+            c[prefs::scrub_load]
+        };
         let (light, hold) = throttle(
             mode,
             low,
@@ -631,11 +648,22 @@ impl Session {
             st.pause,
             dragging,
         );
-        let light = if mode == 0 {
-            *self.quick.light.get_or_insert(light)
+        let now = Instant::now();
+        let under_load =
+            light || critical || mode == 0 && self.health.constrained() && profile == 0;
+        if under_load {
+            self.quick.recover = Some(now + Duration::from_secs(5));
+        }
+        let light = if dragging || self.quick.visible() {
+            self.quick.light
         } else {
-            light
+            under_load || self.quick.recover.is_some_and(|t| now < t)
         };
+        if critical && !dragging && !self.quick.visible() {
+            self.quick = Quick::default();
+            self.quick.throttled = true;
+            return;
+        }
         if light {
             plan.quality = 0;
             plan.paged = true;
@@ -671,11 +699,13 @@ impl Session {
         plan.paged |= self.quick.exhausted;
         if self.quick.plan != Some(plan) {
             let exhausted = self.quick.exhausted;
+            let recover = self.quick.recover;
             self.quick = Quick::default();
+            self.quick.recover = recover;
             self.quick.plan = Some(plan);
             self.quick.exhausted = exhausted;
         }
-        self.quick.light = Some(light);
+        self.quick.light = light;
         self.quick.throttled = hold || light;
         let can_fill = !hold && plan.can_fill(st.pause, ready, dragging);
         self.quick
@@ -791,6 +821,10 @@ mod tests {
             let plan=Plan{source:[1920,1080],fps,frames:samples,paged:true,quality};
             let i=focus%samples;
             let span=plan.range(i as f64/fps);
+            for direction in [-1.,1.]{
+                let biased=plan.range((i as f64/fps+direction*(40./fps).min(0.9)).max(0.));
+                prop_assert!(biased.contains(&i));
+            }
             prop_assert!(span.contains(&i) && span.len()<=180 && span.end<=samples);
             prop_assert_eq!(PAGES*plan.budget(),[160usize,256,384][quality]*1024*1024);
             let mut page=Buffer::new(fps,span.len());

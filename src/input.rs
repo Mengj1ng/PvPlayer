@@ -5,6 +5,8 @@ use windows_sys::Win32::UI::Input::Ime::{
     ImmReleaseContext,
 };
 pub enum Field {
+    Backdrop,
+    Tag(usize),
     Note(u64),
     Label(u64, ink::Pos, usize),
     Range(u64, u64),
@@ -120,6 +122,18 @@ impl App {
                 String::new(),
             ),
             Field::Search => (self.v.query.clone(), String::new()),
+            Field::Tag(i) => (
+                self.creator
+                    .refs
+                    .get(i)
+                    .map(|e| e.label.clone())
+                    .unwrap_or_default(),
+                "参考名称与标签    Enter 确定    Esc 取消".into(),
+            ),
+            Field::Backdrop => (
+                "#808080".into(),
+                "透明底色 · 输入 #RRGGBB    Enter 确定    Esc 取消".into(),
+            ),
             Field::Offset => (
                 self.compare
                     .as_ref()
@@ -321,6 +335,36 @@ impl App {
                     }
                 }
                 Field::Search => unreachable!(),
+                Field::Tag(i) => {
+                    if !text.trim().is_empty()
+                        && let Some(e) = self.creator.refs.get_mut(i)
+                    {
+                        e.label = text
+                            .trim()
+                            .replace(['\r', '\n', '\t'], " ")
+                            .chars()
+                            .take(80)
+                            .collect();
+                        match self.creator.persist() {
+                            Ok(()) => "已更新收藏".into(),
+                            Err(e) => e.to_string(),
+                        }
+                    } else {
+                        "未更改".into()
+                    }
+                }
+                Field::Backdrop => {
+                    let t = text.trim().trim_start_matches('#');
+                    if t.len() == 6
+                        && t.bytes().all(|v| v.is_ascii_hexdigit())
+                        && let Ok(n) = u32::from_str_radix(t, 16)
+                    {
+                        self.creator_background(n);
+                        format!("透明底色 · #{n:06X}")
+                    } else {
+                        "请输入六位十六进制颜色".into()
+                    }
+                }
                 // Dismissing the editor without typing must not erase a drawing-only
                 // note, create a synthetic caption, or discard its redo stack.
                 Field::Note(frame)

@@ -164,8 +164,16 @@ impl View {
             "{} {}    ·    {} {}   {}",
             tr("素材"),
             if s.ready { src } else { "—" },
-            tr("输出"),
-            output,
+            tr(match state.region {
+                1 => "中央 50%",
+                2 => "滤镜后",
+                _ => "输出",
+            }),
+            if state.region == 2 {
+                format!("{}  {}", named(&st.prim), named(&st.gamma))
+            } else {
+                output.clone()
+            },
             if state.details { "▴" } else { "▾" }
         );
         self.hits.push((r, ScopeDetails));

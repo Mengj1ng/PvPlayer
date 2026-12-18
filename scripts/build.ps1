@@ -46,6 +46,7 @@ try {
         Copy-Item 'native/HDRScopes/shaders/*','native/video.hlsl' $shaders -Force
         $charts=Join-Path $OutDir 'charts'
         New-Item -ItemType Directory -Force $charts | Out-Null
+        Copy-Item 'assets/ACES2-sRGB.cube' $charts -Force
         foreach ($file in '709-tv.mkv','709-pc.mkv','2020-pq.mkv','2020-hlg.mkv','meter.csv'){
             Copy-Item -LiteralPath (Join-Path 'samples/charts' $file) -Destination $charts -Force
         }

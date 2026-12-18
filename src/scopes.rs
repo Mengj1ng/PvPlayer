@@ -138,6 +138,7 @@ impl Worker {
 }
 #[derive(Default)]
 pub struct Scopes {
+    region: u8,
     pub details: bool,
     source: signal::Source,
     pub legacy: bool,
@@ -386,14 +387,31 @@ impl Scopes {
         self.pending = Some(Input {
             style: self.style,
             display,
-            wide: st.out_prim == "bt.2020",
-            crop: st.osd,
+            wide: if self.region == 2 {
+                &st.prim
+            } else {
+                &st.out_prim
+            } == "bt.2020",
+            crop: match self.region {
+                1 => {
+                    let [w, h, l, t, r, b] = st.osd;
+                    let x = w.saturating_sub(l + r) / 4;
+                    let y = h.saturating_sub(t + b) / 4;
+                    [w, h, l + x, t + y, r + x, b + y]
+                }
+                2 => [0; 6],
+                _ => st.osd,
+            },
             epoch: self.epoch,
             depth,
             time: st.time(),
             full: paused || display.aa == 2,
             gain: [1., 2.8, 0.42][self.gain],
-            trc: match st.out_gamma.as_str() {
+            trc: match if self.region == 2 {
+                st.gamma.as_str()
+            } else {
+                st.out_gamma.as_str()
+            } {
                 "bt.1886" => "BT.1886",
                 "pq" => "PQ",
                 "hlg" => "HLG",
@@ -413,7 +431,7 @@ impl Scopes {
             REPLY,
             &[
                 "screenshot-raw",
-                "window",
+                if self.region == 2 { "video" } else { "window" },
                 if depth { "rgba64" } else { "rgba" },
             ],
         );
@@ -541,6 +559,7 @@ impl App {
             None
         };
         let scope = &mut s.scopes;
+        scope.region = self.creator.scope;
         scope.style = [
             self.prefs[prefs::scope_bins],
             self.prefs[prefs::scope_kind],

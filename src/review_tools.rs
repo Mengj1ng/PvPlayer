@@ -697,6 +697,20 @@ impl App {
         for (key, x) in ["video-pan-x", "video-pan-y"].into_iter().zip(xy) {
             self.session.m.set(key, &Value::Double(x));
         }
+        if let Some(c) = &self.compare {
+            for (key, x) in ["video-pan-x", "video-pan-y"].into_iter().zip(xy) {
+                c.b.m.set(key, &Value::Double(x));
+            }
+            c.b.m.set(
+                "video-zoom",
+                &Value::Double(
+                    self.creator
+                        .actual
+                        .unwrap_or(ZOOMS[self.prefs[prefs::video_zoom]])
+                        .log2(),
+                ),
+            );
+        }
         self.pan.xy = xy;
         // The window sample was taken with a different transform.
         if let Some(p) = self.session.monitor.probe.as_mut() {
@@ -727,7 +741,10 @@ impl App {
         } else {
             height.min(fit)
         };
-        let z = ZOOMS[self.prefs[prefs::video_zoom]];
+        let z = self
+            .creator
+            .actual
+            .unwrap_or(ZOOMS[self.prefs[prefs::video_zoom]]);
         ([span * ratio * z, span * z], self.pan.xy)
     }
     fn normalized_point(&self, p: (i32, i32)) -> [u16; 2] {
@@ -940,22 +957,24 @@ impl App {
             return true;
         }
         if !self.session.ready
-            || self.compare.is_some()
             || self.v.drag != Blank
             || self.input.is_some()
             || self.popup.is_some()
         {
             return false;
         }
-        let select = msg == WM_LBUTTONDOWN
+        let select = self.compare.is_none()
+            && msg == WM_LBUTTONDOWN
             && self.v.panel == Panel::Notes
             && !self.v.hide_ink
             && self.tool() == ink::Tool::Cursor
             && w & 8 == 0
             && unsafe { GetKeyState(32) >= 0 };
-        let paint = msg == WM_LBUTTONDOWN
+        let paint = self.compare.is_none()
+            && msg == WM_LBUTTONDOWN
             && (w & 8 != 0 || self.tool() != ink::Tool::Cursor && unsafe { GetKeyState(32) >= 0 });
         let level = self.prefs[prefs::video_zoom];
+        let scale_old = self.creator.actual.unwrap_or(ZOOMS[level]);
         let mut pos = xy(l);
         let scale = self.v.scale as f64;
         if msg == WM_MOUSEMOVE {
@@ -975,7 +994,7 @@ impl App {
             self.last_move = Instant::now();
             let (span, pan) = self.image_transform();
             self.position_video(std::array::from_fn(|i| {
-                bounded(pan[i] + delta[i] / span[i], ZOOMS[level])
+                bounded(pan[i] + delta[i] / span[i], scale_old.max(1.))
             }));
             return true;
         }
@@ -988,7 +1007,7 @@ impl App {
                 return false;
             }
             pos = (point.x, point.y);
-        } else if (level == 0 && !paint && !select)
+        } else if (scale_old <= 1. && !paint && !select)
             || !matches!(msg, WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_MBUTTONDBLCLK)
         {
             return false;
@@ -1077,14 +1096,31 @@ impl App {
             }
             WM_MOUSEWHEEL => {
                 self.pan.wheel += (w >> 16) as i16 as i32;
-                let next = (level as i32 + self.pan.wheel / 120).clamp(0, 5) as usize;
+                let step = self.pan.wheel / 120;
+                let next = if step > 0 {
+                    ZOOMS
+                        .iter()
+                        .position(|v| *v > scale_old + 1e-5)
+                        .unwrap_or(5)
+                        .saturating_add((step - 1) as usize)
+                        .min(5)
+                } else if step < 0 {
+                    ZOOMS
+                        .iter()
+                        .rposition(|v| *v < scale_old - 1e-5)
+                        .unwrap_or(0)
+                        .saturating_sub((-step - 1) as usize)
+                } else {
+                    level
+                };
                 self.pan.wheel %= 120;
-                if level != next {
+                if step != 0 && (level != next || self.creator.actual.take().is_some()) {
+                    self.creator.actual = None;
                     let R(a, b, w, h) = self.v.picture();
                     let delta = [x - a as f64 - w as f64 * 0.5, y - b as f64 - h as f64 * 0.5];
                     let (span, pan) = self.image_transform();
                     let xy = std::array::from_fn(|i| {
-                        zoom_axis(pan[i], delta[i] / span[i], ZOOMS[level], ZOOMS[next])
+                        zoom_axis(pan[i], delta[i] / span[i], scale_old, ZOOMS[next])
                     });
                     self.prefs[prefs::video_zoom] = next;
                     self.session.quick.clear();

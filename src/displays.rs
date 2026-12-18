@@ -18,7 +18,7 @@ pub struct Displays {
     region: Option<(R, usize, R)>,
     request: Option<(u64, Instant)>,
     seq: u64,
-    last: Option<(f64, f64)>,
+    pub(crate) last: Option<(f64, f64)>,
     diff: Vec<u8>,
     metrics: DiffMetrics,
     dimensions: (i32, i32),
@@ -145,7 +145,11 @@ fn difference_counts_pixels_above_noise_floor() {
     }
     assert_eq!((meter.peak, meter.changed), (255, 252));
 }
-fn subtract(a: &inspect::Pixels, b: &inspect::Pixels) -> (Vec<u8>, (i32, i32), DiffMetrics) {
+fn subtract(
+    a: &inspect::Pixels,
+    b: &inspect::Pixels,
+    mode: u8,
+) -> (Vec<u8>, (i32, i32), DiffMetrics) {
     let mut metrics = DiffMetrics::default();
     let w = a.w.min(960);
     let h = (a.h * w / a.w).clamp(1, 720);
@@ -154,7 +158,28 @@ fn subtract(a: &inspect::Pixels, b: &inspect::Pixels) -> (Vec<u8>, (i32, i32), D
         for x in 0..w {
             let p = a.at(x * a.w / w, y * a.h / h);
             let q = b.at(x * b.w / w, y * b.h / h);
-            rgb.extend(metrics.pixel(p, q));
+            let mut px = if mode < 4 {
+                metrics.pixel(p, q)
+            } else {
+                [0, 0, 0, 255]
+            };
+            match mode {
+                1..=3 => {
+                    for x in &mut px[..3] {
+                        *x = x.saturating_mul(1 << mode)
+                    }
+                }
+                4 => {
+                    let y = |v: [u8; 4]| {
+                        ((v[0] as u32 * 2126 + v[1] as u32 * 7152 + v[2] as u32 * 722 + 5000)
+                            / 10000) as u8
+                    };
+                    px = metrics.pixel([y(p); 4], [y(q); 4])
+                }
+                5 => px = metrics.pixel([p[3]; 4], [q[3]; 4]),
+                _ => {}
+            }
+            rgb.extend(px);
         }
     }
     (rgb, (w as i32, h as i32), metrics)
@@ -183,7 +208,7 @@ impl App {
                 if let (Some((_, Some(a))), Some((_, Some(other)))) =
                     (s.delta.take(), b.b.delta.take())
                 {
-                    (d.diff, d.dimensions, d.metrics) = subtract(&a, &other);
+                    (d.diff, d.dimensions, d.metrics) = subtract(&a, &other, self.creator.diff);
                     return true;
                 }
                 s.notice = Some("差值回读失败".into());
@@ -203,7 +228,18 @@ impl App {
             s.delta_at = Some(Instant::now());
             d.last = Some(t);
             for session in [s, &mut b.b] {
-                session.m.command(id, &["screenshot-raw", "window", "rgba"]);
+                session.m.command(
+                    id,
+                    &[
+                        "screenshot-raw",
+                        if self.creator.diff == 5 {
+                            "video"
+                        } else {
+                            "window"
+                        },
+                        "rgba",
+                    ],
+                );
             }
         }
         false
@@ -222,6 +258,7 @@ impl App {
         let s = &self.session;
         let preview = s.quick.visible()
             || s.scrubbing
+                && s.use_proxy
                 && s.studio.ready()
                 && self.compare.as_ref().is_none_or(|b| {
                     !b.overlap

@@ -179,6 +179,26 @@ fn similar(a: &str, b: &str) -> bool {
     }
     d[y.len()] <= budget
 }
+pub fn previous(file: &Path) -> Option<PathBuf> {
+    let name = title(file);
+    if name.is_empty() {
+        return None;
+    }
+    let current = std::fs::metadata(file).ok()?.modified().ok()?;
+    std::fs::read_dir(file.parent()?)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if p == file || !video(&p) || title(&p) != name || !e.file_type().ok()?.is_file() {
+                return None;
+            }
+            let t = e.metadata().ok()?.modified().ok()?;
+            (t < current || t == current && p.as_path() < file).then_some((t, p))
+        })
+        .max()
+        .map(|(_, p)| p)
+}
 pub fn siblings(file: PathBuf, mode: usize) -> Receiver<PlayQueue> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {

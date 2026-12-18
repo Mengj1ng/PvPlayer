@@ -11,6 +11,7 @@ use std::{
 #[path = "quick.rs"]
 mod quick;
 pub use quick::Quick;
+pub(crate) use quick::pressure;
 #[path = "meter.rs"]
 mod meter;
 #[derive(Clone, Copy)]
@@ -64,7 +65,7 @@ pub fn ffmpeg() -> Option<PathBuf> {
 pub fn command(file: &Path) -> io::Result<Command> {
     decoder(file, "2", 0.)
 }
-fn decoder(file: &Path, threads: &str, start: f64) -> io::Result<Command> {
+pub(crate) fn decoder(file: &Path, threads: &str, start: f64) -> io::Result<Command> {
     let mut c = Command::new(
         ffmpeg().ok_or_else(|| io::Error::other("缺少 ffmpeg.exe，请修复安装或完整解压便携包"))?,
     );
@@ -548,7 +549,7 @@ impl Session {
             && track != usize::MAX
             && (c.flag(prefs::waveform) || c.flag(prefs::audio_meter));
         let detect = !b && video && c.flag(prefs::scenes);
-        let generate = video && c.flag(prefs::proxy);
+        let generate = video && c.flag(prefs::proxy) && c[prefs::workload] < 2;
         let key = (
             self.generation,
             if sound { track } else { 0 },

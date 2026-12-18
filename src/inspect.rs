@@ -29,6 +29,7 @@ impl Interpretation {
 }
 #[derive(Default)]
 pub struct Monitor {
+    pub mask: bool,
     pub lut: Option<PathBuf>,
     pub enabled: bool,
     pub channel: Channel,
@@ -70,8 +71,9 @@ impl Monitor {
         }
     }
     pub fn reset_source(&mut self, m: &Mpv) {
-        let modified =
-            self.channel != Channel::Composite || self.interpretation != Interpretation::Auto;
+        let modified = std::mem::take(&mut self.mask)
+            || self.channel != Channel::Composite
+            || self.interpretation != Interpretation::Auto;
         self.probing = false;
         self.probe = None;
         self.channel = Channel::Composite;
@@ -81,7 +83,7 @@ impl Monitor {
         }
     }
 }
-fn validate_cube(data: &str) -> bool {
+pub(crate) fn validate_cube(data: &str) -> bool {
     let mut size = None;
     let mut count = 0usize;
     for line in data.trim_start_matches('\u{feff}').lines() {
@@ -155,6 +157,7 @@ impl Session {
             return;
         }
         self.monitor.channel = channel;
+        self.monitor.mask = false;
         self.monitor.interpretation = interpretation;
         self.monitor.probe = None;
         if let Some(seq) = &self.seq {
@@ -348,7 +351,10 @@ impl Probe {
         );
         let out = self.output.as_ref().map_or(String::new(), |p| {
             let [r, g, b, _] = p.at((u * p.w as f64) as usize, (v * p.h as f64) as usize);
-            format!("    输出 RGB  {r}  {g}  {b}")
+            format!(
+                "    输出 RGB  {r}  {g}  {b}    {}",
+                color_codes([r, g, b, 255])
+            )
         });
         let raw = match raw {
             SourceSample::Exr(p) => {
@@ -359,6 +365,77 @@ impl Probe {
         };
         let [r, g, b, a] = raw.at(x, y);
         format!("X {x}   Y {y}     取样 RGBA  {r}  {g}  {b}  {a}  ·  8 bit{out}")
+    }
+}
+fn color_codes([r, g, b, _]: [u8; 4]) -> String {
+    let [a, d, c] = [r, g, b].map(|x| f64::from(x) / 255.);
+    let v = a.max(d).max(c);
+    let gap = v - a.min(d).min(c);
+    let hue = if gap == 0. {
+        0.
+    } else if v == a {
+        (d - c) / gap
+    } else if v == d {
+        2. + (c - a) / gap
+    } else {
+        4. + (a - d) / gap
+    };
+    let sat = if v == 0. { 0. } else { 100. * gap / v };
+    format!(
+        "#{r:02X}{g:02X}{b:02X}    HSV {}°  {sat:.0}%  {:.0}%",
+        (hue * 60.).rem_euclid(360.).round() as u32 % 360,
+        v * 100.
+    )
+}
+#[test]
+fn monitor_rgb_hex_hsv() {
+    assert_eq!(
+        color_codes([255, 0, 255, 255]),
+        "#FF00FF    HSV 300°  100%  100%"
+    );
+    assert_eq!(color_codes([0; 4]), "#000000    HSV 0°  0%  0%");
+}
+pub fn readout(c: &Canvas, s: &Session, mouse: (i32, i32), area: R, r: R, text: &str) {
+    let mut pad = 0;
+    if let Some(p) = s
+        .monitor
+        .probe
+        .as_ref()
+        .and_then(|v| v.output.as_ref())
+        .filter(|_| area.hit(mouse) && r.2 > 340)
+    {
+        let x = ((mouse.0 - area.0) as usize * p.w / area.2.max(1) as usize).min(p.w - 1);
+        let y = ((mouse.1 - area.1) as usize * p.h / area.3.max(1) as usize).min(p.h - 1);
+        let tile = ((r.3 - 4) / 7).max(2);
+        let size = tile * 7;
+        let top = r.1 + (r.3 - size) / 2;
+        for j in 0..7 {
+            for i in 0..7 {
+                let [a, b, d, _] = p.at(
+                    x.saturating_add_signed(i - 3),
+                    y.saturating_add_signed(j - 3),
+                );
+                let rect = R(r.0 + i as i32 * tile, top + j as i32 * tile, tile, tile);
+                if i == 3 && j == 3 {
+                    c.rect(R(rect.0 - 1, rect.1 - 1, tile + 2, tile + 2), c.p.accent)
+                }
+                c.rect(rect, u32::from_be_bytes([0, a, b, d]));
+            }
+        }
+        pad = size + 8;
+    }
+    let col = R(r.0 + pad, r.1, r.2 - pad, r.3);
+    if let Some((src, out)) = text.split_once("    输出 RGB") {
+        c.raw_text(R(col.0, col.1, col.2, col.3 / 2), src, 12, c.p.ink, false);
+        c.raw_text(
+            R(col.0, col.1 + col.3 / 2, col.2, col.3 / 2),
+            &format!("输出 RGB{out}"),
+            12,
+            c.p.mint,
+            false,
+        );
+    } else {
+        c.text(col, text, 12, c.p.ink, true)
     }
 }
 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -412,11 +489,7 @@ impl App {
             let Some(p) = s.monitor.probe.as_mut() else {
                 return;
             };
-            self.v.sample = Some(
-                p.label(self.v.viewport(), self.v.mouse, &s.st, transform)
-                    + "     "
-                    + s.monitor.interpretation.label(&s.st.alpha),
-            );
+            self.v.sample = Some(p.label(self.v.viewport(), self.v.mouse, &s.st, transform));
         }
     }
 }

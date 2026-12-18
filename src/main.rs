@@ -1,9 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod argus;
 mod compare;
+mod creator;
+mod deliver;
 mod displays;
 mod draw;
 mod drop_zone;
+mod explorer;
 mod health;
 mod ink;
 mod input;
@@ -165,6 +168,7 @@ impl ChromeClock {
 const MOUSE_LEAVE: u32 = 0x02a3;
 struct App {
     life: lifecycle::Lifetime,
+    creator: creator::Workspace,
     qc: review_tools::Quality,
     pan: review_tools::Pan,
     jobs: (
@@ -346,6 +350,7 @@ impl App {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut app = Self {
             life: Default::default(),
+            creator: creator::Workspace::new(),
             qc: Default::default(),
             pan: Default::default(),
             jobs: (Arc::new(tx), rx),
@@ -879,6 +884,7 @@ impl App {
         dirty |= self.v.still != still;
         self.v.still = still;
         self.watch();
+        dirty |= self.creator_tick();
         dirty |= self.qc_tick();
         dirty |= self.report_tick();
         dirty |= self.live_filter();
@@ -898,6 +904,13 @@ impl App {
             .as_ref()
             .is_none_or(|b| b.mode == compare::Mode::Side);
         let dragging = self.session.scrubbing;
+        let minimized = unsafe { IsIconic(self.win) != 0 };
+        self.session
+            .warm_neighbors(minimized || self.compare.is_some());
+        let paired = paired
+            && (!minimized || dragging)
+            && self.creator.shader.is_none()
+            && self.creator.actual.is_none();
         if let Some(b) = &mut self.compare {
             b.b.quick_tick(self.prefs, paired, true, dragging, true);
         }
@@ -918,7 +931,10 @@ impl App {
         let old_banner = self.v.banner.take();
         let old_sample = self.v.sample.take();
         self.compare_tick();
-        let use_proxy = self.session.studio.ready()
+        let use_proxy = self.prefs[prefs::workload] < 2
+            && self.creator.shader.is_none()
+            && !self.prefs.flag(prefs::video_zoom)
+            && self.session.studio.ready()
             && self.compare.as_ref().is_none_or(|b| {
                 !b.overlap
                     || b.b.studio.ready()
@@ -966,6 +982,7 @@ impl App {
             || s.single_image()
             || s.seq.as_ref().is_some_and(|q| q.layers.is_some())
             || !s.strip_enabled
+            || self.prefs[prefs::workload] == 3
             || s.st.w == 0
             || s.scrubbing
             || !s.settled()
@@ -1442,6 +1459,9 @@ impl App {
         self.refresh();
     }
     fn action(&mut self, a: Action) {
+        if matches!(a, ChannelView(_) | Interpret(_) | SetBackground(_)) {
+            self.clear_plane();
+        }
         self.hide_preview();
         self.v.entry = None;
         self.last_move = Instant::now();
@@ -1456,6 +1476,7 @@ impl App {
         let s = &mut self.session;
         match a {
             ExportFrame => self.export_frame(),
+            Create(op) => self.creator_action(op),
             AudioDock => {
                 let mut cfg = self.prefs;
                 let open = !self.displays.audio.open;
@@ -1579,6 +1600,11 @@ impl App {
                 }
             }
             Zoom(n) => {
+                if self.creator.actual.take().is_some() {
+                    self.session
+                        .m
+                        .set("video-zoom", &Value::Double(review_tools::ZOOMS[n].log2()));
+                }
                 let mut cfg = self.prefs;
                 cfg[prefs::video_zoom] = n;
                 self.apply_prefs(cfg, false);
@@ -2038,6 +2064,14 @@ impl App {
         self.refresh();
     }
     fn key(&mut self, key: usize, repeat: bool) {
+        if self.creator.preview && self.v.entry.is_none() && matches!(key, 27 | 32) {
+            if !repeat {
+                unsafe {
+                    PostQuitMessage(0);
+                }
+            }
+            return;
+        }
         if let Some(digits) = self.v.entry.as_mut() {
             match key {
                 27 => {
@@ -2120,6 +2154,12 @@ impl App {
         }
         let a = match key {
             67 if ctrl && shift && !alt => CopyFrame,
+            67 if ctrl && !shift => Create(creator::Op::Copy(!alt)),
+            192 if !ctrl && !shift && !alt && self.compare.is_some() => Create(creator::Op::Peek),
+            73 | 79 if self.prefs[prefs::control] == 1 && !ctrl && !alt => {
+                Point(if shift { 2 } else { usize::from(key == 79) })
+            }
+            32 if s.single_image() && !ctrl && !alt => return,
             70 if ctrl && !alt && !shift => FilterQueue,
             37 | 39 if ctrl || shift => {
                 let delta = if key == 37 { -1 } else { 1 };
@@ -2664,6 +2704,11 @@ impl App {
                 {
                     self.key(w, l & (1 << 30) != 0)
                 }
+                WM_KEYUP if w == 192 => self.end_peek(),
+                WM_XBUTTONDOWN if self.session.single_image() && self.input.is_none() => {
+                    self.action(Photo((w >> 16) == 2));
+                    return Some(1);
+                }
                 WM_KEYUP if w == 88 && self.session.monitor.probing => {
                     self.session.monitor.probing = false;
                     self.session.monitor.probe = None;
@@ -2684,6 +2729,20 @@ impl App {
                 WM_RBUTTONUP if self.leave_annotation_tool() => (),
                 WM_RBUTTONUP | WM_NCRBUTTONUP => self.action(Menu),
                 WM_MOUSEMOVE => {
+                    if let Some((i, (a, b))) = self.creator.pick {
+                        let (x, y) = xy(l);
+                        if w & 1 == 0
+                            || (x - a).abs().max((y - b).abs())
+                                >= GetSystemMetrics(SM_CXDRAG).max(4)
+                        {
+                            self.creator.pick = None;
+                            ReleaseCapture();
+                            if w & 1 != 0 {
+                                self.creator.outgoing = self.session.queue.items().get(i).cloned();
+                            }
+                        }
+                        return Some(0);
+                    }
                     // Moving a child video HWND can synthesize WM_MOUSEMOVE at a stationary pointer.
                     if stationary(&mut self.pointer, xy(l), self.v.drag) {
                         return Some(0);
@@ -2727,7 +2786,11 @@ impl App {
                         if let Some(pause) = self.before_click.take() {
                             self.session.m.set("pause", &Value::Flag(pause));
                         }
-                        self.action(Full)
+                        if self.session.single_image() && self.prefs[prefs::photo_double] == 0 {
+                            self.action(Create(creator::Op::Actual))
+                        } else {
+                            self.action(Full)
+                        }
                     }
                 }
                 WM_LBUTTONDOWN => {
@@ -2757,6 +2820,11 @@ impl App {
                     SetFocus(self.win);
                     self.mouse(l, w, false);
                     let a = self.v.hit();
+                    if let Pick(i) = a {
+                        self.creator.pick = Some((i, xy(l)));
+                        SetCapture(self.win);
+                        return Some(0);
+                    }
                     self.before_click =
                         (a == Screen && self.session.ready).then_some(self.session.st.pause);
                     if a == Time && w & 8 != 0 {
@@ -2793,6 +2861,14 @@ impl App {
                     }
                 }
                 WM_LBUTTONUP => {
+                    if let Some((i, _)) = self.creator.pick.take() {
+                        ReleaseCapture();
+                        self.mouse(l, w, false);
+                        if self.v.hit() == Pick(i) {
+                            self.action(Pick(i))
+                        }
+                        return Some(0);
+                    }
                     let touch = touch_message();
                     self.mouse(l, w, true);
                     if self.v.drag == Seek {
@@ -2809,7 +2885,9 @@ impl App {
                     }
                 }
                 WM_CAPTURECHANGED | WM_CANCELMODE | WM_KILLFOCUS => {
+                    self.creator.pick = None;
                     if msg != WM_CAPTURECHANGED {
+                        self.end_peek();
                         self.press = None;
                     }
                     // A system gesture may interrupt a drag without a button-up.
@@ -2945,6 +3023,18 @@ unsafe extern "system" fn window(win: HWND, msg: u32, w: usize, l: isize) -> isi
         }
         // Win32 can synchronously dispatch messages while sizing or showing a menu.
         let handled = APP.with(|cell| cell.try_borrow_mut().ok()?.as_mut()?.event(msg, w, l));
+        if msg == WM_MOUSEMOVE
+            && let Some(path) = APP.with(|cell| {
+                cell.try_borrow_mut()
+                    .ok()?
+                    .as_mut()?
+                    .creator
+                    .outgoing
+                    .take()
+            })
+        {
+            explorer::drag(win, &path);
+        }
         handled.unwrap_or_else(|| DefWindowProcW(win, msg, w, l))
     }
 }
@@ -2974,7 +3064,8 @@ fn run(verify_startup: bool) -> Result<(), String> {
             None
         };
         // Test and portable launches can opt out of an older tray instance.
-        let independent = !background && args.next_if(|v| v == "--new-window").is_some();
+        let preview = !background && args.next_if(|v| v == "--preview").is_some();
+        let independent = preview || !background && args.next_if(|v| v == "--new-window").is_some();
         let files: Vec<_> = args
             .map(PathBuf::from)
             .filter_map(|p| std::path::absolute(p).ok())
@@ -3037,6 +3128,16 @@ fn run(verify_startup: bool) -> Result<(), String> {
             return Ok(());
         }
         let target = drop_zone::register(win);
+        if preview {
+            a.creator.preview = true;
+            a.prefs[prefs::warm] = 0;
+            a.prefs[prefs::updates] = 0;
+            a.prefs[prefs::remember_layout] = 0;
+            a.prefs[prefs::follow_file] = 0;
+            a.prefs[prefs::resume_file] = 0;
+            a.v.frameless = true;
+            a.session.pause_on_start = true;
+        }
         a.session.open(files);
         if a.prefs.flag(prefs::updates) {
             let download = a.prefs[prefs::updates] == 2;

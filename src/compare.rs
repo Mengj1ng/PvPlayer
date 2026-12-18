@@ -298,6 +298,18 @@ impl App {
                     c.split = old.split;
                     c.offset = old.offset;
                 }
+                c.b.m.set(
+                    "video-zoom",
+                    &Value::Double(
+                        self.creator
+                            .actual
+                            .unwrap_or(review_tools::ZOOMS[self.prefs[prefs::video_zoom]])
+                            .log2(),
+                    ),
+                );
+                for (k, v) in ["video-pan-x", "video-pan-y"].into_iter().zip(self.pan.xy) {
+                    c.b.m.set(k, &Value::Double(v));
+                }
                 self.compare = Some(c);
                 self.v.hidden = false;
                 self.tick();

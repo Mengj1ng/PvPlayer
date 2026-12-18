@@ -10,6 +10,7 @@ use std::{
     sync::mpsc,
 };
 pub struct IndexJob {
+    target: Option<PathBuf>,
     result: mpsc::Receiver<Result<Sequence, String>>,
     resume: Option<Resume>,
 }
@@ -23,12 +24,51 @@ pub fn image(path: &Path) -> bool {
     pvplayer::app::media_ext::is_sequence_image(path)
 }
 
+pub fn snapshot(file: &Path, mode: u8) -> Option<u64> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    let mut paths = Vec::new();
+    if let Some((key, n)) = split_mode(file, mode >= 2) {
+        for entry in fs::read_dir(&key.dir).ok()?.flatten() {
+            let path = entry.path();
+            if let Some((k, i)) = split_mode(&path, mode >= 2)
+                && key == k
+                && (mode != 3 || i >= n)
+                && entry.file_type().ok()?.is_file()
+            {
+                paths.push(path);
+                if paths.len() > 500000 {
+                    return None;
+                }
+            }
+        }
+        paths.sort_unstable();
+    } else {
+        paths.push(file.to_owned())
+    }
+    if paths.is_empty() {
+        return None;
+    }
+    for p in paths {
+        let m = fs::metadata(&p).ok()?;
+        if m.len() == 0 {
+            return None;
+        }
+        p.hash(&mut h);
+        m.len().hash(&mut h);
+        m.modified().ok()?.hash(&mut h)
+    }
+    Some(h.finish())
+}
 // A folder snapshot belongs to a single browsing session. Keep it separate
 // from the playlist so opening one photo doesn't enqueue a whole image cache.
 pub struct PhotoFolder {
     scan: mpsc::Receiver<std::io::Result<PlayQueue>>,
     files: Option<PlayQueue>,
     delta: isize,
+    last: isize,
+    skips: u8,
+    created: Instant,
 }
 impl PhotoFolder {
     fn index(file: &Path) -> std::io::Result<PlayQueue> {
@@ -56,9 +96,33 @@ impl PhotoFolder {
             scan,
             files: None,
             delta: 0,
+            last: 0,
+            skips: 0,
+            created: Instant::now(),
         }
     }
+    pub fn expired(&self) -> bool {
+        self.created.elapsed().as_secs() >= 10 && !self.pending()
+    }
+    pub fn skip_broken(&mut self) -> bool {
+        if self.last == 0 || self.skips >= 12 || self.pending() {
+            return false;
+        }
+        let Some(q) = self.indexed() else {
+            return false;
+        };
+        if q.cursor()
+            .checked_add_signed(self.last)
+            .is_none_or(|i| i >= q.len())
+        {
+            return false;
+        }
+        self.skips += 1;
+        self.delta = self.last;
+        true
+    }
     pub fn step(&mut self, next: bool) {
+        self.skips = 0;
         self.delta = self.delta.saturating_add(if next { 1 } else { -1 });
     }
     pub fn pending(&self) -> bool {
@@ -68,10 +132,10 @@ impl PhotoFolder {
         let q = self.files.as_ref()?;
         Some((q.cursor() + 1, q.len()))
     }
+    pub fn indexed(&self) -> Option<&PlayQueue> {
+        self.files.as_ref()
+    }
     pub fn poll(&mut self) -> Result<Option<PathBuf>, &'static str> {
-        if !self.pending() {
-            return Ok(None);
-        }
         if self.files.is_none() {
             match self.scan.try_recv() {
                 Ok(Ok(q)) => self.files = Some(q),
@@ -79,8 +143,12 @@ impl PhotoFolder {
                 _ => return Err("无法读取图片所在的文件夹"),
             }
         }
+        if !self.pending() {
+            return Ok(None);
+        }
         let q = self.files.as_mut().unwrap();
         let delta = std::mem::take(&mut self.delta);
+        self.last = delta.signum();
         let i = q.cursor().saturating_add_signed(delta).min(q.len() - 1);
         if i == q.cursor() {
             return Err(if delta > 0 {
@@ -102,6 +170,16 @@ struct Pattern {
     pad: usize,
 }
 fn split(path: &Path) -> Option<(Pattern, u64)> {
+    split_mode(path, false)
+}
+fn split_mode(path: &Path, force: bool) -> Option<(Pattern, u64)> {
+    if path.extension().is_some_and(|e| {
+        ["heic", "heif", "avif", "webp"]
+            .iter()
+            .any(|x| e.eq_ignore_ascii_case(x))
+    }) {
+        return None;
+    }
     if !image(path) {
         return None;
     }
@@ -122,7 +200,8 @@ fn split(path: &Path) -> Option<(Pattern, u64)> {
     let prefix = stem[..start].to_lowercase();
     let suffix = path.file_name()?.to_str()?[end..].to_lowercase();
     let render_format = suffix.ends_with(".exr") || suffix.ends_with(".dpx");
-    if !render_format
+    if !force
+        && !render_format
         && ([
             "attachment-",
             "attachment_",
@@ -409,7 +488,12 @@ impl Drop for Sequence {
         }
     }
 }
+#[cfg(test)]
 fn build(file: PathBuf, c: prefs::Prefs) -> Result<Sequence, String> {
+    build_mode(file, c, 0)
+}
+fn build_mode(file: PathBuf, c: prefs::Prefs, mode: u8) -> Result<Sequence, String> {
+    let forced = mode >= 2;
     let file = std::path::absolute(file).map_err(|e| e.to_string())?;
     let ext = file
         .extension()
@@ -418,15 +502,15 @@ fn build(file: PathBuf, c: prefs::Prefs) -> Result<Sequence, String> {
         .to_lowercase();
     let exr = ext == "exr";
     let mut entries = BTreeMap::new();
-    if c.flag(prefs::img_detect)
-        && let Some((key, n)) = split(&file)
+    if (forced || mode == 0 && c.flag(prefs::img_detect))
+        && let Some((key, n)) = split_mode(&file, forced)
     {
         entries.insert(n, file.clone());
         // A single numbered picture must remain viewable even without permission
         // to enumerate the directory. Avoid scanning for common cache names.
         for e in fs::read_dir(&key.dir).into_iter().flatten().flatten() {
             let p = e.path();
-            if let Some((k, i)) = split(&p)
+            if let Some((k, i)) = split_mode(&p, forced)
                 && k == key
                 && e.file_type().is_ok_and(|f| f.is_file())
             {
@@ -444,7 +528,24 @@ fn build(file: PathBuf, c: prefs::Prefs) -> Result<Sequence, String> {
                 range = candidate;
             }
         });
-        entries.retain(|index, _| range.contains(index));
+        if forced && entries.len() > 1 {
+            let mut first = n;
+            let mut last = n;
+            for &i in entries.range(..n).rev().map(|(i, _)| i) {
+                if first - i > 8 {
+                    break;
+                }
+                first = i
+            }
+            for &i in entries.range(n..).map(|(i, _)| i) {
+                if i - last > 8 {
+                    break;
+                }
+                last = i
+            }
+            range = first..=last;
+        }
+        entries.retain(|index, _| range.contains(index) && (mode != 3 || *index >= n));
     } else {
         entries.insert(0, file);
     }
@@ -483,7 +584,11 @@ fn build(file: PathBuf, c: prefs::Prefs) -> Result<Sequence, String> {
         2 => true,
         _ => exr,
     };
-    let cache = [96, 256, 512, 1024][c[prefs::img_cache]];
+    let cache = if c[prefs::workload] == 3 {
+        96
+    } else {
+        [96, 256, 512, 1024][c[prefs::img_cache]]
+    };
     let tmp = std::env::temp_dir().join(format!(
         "PvSeq-{}-{}-{}-{}.pvframes",
         std::process::id(),
@@ -543,14 +648,15 @@ fn build(file: PathBuf, c: prefs::Prefs) -> Result<Sequence, String> {
     out.flush().map_err(|e| e.to_string())?;
     Ok(seq)
 }
-pub fn scan(file: PathBuf, c: prefs::Prefs) -> IndexJob {
+pub fn scan(file: PathBuf, c: prefs::Prefs, mode: u8) -> IndexJob {
     let (tx, rx) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
-        let _ = tx.send(build(file, c));
+        let _ = tx.send(build_mode(file, c, mode));
     });
     IndexJob {
         result: rx,
         resume: None,
+        target: None,
     }
 }
 impl Sequence {
@@ -567,32 +673,54 @@ impl Sequence {
                     "mix(vec3(85.,88.,96.),vec3(133.,136.,148.),mod(dot(floor(HOOKED_pos*HOOKED_size/16.0),vec2(1.0)),2.0))/255.0"
                 }
             };
-            let code = include_str!("linear.glsl")
-                .replace("PV_EXR", if self.ext == "exr" { "1" } else { "0" })
-                .replace(
-                    "PV_LINEAR",
-                    if self.transfer == "linear" {
-                        "true"
-                    } else {
-                        "false"
-                    },
-                )
-                .replace(
-                    "PV_SCENE",
-                    &format!(
-                        "mat3({})",
-                        PRIMARIES[self.prim]
-                            .iter()
-                            .map(|n| format!("{n:.9}"))
-                            .collect::<Vec<_>>()
-                            .join(",")
-                    ),
-                )
-                .replace("PV_GAIN", &format!("{:.9}", self.ev.exp2()))
-                .replace("PV_BACKGROUND", bg);
+            let code = self.matte_code(bg);
             fs::File::create_new(self.shader(back))?.write_all(code.as_bytes())?;
         }
         Ok(())
+    }
+    pub fn background_shader(&self, rgb: u32) -> Option<String> {
+        if !self.linear {
+            return None;
+        }
+        let bg = if rgb >> 24 == 1 {
+            format!(
+                "mix(vec3(85.,88.,96.),vec3(133.,136.,148.),mod(dot(floor(HOOKED_pos*HOOKED_size/{}.0),vec2(1.0)),2.0))/255.0",
+                rgb & 255
+            )
+        } else {
+            format!(
+                "vec3({}.0,{}.0,{}.0)/255.0",
+                rgb >> 16 & 255,
+                rgb >> 8 & 255,
+                rgb & 255
+            )
+        };
+        Some(self.matte_code(&bg))
+    }
+    fn matte_code(&self, bg: &str) -> String {
+        include_str!("linear.glsl")
+            .replace("PV_EXR", if self.ext == "exr" { "1" } else { "0" })
+            .replace(
+                "PV_LINEAR",
+                if self.transfer == "linear" {
+                    "true"
+                } else {
+                    "false"
+                },
+            )
+            .replace(
+                "PV_SCENE",
+                &format!(
+                    "mat3({})",
+                    PRIMARIES[self.prim]
+                        .iter()
+                        .map(|n| format!("{n:.9}"))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ),
+            )
+            .replace("PV_GAIN", &format!("{:.9}", self.ev.exp2()))
+            .replace("PV_BACKGROUND", bg)
     }
     pub fn composite(&self, s: &Session) {
         if self.linear {
@@ -680,6 +808,24 @@ impl Sequence {
     pub fn load_at(&self, s: &Session, pos: f64) {
         self.composite(s);
         let gamma = self.display_options(s.audio_cfg[prefs::img_display] != 0);
+        if self.files.len() == 1 && matches!(self.ext.as_str(), "avif" | "heif" | "heic" | "webp") {
+            let opts = format!(
+                "image-display-duration=inf,keep-open=yes,hwdec=no,sub-auto=no,audio=no,vf=[{}]{}",
+                self.filter(Channel::Composite, Interpretation::Auto),
+                gamma
+            );
+            s.m.command(
+                101,
+                &[
+                    "loadfile",
+                    &self.files[0].to_string_lossy(),
+                    "replace",
+                    "-1",
+                    &opts,
+                ],
+            );
+            return;
+        }
         let (url, source) = self.layers.as_ref().map_or_else(
             || {
                 (
@@ -736,6 +882,33 @@ pub fn preview(m: &pvplayer::mpv::Mpv, path: &Path) -> bool {
     true
 }
 impl Session {
+    pub fn reindex(&mut self, mode: u8, latest: bool) {
+        let Some(q) = &self.seq else { return };
+        let n = q.index(self.st.time());
+        let file = q.files[n].clone();
+        if mode == 1 || mode == 3 && self.image_mode != 3 {
+            let i = if let Some(i) = self.queue.items().iter().position(|p| p == &file) {
+                i
+            } else {
+                self.queue.append(PlayQueue::single(file.clone()));
+                self.queue_revision = self.queue_revision.wrapping_add(1);
+                self.queue.len() - 1
+            };
+            self.queue.select(i);
+        }
+        self.image_mode = mode;
+        self.reload_sequence();
+        if let Some(job) = self.scan.as_mut()
+            && let Some(r) = job.resume.as_mut()
+        {
+            if latest {
+                r.frame = usize::MAX;
+                r.paused = true
+            } else {
+                job.target = Some(file)
+            }
+        }
+    }
     pub fn reload_sequence(&mut self) {
         // Carry the source frame, not elapsed seconds. Store it on this scan
         // only, so opening a different clip cannot inherit a pending resume.
@@ -748,7 +921,8 @@ impl Session {
                 pass: q.layers.as_ref().map(|l| l.selected),
             })
             .or_else(|| self.scan.as_ref().and_then(|job| job.resume));
-        self.start(self.queue.cursor());
+        let mode = self.image_mode;
+        self.restart_images(mode);
         if let Some(job) = self.scan.as_mut() {
             job.resume = resume;
         }
@@ -798,7 +972,7 @@ impl Session {
             Err(_) => Err("序列索引已中止".into()),
             Ok(v) => v,
         };
-        self.scan = None;
+        let target = self.scan.take().and_then(|j| j.target);
         match result {
             Ok(mut seq) => {
                 if seq.gaps > 0 {
@@ -810,7 +984,12 @@ impl Session {
                     }
                     self.m
                         .set("pause", &Value::Flag(r.paused || seq.files.len() == 1));
-                    r.frame.min(seq.files.len() - 1)
+                    let i = r.frame.min(seq.files.len() - 1);
+                    target
+                        .as_ref()
+                        .filter(|file| seq.files[i] != **file)
+                        .and_then(|file| seq.files.iter().position(|p| p == file))
+                        .unwrap_or(i)
                 } else {
                     if seq.files.len() == 1 {
                         self.m.set("pause", &Value::Flag(true));
@@ -821,8 +1000,8 @@ impl Session {
                 self.seq = Some(seq);
             }
             Err(msg) => {
-                self.error = msg;
                 self.loading = false;
+                self.photo_error(msg);
             }
         }
         true

@@ -50,6 +50,7 @@ macro_rules! settings{
     };
 }
 settings! {
+    workload,2,"创作性能模式","自动调度、加速浏览、仅看原帧或节省资源",&["自动","极速响应","原画优先","低资源"],0;
     adaptive,10,"智能预览调度","掉帧或缓存紧张时复用缩略图",&[],1;
     strip,10,"镜头色带","播放时自动采样，暂停后加速",&[],0;
     density,10,"色带采样上限","短片最多采到每个原始帧",&["384","768","1536"],1;
@@ -135,6 +136,8 @@ settings! {
     scope_log,10,"直方图纵轴","对数适合观察暗部细节",&["对数","线性"],0;
     persist,10,"基础视图余辉","仅平滑显示轨迹，暂停后恢复",&["关闭","短","长"],0;
     guides,10,"画面辅助线","叠加在监看区，保留源信号",&["关闭","安全框","三分线","组合"],0;
+    photo_double,12,"双击单张图片","按 Enter 始终可切换全屏",&["原始像素 / 适应窗口","切换全屏"],0;
+    render_watch,12,"渲染目录更新","文件稳定后刷新序列，保留当前帧或跳到最新帧",&["关闭","保留当前帧","跟随最新帧"],0;
     img_detect,12,"自动识别序列","按目录、前后缀和编号位数归组",&[],1;
     img_rate,12,"序列帧率","按渲染或合成项目的帧率解释",crate::sequence::RATE_LABELS,1;
     img_prim,12,"线性输入原色","在线性合成前转换至 Rec.709",&["Rec.709","ACEScg","ACES2065-1"],0;
@@ -459,7 +462,7 @@ impl Prefs {
         self.4.write(&mut out);
         out
     }
-    fn save(self) -> io::Result<()> {
+    pub(crate) fn save(self) -> io::Result<()> {
         self.save_to(&Self::path()?)
     }
     fn save_to(self, path: &std::path::Path) -> io::Result<()> {
@@ -502,7 +505,10 @@ impl App {
             self.resize_deck(height - self.v.deck);
         }
         self.v.deck = height;
-        if cfg[fast_quality] != old[fast_quality] || cfg[scrub_load] != old[scrub_load] {
+        if cfg[fast_quality] != old[fast_quality]
+            || cfg[scrub_load] != old[scrub_load]
+            || cfg[workload] != old[workload]
+        {
             self.session.quick = Default::default();
             if let Some(b) = &mut self.compare {
                 b.b.quick = Default::default();

@@ -350,7 +350,7 @@ struct LayerStream {
 pub struct FloatFrame {
     pub width: usize,
     pub height: usize,
-    data: Vec<u8>,
+    pub(crate) data: Vec<u8>,
 }
 impl FloatFrame {
     pub fn read(file: &Path, selected: Option<&Pass>) -> Option<Self> {

@@ -24,6 +24,102 @@ pub struct Image {
     pub height: i32,
     pub pixels: Vec<u8>,
 }
+// Nearby first frames. Keep a single worker and at most six 448x252 surfaces.
+#[derive(Default)]
+pub struct Neighbors {
+    key: Option<(u64, usize, usize)>,
+    frames: Vec<(PathBuf, Image)>,
+    job: Option<std::thread::JoinHandle<Vec<(PathBuf, Image)>>>,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+}
+impl Neighbors {
+    pub fn clear(&mut self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.key = None;
+        self.frames.clear();
+        if self.job.as_ref().is_some_and(|j| j.is_finished()) {
+            self.job = None;
+        }
+    }
+    pub fn get(&self, path: &Path) -> Option<&Image> {
+        self.frames.iter().find(|(p, _)| p == path).map(|(_, i)| i)
+    }
+    pub fn schedule(&mut self, q: &pvplayer::app::play_queue::PlayQueue, epoch: u64, fast: bool) {
+        let key = Some((epoch, q.len(), q.cursor()));
+        if let Some(j) = &self.job {
+            if !j.is_finished() {
+                if self.key != key {
+                    self.cancel
+                        .store(true, std::sync::atomic::Ordering::Release);
+                }
+                return;
+            }
+            if let Ok(mut items) = self.job.take().unwrap().join()
+                && self.key == key
+            {
+                self.frames.append(&mut items);
+            }
+        }
+        if self.key == key {
+            return;
+        }
+        self.key = key;
+        let mut todo = Vec::new();
+        for step in 1..=if fast { 3 } else { 2 } {
+            for dir in [step, -step] {
+                let Some(path) = q
+                    .cursor()
+                    .checked_add_signed(dir)
+                    .and_then(|i| q.items().get(i))
+                else {
+                    continue;
+                };
+                if path.to_string_lossy().starts_with("\\") {
+                    continue;
+                }
+                let ext = path
+                    .extension()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_ascii_lowercase();
+                if matches!(
+                    ext.as_str(),
+                    "png" | "jpg" | "jpeg" | "bmp" | "webp" | "heic" | "heif" | "avif"
+                ) || step == 1 && matches!(ext.as_str(), "mp4" | "mov" | "mkv" | "m4v" | "webm")
+                {
+                    todo.push(path.clone());
+                }
+            }
+        }
+        self.frames.retain(|(p, _)| todo.contains(p));
+        todo.retain(|p| self.get(p).is_none());
+        if todo.is_empty() {
+            return;
+        }
+        self.cancel = Arc::default();
+        let stop = self.cancel.clone();
+        self.job = Some(std::thread::spawn(move || {
+            let mut frames = vec![];
+            for p in todo {
+                if stop.load(std::sync::atomic::Ordering::Acquire) {
+                    break;
+                }
+                if let Some(mut m) = make(&p)
+                    && let Some(frame) = read_image(&mut m)
+                {
+                    frames.push((p, frame));
+                }
+            }
+            frames
+        }));
+    }
+}
+impl Drop for Neighbors {
+    fn drop(&mut self) {
+        self.clear()
+    }
+}
 struct ResultFrame {
     at: f64,
     key: Key,
@@ -277,6 +373,9 @@ fn get_frame(m: &mut Mpv, t: f64, exact: bool) -> Option<Image> {
         ],
     );
     wait(m, false)?;
+    read_image(m)
+}
+fn read_image(m: &mut Mpv) -> Option<Image> {
     m.command(91, &["screenshot-raw", "video", "bgra"]);
     let result = wait(m, true)?;
     let n = |key| usize::try_from(result.get(key)?.int()?).ok();

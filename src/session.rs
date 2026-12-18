@@ -305,10 +305,12 @@ pub struct Session {
     pub seq: Option<crate::sequence::Sequence>,
     pub scan: Option<crate::sequence::IndexJob>,
     photos: Option<crate::sequence::PhotoFolder>,
+    pub image_mode: u8,
     pub delta: Option<(u64, Option<crate::inspect::Pixels>)>,
     pub delta_at: Option<Instant>,
     pub use_proxy: bool,
     pub quick: crate::studio::Quick,
+    pub warm_frames: crate::preview::Neighbors,
     pub studio: crate::studio::Studio,
     pub scopes: crate::scopes::Scopes,
     pub monitor: crate::inspect::Monitor,
@@ -369,6 +371,7 @@ impl Session {
             delta_at: None,
             use_proxy: false,
             quick: Default::default(),
+            warm_frames: Default::default(),
             studio: Default::default(),
             scopes: Default::default(),
             notes: Default::default(),
@@ -400,6 +403,7 @@ impl Session {
             },
             siblings: None,
             photos: None,
+            image_mode: 0,
             ts_retry: false,
             ts_resume: None,
             queue: PlayQueue::from_paths([]),
@@ -479,7 +483,42 @@ impl Session {
         }
     }
     pub fn limit_preview(&self) -> bool {
-        self.adaptive && self.health.constrained() && !self.st.pause
+        (self.adaptive && self.health.constrained() || self.audio_cfg[crate::prefs::workload] == 3)
+            && !self.st.pause
+    }
+    pub fn warm_neighbors(&mut self, hidden: bool) {
+        let mode = self.audio_cfg[crate::prefs::workload];
+        if hidden || mode >= 2 || crate::studio::pressure(Instant::now()).0 {
+            self.warm_frames.clear();
+            return;
+        }
+        if self.ready
+            && self.photos.is_none()
+            && let Some(seq) = self.seq.as_ref().filter(|q| q.files.len() == 1)
+            && !seq.files[0].to_string_lossy().starts_with('\\')
+        {
+            self.photos = Some(crate::sequence::PhotoFolder::new(seq.files[0].clone()));
+        }
+        if let Some(folder) = self.photos.as_mut()
+            && folder.indexed().is_none()
+            && !folder.pending()
+        {
+            let _ = folder.poll();
+        }
+        let q = self
+            .photos
+            .as_ref()
+            .and_then(|f| f.indexed())
+            .unwrap_or(&self.queue);
+        if self.ready
+            && self.settled()
+            && !self.scrubbing
+            && (self.st.pause || mode == 1 || self.st.dur - self.st.time() < 4.)
+            && !self.health.constrained()
+            && q.len() > 1
+        {
+            self.warm_frames.schedule(q, self.generation, mode == 1);
+        }
     }
     pub fn begin_drag(&mut self) {
         if self.ready && self.st.dur > 0. {
@@ -731,7 +770,7 @@ impl Session {
         self.photos.as_ref().is_some_and(|q| q.pending())
     }
     pub fn browse_photo(&mut self, next: bool) {
-        if self.photos.is_none() {
+        if self.photos.as_ref().is_none_or(|f| f.expired()) {
             let Some(q) = self.seq.as_ref().filter(|q| q.files.len() == 1) else {
                 return;
             };
@@ -775,7 +814,13 @@ impl Session {
         self.start_item(index);
         true
     }
+    pub fn restart_images(&mut self, mode: u8) {
+        self.photos = None;
+        self.image_mode = mode;
+        self.start_item(self.queue.cursor())
+    }
     pub fn start(&mut self, index: usize) {
+        self.image_mode = 0;
         self.photos = None;
         self.start_item(index);
     }
@@ -844,12 +889,21 @@ impl Session {
             if self.photos.is_some() {
                 cfg[crate::prefs::img_detect] = 0;
             }
-            self.scan = Some(crate::sequence::scan(path.to_owned(), cfg));
+            self.scan = Some(crate::sequence::scan(
+                path.to_owned(),
+                cfg,
+                if self.photos.is_some() {
+                    1
+                } else {
+                    self.image_mode
+                },
+            ));
             return;
         }
         engine::load_video(&self.m, path, 101, self.software);
     }
     pub fn stop(&mut self) {
+        self.warm_frames.clear();
         self.photos = None;
         self.ts_retry = false;
         self.ts_resume = None;
@@ -919,6 +973,13 @@ impl Session {
             );
         }
     }
+    pub fn photo_error(&mut self, error: String) {
+        if self.photos.as_mut().is_some_and(|f| f.skip_broken()) {
+            self.notice = Some("已跳过无法解码的图片".into());
+        } else {
+            self.error = error
+        }
+    }
     fn load_error(&mut self, error: String) {
         self.loading = false;
         self.ready = false;
@@ -929,7 +990,7 @@ impl Session {
             self.retry_ts();
         } else {
             self.pending_sub.clear();
-            self.error = error;
+            self.photo_error(error);
         }
     }
     pub fn poll(&mut self) -> bool {

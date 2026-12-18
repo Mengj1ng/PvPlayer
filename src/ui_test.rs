@@ -95,7 +95,10 @@ fn frame_probe(app: &mut App) -> [[u8; 4]; 3] {
         .unwrap();
     let rgb = [shot.w / 8, shot.w / 2, shot.w * 7 / 8]
         .map(|x| shot.at(x, shot.h / if app.session.seq.is_some() { 4 } else { 2 }));
-    eprintln!("rendered {rgb:?} {:?}", app.v.sample);
+    eprintln!(
+        "rendered {rgb:?} {:?} size = {}x{} osd = {:?}",
+        app.v.sample, shot.w, shot.h, app.session.st.osd
+    );
     app.event(WM_KEYUP, 88, 0);
     rgb
 }
@@ -506,6 +509,10 @@ fn review_tools(app: &mut App, dir: &std::path::Path) {
     app.action(CompareMode(compare::Mode::Wipe));
     app.tick();
     assert!(app.v.wipe.is_some());
+    app.shortcut(192, false, false, false, false);
+    assert_eq!(app.compare.as_ref().unwrap().mode, compare::Mode::B);
+    app.end_peek();
+    assert_eq!(app.compare.as_ref().unwrap().mode, compare::Mode::Wipe);
     app.action(CompareFlip);
     assert_eq!(app.compare.as_ref().unwrap().mode, compare::Mode::B);
     app.compare.as_mut().unwrap().offset = 3;
@@ -3129,6 +3136,132 @@ fn hidden_control_probe<T>(probe: impl FnOnce(&mut App) -> T) -> T {
         GdiplusShutdown(token);
         result
     }
+}
+
+#[test]
+#[ignore = "requires Win32, libmpv and FFmpeg"]
+fn creator_stills_and_sequence_controls() {
+    use creator::Op::*;
+    let root = std::env::temp_dir().join(format!(
+        "pv-creator-ui-{}-{}",
+        std::process::id(),
+        std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let first = root.join("render.0001.png");
+    let second = root.join("render.0002.png");
+    for f in [&first, &second] {
+        std::fs::copy("docs/about.png", f).unwrap();
+    }
+    hidden_control_probe(|app| {
+        app.apply_prefs(prefs::Prefs::default(), false);
+        app.session.pause_on_start = true;
+        let ready = |app: &mut App, count: usize| {
+            wait_for(app, |a| {
+                a.session.ready
+                    && a.session.settled()
+                    && a.session.st.w > 0
+                    && a.session
+                        .seq
+                        .as_ref()
+                        .is_some_and(|q| q.files.len() == count)
+            });
+            assert_eq!(app.v.still, count == 1);
+        };
+        app.session.open(vec![first.clone()]);
+        ready(app, 2);
+        app.action(Create(Images(1)));
+        assert!(explorer::accepts(&first));
+        ready(app, 1);
+        app.action(Create(Actual));
+        assert!(app.creator.actual.is_some());
+        let (span, _) = app.image_transform();
+        assert!((span[0] * app.v.scale as f64 - app.session.st.w as f64).abs() < 0.001);
+        app.action(Create(Actual));
+        assert!(app.creator.actual.is_none());
+        app.action(Create(Images(2)));
+        ready(app, 2);
+        let third = root.join("render.0003.png");
+        let mut cfg = app.prefs;
+        cfg[prefs::render_watch] = 2;
+        app.apply_prefs(cfg, false);
+        wait_for(app, |a| a.creator.watching());
+        std::fs::copy(&first, &third).unwrap();
+        ready(app, 3);
+        wait_for(app, |a| {
+            a.session
+                .seq
+                .as_ref()
+                .is_some_and(|q| q.index(a.session.st.time()) == 2)
+        });
+        cfg[prefs::render_watch] = 0;
+        app.apply_prefs(cfg, false);
+        app.action(Create(Images(3)));
+        ready(app, 1);
+        assert_eq!(app.session.queue.current(), Some(third.as_path()));
+        for ext in ["webp", "avif"] {
+            let file = root.join(format!("single.{ext}"));
+            assert!(
+                studio::command(&first)
+                    .unwrap()
+                    .args(["-frames:v", "1", "-vf", "scale=128:72"])
+                    .arg(&file)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            app.session.open(vec![file.clone()]);
+            ready(app, 1);
+            assert_eq!(app.session.st.w, 128, "{ext}");
+            eprintln!("verified {ext}");
+        }
+        for ext in ["heic", "heif"] {
+            let file = root.join(format!("solid.{ext}"));
+            std::fs::copy("tests/solid.heic", &file).unwrap();
+            app.session.open(vec![file]);
+            ready(app, 1);
+            assert_eq!((app.session.st.w, app.session.st.h), (128, 72), "{ext}");
+            eprintln!("verified {ext}");
+        }
+        app.action(Create(Plane(1)));
+        assert_eq!(app.creator.plane, 1);
+        app.action(SetBackground(0));
+        assert_eq!(app.creator.plane, 0);
+        app.action(Create(Back(0x888888)));
+        app.action(Create(Plane(0)));
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("samples/sequence/渲染, shot.half.1001.exr");
+        if fixture.is_file() {
+            app.session.open(vec![fixture]);
+            ready(app, 24);
+            app.layout();
+            app.action(Create(Back(0x808080)));
+            let gray = frame_probe(app);
+            assert!(gray[0][0].abs_diff(128) < 4, "{gray:?}");
+            app.action(Create(Plane(6)));
+            let semi = frame_probe(app);
+            assert!(semi[1][0] > 240 && semi[1][2] < 20, "{semi:?}");
+            app.action(Create(Plane(0)));
+            app.action(Create(Depth));
+            wait_for(app, |a| a.creator.plane == 9);
+            app.action(Create(Plane(0)));
+            let png = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("samples/sequence/渲染, shot.png8.1001.png");
+            app.session.open(vec![png]);
+            ready(app, 24);
+            app.action(Create(Plane(7)));
+            let residual = frame_probe(app);
+            assert!(
+                residual[0][0] > 220 && residual[0][2] > 220 && residual[1][0] < 20,
+                "{residual:?}"
+            );
+            app.action(Create(Plane(0)));
+            let normal = frame_probe(app);
+            assert!(normal[0][0] < 200 && normal[2][0].abs_diff(118) <= 2);
+        }
+        app.session.stop();
+    });
+    std::fs::remove_dir_all(root).unwrap()
 }
 
 #[test]

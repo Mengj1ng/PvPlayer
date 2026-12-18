@@ -13,6 +13,7 @@ pub enum Action {
     #[default]
     Blank,
     PassMenu,
+    Create(crate::creator::Op),
     SequenceRate,
     SetSequenceRate(usize),
     SelectPass(usize),
@@ -669,7 +670,21 @@ impl View {
             c.rect(area, c.p.floor);
             let compact = vh < 340 || vw < 455;
             let y = cy - if compact { 74 } else { 94 };
-            if s.loading {
+            if s.loading
+                && let Some(frame) = s.queue.current().and_then(|p| s.warm_frames.get(p))
+            {
+                let fit = (vw as f32 / frame.width as f32).min(vh as f32 / frame.height as f32);
+                let (fw, fh) = (
+                    (frame.width as f32 * fit) as i32,
+                    (frame.height as f32 * fit) as i32,
+                );
+                c.bitmap(
+                    R(cx - fw / 2, cy - fh / 2, fw, fh),
+                    frame.width,
+                    frame.height,
+                    &frame.pixels,
+                );
+            } else if s.loading {
                 let t = self.load_progress();
                 let offset = ((1. - theme::ease_out(t)) * 6.) as i32;
                 c.logo(
@@ -1342,11 +1357,16 @@ impl View {
         let pad = 4 * XXL + SM;
         let field = R(pad, y - LG, (w - 2 * pad).max(0), XXL);
         let t = &s.st;
-        if let Some(text) = self
-            .sample
-            .as_deref()
-            .or_else(|| self.toast.as_ref().map(|(msg, _)| msg.as_str()))
-        {
+        if let Some(text) = &self.sample {
+            crate::inspect::readout(
+                c,
+                s,
+                self.mouse,
+                self.viewport(),
+                R(field.0, h - height, field.2, height),
+                text,
+            );
+        } else if let Some(text) = self.toast.as_ref().map(|(msg, _)| msg.as_str()) {
             c.text(field, text, 13, c.p.ink, true);
         } else if s.ready {
             let index = s
@@ -1678,14 +1698,15 @@ impl View {
                 true,
             );
         } else if let Some(sample) = &self.sample {
-            let width = (w - 36).min(800);
-            c.round(R(mid - width / 2, h - 82, width, 35), 10, c.p.layer);
-            c.text(
-                R(mid - width / 2 + 8, h - 82, width - 16, 35),
+            let width = (w - 36).min(680);
+            c.round(R(mid - width / 2, h - 91, width, 46), 7, c.p.layer);
+            crate::inspect::readout(
+                c,
+                s,
+                self.mouse,
+                self.viewport(),
+                R(mid - width / 2 + 8, h - 91, width - 16, 46),
                 sample,
-                13,
-                c.p.ink,
-                true,
             );
         } else if let Some((s, at)) = &self.toast {
             let exit = if self.motion {

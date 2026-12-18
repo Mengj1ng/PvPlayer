@@ -980,3 +980,91 @@ PvPlayer 启动失败	Couldn’t start PvPlayer	PvPlayer を起動できませ�
 图片浏览	Browse images	画像を閲覧	이미지 탐색
 切换图片？	Switch images?	画像を切り替えますか？	이미지를 전환할까요?
 切换图片	Switch image	画像を切り替え	이미지 전환
+创作工具	Creator tools	制作ツール	제작 도구
+创作性能模式	Performance mode	動作モード	성능 모드
+自动调度、加速浏览、仅看原帧或节省资源	Balance speed, fidelity and memory	応答速度・画質・メモリを調整	속도, 화질 및 메모리 관리
+双击单张图片	Double-click a still	静止画のダブルクリック	이미지 더블 클릭
+按 Enter 始终可切换全屏	Enter always toggles fullscreen	Enter で全画面切替	Enter로 전체 화면 전환
+渲染目录更新	Watch render folder	レンダー先の監視	렌더 폴더 감시
+文件稳定后刷新序列，保留当前帧或跳到最新帧	Reload after writes settle	書き込み完了後に更新	쓰기 완료 후 새로 고침
+保留当前帧	Keep frame	現在のフレームを維持	현재 프레임 유지
+跟随最新帧	Latest frame	最新フレーム	최신 프레임
+性能模式	Performance	動作モード	성능
+自动调度	Automatic	自動	자동
+极速响应	Fast response	応答優先	빠른 응답
+原画优先	Original frames	元画質優先	원본 우선
+低资源	Low resource use	省メモリ	저사양
+文件与时间码	File and timecode	ファイルとタイムコード	파일 및 타임코드
+复制当前文件	Copy current file	ファイルをコピー	현재 파일 복사
+复制完整路径	Copy full path	パスをコピー	전체 경로 복사
+定位到文件夹	Show in Explorer	エクスプローラーで表示	탐색기에서 보기
+复制时间码	Copy timecode	タイムコードをコピー	타임코드 복사
+复制帧号	Copy frame number	フレーム番号をコピー	프레임 번호 복사
+单张浏览	Browse stills	静止画として開く	한 장씩 보기
+按编号打开整段	Open numbered sequence	連番をすべて開く	시퀀스 전체 열기
+从当前帧开始	Start at this frame	現在のフレームから開始	현재 프레임부터
+原始像素 / 适应窗口	Actual size / Fit	等倍 / 全体表示	원본 크기 / 맞춤
+跟随渲染	Watch renders	レンダーを監視	렌더 감시
+更新时保留当前帧	Keep current frame	現在フレームを維持	현재 프레임 유지
+更新时跳到最新帧	Jump to latest frame	最新のフレームへ	최신 프레임으로 이동
+线性曝光	Linear exposure	リニア露出	선형 노출
+降低一档	Lower exposure	露出を下げる	노출 낮추기
+提高一档	Raise exposure	露出を上げる	노출 높이기
+恢复 0 EV	Reset to 0 EV	0 EV に戻す	0 EV로 초기화
+图片与序列	Stills and sequences	静止画と連番	이미지 및 시퀀스
+版本对比	Compare versions	バージョン比較	버전 비교
+对比上一版	Compare with previous	前の版と比較	이전 버전 비교
+同一时刻打开上一版	Previous at this time	同じ時刻で前の版を開く	같은 시간에서 이전 버전 열기
+指定对比文件…	Choose reference…	比較対象を選択…	비교 파일 선택…
+差值显示	Difference view	差分表示	차이 보기
+原始差值	Absolute RGB	RGB 差分	RGB 차이
+亮度差	Luma difference	輝度差	휘도 차이
+Alpha 差	Alpha difference	アルファ差	알파 차이
+收藏此区间	Save range	範囲を保存	구간 저장
+快速截取 · 可能多出画面…	Fast cut · keyframes…	高速出力 · キーフレーム…	빠른 저장 · 키프레임…
+精确截取 · 无损 FFV1…	Exact cut · FFV1…	正確に出力 · FFV1…	정밀 저장 · FFV1…
+循环与截取	Loop and cut	ループと切り出し	반복 및 자르기
+导出镜头总览图…	Export contact sheet…	一覧画像を書き出す…	미리보기 모음 내보내기…
+镜头浏览	Browse shots	ショット一覧	장면 탐색
+通道检查	Inspect channels	チャンネルを検査	채널 검사
+恢复合成	Composite	合成に戻す	합성 복원
+红通道	Red	赤	빨강
+绿通道	Green	緑	초록
+蓝通道	Blue	青	파랑
+深度 · 对数压缩	Depth · Log	深度 · 対数	심도 · 로그
+非有限像素	Non-finite values	非有限値	비유한 값
+半透明区域	Translucent pixels	半透明領域	반투명 영역
+透明区域残色	RGB under alpha	透明部分の RGB	투명 영역의 RGB
+明暗溢出	Out-of-range values	範囲外の値	범위 밖 값
+透明底色	Alpha background	透明背景	투명 배경
+中性灰	Neutral gray	ニュートラルグレー	중성 회색
+自定义颜色…	Custom color…	色を指定…	사용자 지정 색상…
+小格	Small	小	작게
+大格	Large	大	크게
+监看范围	Scope input	スコープ入力	스코프 입력
+输出 · 全画面	Output · Full	出力 · 全画面	출력 · 전체
+输出 · 中央 50%	Output · Center 50%	出力 · 中央 50%	출력 · 중앙 50%
+解码画面 · 应用滤镜后	Video · After filters	フィルター適用後	필터 적용 후
+冻结 / 继续	Freeze / Resume	固定 / 再開	정지 / 재개
+像素放大镜	Pixel loupe	ピクセルルーペ	픽셀 돋보기
+源画面…	Source frame…	元フレーム…	원본 프레임…
+显示画面…	Displayed frame…	表示中のフレーム…	표시된 프레임…
+浮点 EXR…	Float EXR…	浮動小数点 EXR…	부동 소수점 EXR…
+带时码和批注…	Timecode and notes…	タイムコードと注釈…	타임코드 및 메모…
+A/B 并排截图…	A/B side by side…	A/B を並べて保存…	A/B 나란히 저장…
+导出当前帧	Export frame	フレームを書き出す	프레임 내보내기
+取消交付检查	Cancel inspection	検査を中止	검사 취소
+序列像素检查…	Check sequence pixels…	連番のピクセル検査…	시퀀스 픽셀 검사…
+按当前规格检查列表…	Check playlist against clip…	現在の仕様と比較…	현재 사양과 비교…
+收藏当前帧	Save current frame	現フレームを保存	현재 프레임 저장
+打开并定位	Open at saved time	保存位置を開く	저장한 위치에서 열기
+修改名称与标签…	Edit name and tags…	名前とタグを編集…	이름 및 태그 수정…
+移出收藏	Remove reference	お気に入りから削除	즐겨찾기에서 제거
+参考收藏	References	参考資料	참조 모음
+移除资源管理器快速预览	Remove Explorer preview	エクスプローラー連携を解除	탐색기 미리보기 제거
+添加资源管理器快速预览	Enable Explorer preview	エクスプローラー連携を追加	탐색기 미리보기 추가
+中央 50%	Center 50%	中央 50%	중앙 50%
+滤镜后	Post-filter	フィルター後	필터 후
+快速预览	Quick preview	クイックプレビュー	빠른 미리보기
+深度自动归一化	Auto depth range	深度を自動正規化	자동 깊이 정규화
+OCIO 视图	OCIO view	OCIO 表示	OCIO 보기
