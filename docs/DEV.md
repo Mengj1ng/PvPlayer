@@ -4,6 +4,13 @@
 
 在包含 Cargo.toml 的源码根目录执行命令。Windows x64 使用 PowerShell 7。工作区中唯一的开发仓库是 outputs/Mplayer，安装包内的 source 是快照。
 
+## 2.0.0 发布复核
+
+- [开发决策、实测数据与复测命令](decision-log-2.0.0.md) · [交付标准](delivery.md) · [EXR 解释与实机复测](sequences.md)。
+- 修改交付检查时，运行 `cargo test --locked --offline --bin pvplayer deliver:: -- --include-ignored --test-threads=1`。需先准备 FFmpeg、FFprobe、H.264 和透明 MOV 样片。覆盖 16 位 PNG、浮点 EXR、异常位置、模板解析、输出转义、音量读数和并排截图。
+- 修改换片、质检跳转和队列处理时，复测 `ui_test::queue_bottom_wheel_and_note_safety`。隐藏窗口测试需 Windows 图形会话。Release 构建的测试程序旁边需要放置锁定的 libmpv DLL，`scripts/verify.ps1` 可自动准备。
+- 发布前在干净提交上运行 `scripts/publish.ps1 -Artifacts <发布目录> -PrepareOnly`。确认压缩包内源码与 Git 逐文件一致后再上传，逐项核对 Release 资产摘要。
+
 ## 1.4.2 安装、驻留与序列识别
 
 [从仓库构建](guide.md#从仓库构建) · [验收记录](acceptance-1.4.2.md) · [历史性能](benchmarks-history.md)

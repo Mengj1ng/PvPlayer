@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 398" width="980" height="398" aria-labelledby="title desc" role="img">
+<title id="title">How closely does the preview follow a drag?</title><desc id="desc">PvPlayer 2.0.0    /    60 Hz    /    target reached within 16.7 ms · 103/120, 99/120, 59/120, 40/120. Repeat passes 240/240.</desc>
+<style>text{font:16px "Segoe UI","Microsoft YaHei",sans-serif;fill:#e9eef7;font-variant-numeric:tabular-nums}.small{font-size:14px;fill:#a9b8d1}.label{font-weight:600}.score{font-weight:600;font-size:15px}</style>
+<rect width="980" height="398" fill="#111720" rx="14"/>
+<text x="34" y="44" style="font-size:24px;font-weight:600">How closely does the preview follow a drag?</text>
+<text x="34" y="72" class="small">PvPlayer 2.0.0    /    60 Hz    /    target reached within 16.7 ms</text>
+<rect x="647" y="34" width="13" height="13" rx="3" fill="#8fa2c0"/><text x="670" y="46">First pass</text>
+<rect x="788" y="34" width="13" height="13" rx="3" fill="#63b8ff"/><text x="811" y="46">Repeat passes</text>
+<g transform="translate(0 104)">
+<text class="label" x="34" y="24">MP4 · 16 s</text>
+<rect x="160" width="720" height="15" rx="3" fill="#1d2838"/>
+<rect x="160" width="618" height="15" rx="3" fill="#8fa2c0"/>
+<text class="score" x="788" y="13">85.8%</text>
+<rect x="160" y="21" width="720" height="15" rx="3" fill="#63b8ff"/>
+<text class="score" x="890" y="34">100%</text>
+</g>
+<g transform="translate(0 164)">
+<text class="label" x="34" y="24">MOV · 16 s</text>
+<rect x="160" width="720" height="15" rx="3" fill="#1d2838"/>
+<rect x="160" width="594" height="15" rx="3" fill="#8fa2c0"/>
+<text class="score" x="764" y="13">82.5%</text>
+<rect x="160" y="21" width="720" height="15" rx="3" fill="#63b8ff"/>
+<text class="score" x="890" y="34">100%</text>
+</g>
+<g transform="translate(0 224)">
+<text class="label" x="34" y="24">A/B · MP4</text>
+<rect x="160" width="720" height="15" rx="3" fill="#1d2838"/>
+<rect x="160" width="354" height="15" rx="3" fill="#8fa2c0"/>
+<text class="score" x="524" y="13">49.2%</text>
+<rect x="160" y="21" width="720" height="15" rx="3" fill="#63b8ff"/>
+<text class="score" x="890" y="34">100%</text>
+</g>
+<g transform="translate(0 284)">
+<text class="label" x="34" y="24">MP4 · 98 s</text>
+<rect x="160" width="720" height="15" rx="3" fill="#1d2838"/>
+<rect x="160" width="240" height="15" rx="3" fill="#8fa2c0"/>
+<text class="score" x="410" y="13">33.3%</text>
+<rect x="160" y="21" width="720" height="15" rx="3" fill="#63b8ff"/>
+<text class="score" x="890" y="34">100%</text>
+</g>
+<path d="M34 343H946" stroke="#2a3445"/>
+<text x="34" y="375" class="small">120 events per pass. Repeat passes combine runs 2 and 3.   Window event test. Excludes physical display latency.</text>
+</svg>

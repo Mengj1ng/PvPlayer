@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 398" width="980" height="398" aria-labelledby="title desc" role="img">
+<title id="title">拖动时间线，预览能跟上多少次？</title><desc id="desc">PvPlayer 2.0.0    /    60 Hz    /    16.7 ms 内到达目标帧的比例 · 103/120, 99/120, 59/120, 40/120. 重复拖动 240/240.</desc>
+<style>text{font:16px "Segoe UI","Microsoft YaHei",sans-serif;fill:#e9eef7;font-variant-numeric:tabular-nums}.small{font-size:14px;fill:#a9b8d1}.label{font-weight:600}.score{font-weight:600;font-size:15px}</style>
+<rect width="980" height="398" fill="#111720" rx="14"/>
+<text x="34" y="44" style="font-size:24px;font-weight:600">拖动时间线，预览能跟上多少次？</text>
+<text x="34" y="72" class="small">PvPlayer 2.0.0    /    60 Hz    /    16.7 ms 内到达目标帧的比例</text>
+<rect x="647" y="34" width="13" height="13" rx="3" fill="#8fa2c0"/><text x="670" y="46">第一轮</text>
+<rect x="788" y="34" width="13" height="13" rx="3" fill="#63b8ff"/><text x="811" y="46">重复拖动</text>
+<g transform="translate(0 104)">
+<text class="label" x="34" y="24">MP4 · 16 秒</text>
+<rect x="160" width="720" height="15" rx="3" fill="#1d2838"/>
+<rect x="160" width="618" height="15" rx="3" fill="#8fa2c0"/>
+<text class="score" x="788" y="13">85.8%</text>
+<rect x="160" y="21" width="720" height="15" rx="3" fill="#63b8ff"/>
+<text class="score" x="890" y="34">100%</text>
+</g>
+<g transform="translate(0 164)">
+<text class="label" x="34" y="24">MOV · 16 秒</text>
+<rect x="160" width="720" height="15" rx="3" fill="#1d2838"/>
+<rect x="160" width="594" height="15" rx="3" fill="#8fa2c0"/>
+<text class="score" x="764" y="13">82.5%</text>
+<rect x="160" y="21" width="720" height="15" rx="3" fill="#63b8ff"/>
+<text class="score" x="890" y="34">100%</text>
+</g>
+<g transform="translate(0 224)">
+<text class="label" x="34" y="24">A/B · MP4</text>
+<rect x="160" width="720" height="15" rx="3" fill="#1d2838"/>
+<rect x="160" width="354" height="15" rx="3" fill="#8fa2c0"/>
+<text class="score" x="524" y="13">49.2%</text>
+<rect x="160" y="21" width="720" height="15" rx="3" fill="#63b8ff"/>
+<text class="score" x="890" y="34">100%</text>
+</g>
+<g transform="translate(0 284)">
+<text class="label" x="34" y="24">MP4 · 98 秒</text>
+<rect x="160" width="720" height="15" rx="3" fill="#1d2838"/>
+<rect x="160" width="240" height="15" rx="3" fill="#8fa2c0"/>
+<text class="score" x="410" y="13">33.3%</text>
+<rect x="160" y="21" width="720" height="15" rx="3" fill="#63b8ff"/>
+<text class="score" x="890" y="34">100%</text>
+</g>
+<path d="M34 343H946" stroke="#2a3445"/>
+<text x="34" y="375" class="small">每轮 120 次移动，重复拖动合并第二、三轮。   窗口事件测试，未计入显示器延迟。</text>
+</svg>

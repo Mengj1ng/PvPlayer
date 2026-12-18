@@ -4,11 +4,21 @@
 
 **为视频设计师打造的 Windows 播放器。** 快速打开刚导出的成片，逐帧对鼓点，同屏看两版特效。
 
-[**下载安装版**](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.4.3/PvPlayer-v1.4.3-win-x64-Setup.exe)　·　[便携版](https://github.com/Mengj1ng/PvPlayer/releases/download/v1.4.3/PvPlayer-v1.4.3-win-x64.zip)　·　[MSI 与校验值](https://github.com/Mengj1ng/PvPlayer/releases/latest)　·　Windows x64
+[**下载安装版**](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.0.0/PvPlayer-v2.0.0-win-x64-Setup.exe)　·　[便携版](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.0.0/PvPlayer-v2.0.0-win-x64.zip)　·　[MSI 与校验值](https://github.com/Mengj1ng/PvPlayer/releases/latest)　·　Windows x64
 
 <p align="center"><img src="docs/pv-player.png" width="65.4%" alt="《原神》茜特菈莉角色预告第 4986 帧，底部可见音频波形和镜头色带"> <img src="docs/pv-scopes.png" width="32.7%" alt="同一帧的 RGB 波形、CIE 色度图、直方图与矢量图"></p>
 
 ## 快速预览
+
+**对鼓点、找切帧，拖过的地方再拖一次。** 用 16 秒的 1080p60 H.264 短片实测，播放后回拖 24 个已缓存位置，MP4 和 MOV 都命中 24 次。预览响应中位数分别为 0.92 和 0.91 毫秒。
+
+![PvPlayer 2.0.0 在 60 Hz 窗口拖动测试中，首轮和重复拖动的跟帧比例](docs/drag-2.0.0.svg)
+
+<sub>应用内窗口事件测试。第一轮仍受解码速度影响，缓存命中时间不含显示器延迟和松手后原片精确定位。[测试数据和限制](docs/decision-log-2.0.0.md)</sub>
+
+<details>
+<summary>历史对比 · PvPlayer 1.4.3 与 PotPlayer 的首帧和跟帧测试</summary>
+
 
 **导出后，多久能看到画面？** 同一台电脑上，预热后重新打开，PvPlayer 播放 1080p MP4 和 4K ProRes MOV 的首帧用时分别为 **0.36 秒**和 **0.40 秒**，PotPlayer 分别为 **2.63 秒**和 **2.73 秒**。
 
@@ -22,9 +32,11 @@
 
 [测试方法与逐次数据](docs/benchmark-1.4.3.md) · [4K、8K 和透明 MOV 连续播放测试](docs/acceptance-1.4.2.md)
 
+</details>
+
 ## 动效与合成
 
-- **渲染序列直接播**　拖入一张 PNG 或 EXR，就能按项目帧率播放整段动画。多通道 EXR 还可以定帧切换图层。
+- **渲染序列直接播**　打开一张连续编号的 PNG 或 EXR，按项目帧率播放。可切换 EXR 图层、检查深度，按文件色彩标记预览。单图用 ↑ ↓ 翻看同目录图片。
 - **换底色查透明边缘**　给透明 MOV、PNG 或 EXR 切换黑底、白底和棋盘格，放大看发丝和粒子有没有黑边。
 - **一段动作反复看**　设好起止帧循环播放，仔细看角色起手、镜头缓动和特效收尾是否自然。
 - **同屏比较两版特效**　同步播放新旧版本，拖动分界线看前后效果，切到差值模式找细微的位移。
@@ -33,6 +45,7 @@
 
 - **核对音乐卡点**　对着音频波形和镜头色带逐帧看，角色出招、特效炸开、画面切换有没有踩准鼓点。
 - **检查曝光和偏色**　把假色、RGB 分量和矢量图放到副屏，检查高光是否过曝、相邻镜头的色调是否一致。
+- **按交付单检查规格**　批量核对尺寸、帧率、编码、码率、色彩标签、响度和真峰值，导出[可筛选的离线报告](docs/delivery.md)。
 - **批量排查导出问题**　一次扫描多条成片，点击结果就能跳到疑似黑帧或闪变处。需要返修的画面可带标注和时间码导出。
 
 <p align="center"><img src="docs/pv-frame.png" width="65.4%" alt="《原神》茜特菈莉角色预告第 2826 帧"> <img src="docs/pv-exposure.png" width="32.7%" alt="同一帧的七档假色图和各档占比"></p>
@@ -41,10 +54,10 @@
 [使用手册](docs/guide.md) · [开发与构建](docs/DEV.md) · [AGPL-3.0-or-later](notices/Argus-AGPL-3.0.txt) · [第三方声明](THIRD_PARTY.md)
 
 <details>
-<summary><strong>v1.4.3 更新详情</strong></summary>
+<summary><strong>v2.0.0 更新详情</strong></summary>
 
-修复安装向导启动时图标短暂显示彩色噪点的问题。播放功能不变，已安装 1.4.2 的用户无需重新安装。
+加入交付标准和批量报告，优化拖动缓存与多通道 EXR 读取，保护未保存的批注。统一设置、侧栏和确认窗口的操作。
 
-[完整更新说明](docs/release-1.4.3.md) · [历次更新](CHANGELOG.md)
+[完整更新说明](docs/release-2.0.0.md) · [历次更新](CHANGELOG.md)
 
 </details>
