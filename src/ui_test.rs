@@ -3342,6 +3342,79 @@ fn hidden_control_probe<T>(probe: impl FnOnce(&mut App) -> T) -> T {
     }
 }
 
+#[test]
+#[ignore = "requires hidden Win32 window and the pinned libmpv DLL"]
+fn grouped_info_scroll_and_scale() {
+    hidden_control_probe(|app| unsafe {
+        let dc = GetDC(app.win);
+        let s = &mut app.session;
+        s.ready = true;
+        s.queue = pvplayer::app::play_queue::PlayQueue::single("fixture.mp4".into());
+        s.layout = "stereo".into();
+        s.st = session::Status {
+            w: 1920,
+            h: 1080,
+            fps: 60.,
+            dur: 151.3,
+            pos: 68.4,
+            rate: 0.5,
+            bytes: 112500000,
+            codec: "h264".into(),
+            hw: "d3d11va".into(),
+            surface: "nv12".into(),
+            audio: "aac".into(),
+            hz: 48000,
+            rates: [8119000., 203000.],
+            prim: "bt.709".into(),
+            gamma: "bt.1886".into(),
+            matrix: "bt.709".into(),
+            range: "limited".into(),
+            out_prim: "bt.709".into(),
+            out_gamma: "bt.1886".into(),
+            ..Default::default()
+        };
+        for (width, height, dpi) in [(1100, 710, 1.), (1100, 710, 1.5), (700, 400, 2.)] {
+            let size = ((width as f32 * dpi) as i32, (height as f32 * dpi) as i32);
+            let mut c = Canvas::new(dc, size, dpi);
+            c.p = if dpi == 1. { skin::LIGHT } else { skin::DARK };
+            let v = &mut app.v;
+            v.w = width;
+            v.h = height;
+            v.scale = dpi;
+            v.panel = Panel::Media;
+            v.motion = false;
+            for scroll in [0, usize::MAX] {
+                v.info_scroll = scroll;
+                v.paint(&c, s, &app.displays, &mut app.qc);
+                assert!(v.info_scroll < 32);
+                if scroll == 0 {
+                    assert_eq!(v.info_scroll, 0);
+                }
+                if scroll > 0 && height == 400 {
+                    assert!(v.info_scroll > 0);
+                }
+                assert!(
+                    v.hits
+                        .iter()
+                        .any(|(r, a)| *a == Color && r.1 + r.3 <= height)
+                );
+                if let Some(out) = std::env::var_os("MPLAYER_TEST_FRAMES") {
+                    c.save_frame(PathBuf::from(out).join(format!(
+                        "info-{}-{}x{}.bgr",
+                        usize::from(scroll > 0),
+                        size.0,
+                        size.1
+                    )));
+                }
+            }
+            s.generation += 1;
+            v.paint(&c, s, &app.displays, &mut app.qc);
+            assert_eq!(v.info_scroll, 0);
+        }
+        ReleaseDC(app.win, dc);
+    });
+}
+
 fn click_audio_close(app: &mut App) {
     let hwnd = app.displays.audio.hwnd;
     let scale = 1.5;

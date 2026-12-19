@@ -514,6 +514,13 @@ BT.2020 · HLG 阶梯	BT.2020 · HLG steps	BT.2020 · HLG 階調	BT.2020 · HLG 
 降载	Reduced	低負荷	부하 감소
 仅缓存	Cache only	キャッシュのみ	캐시만
 文件	File	ファイル	파일
+分辨率	Resolution	解像度	해상도
+图像	Image	静止画	이미지
+文件大小	File size	サイズ	파일 크기
+时长	Duration	長さ	길이
+采样率	Sample rate	サンプルレート	샘플 레이트
+声道	Channels	チャンネル	채널
+近 10 秒	Last 10 s	直近 10 秒	최근 10초
 画面	Image	映像	화면
 解码	Decoder	デコード	디코더
 视频码率	Video rate	映像レート	영상 비트율

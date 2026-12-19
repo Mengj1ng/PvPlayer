@@ -1894,8 +1894,8 @@ impl App {
             Color | Speed | Alpha => self.show_menu(menu::choices(self, a)),
             SetRate(i) => {
                 let v = RATES[i];
-                s.m.set("speed", &Value::Double(v));
                 self.prefs[prefs::speed] = i;
+                s.configure_audio(self.prefs, Some(v));
             }
             SetColor(i) | SetBackground(i) | Aspect(i) => {
                 let mut cfg = self.prefs;
@@ -2368,7 +2368,7 @@ impl App {
                             / 10.
                     }
                 };
-                s.m.set("speed", &Value::Double(rate));
+                s.configure_audio(self.prefs, Some(rate));
                 s.notice = Some(format!("播放速度    {rate:.1}×"));
                 Blank
             }

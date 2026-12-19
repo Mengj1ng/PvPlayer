@@ -325,6 +325,8 @@ pub struct Session {
     pub output_id: u64,
     pub layout: String,
     pub audio_cfg: crate::prefs::Prefs,
+    // Last requested rate. The async speed observer can lag rapid key presses.
+    pub requested_rate: f64,
     pub strip: crate::preview::Strip,
     pub adaptive: bool,
     pub strip_enabled: bool,
@@ -386,6 +388,7 @@ impl Session {
             output_id: 0,
             layout: String::new(),
             audio_cfg: Default::default(),
+            requested_rate: 1.,
             strip: Default::default(),
             adaptive: true,
             strip_enabled: false,
@@ -461,6 +464,22 @@ impl Session {
             if let Some((_, v)) = self.fade.take() {
                 self.m.set("volume", &Value::Double(v));
             }
+        }
+    }
+    pub fn configure_audio(&mut self, cfg: crate::prefs::Prefs, rate: Option<f64>) {
+        let next = rate.unwrap_or(self.requested_rate);
+        let graph = cfg.playback_filters(&self.layout, next);
+        if graph
+            != self
+                .audio_cfg
+                .playback_filters(&self.layout, self.requested_rate)
+        {
+            self.m.set("af", &Value::Str(graph));
+        }
+        self.audio_cfg = cfg;
+        if let Some(rate) = rate {
+            self.requested_rate = rate;
+            self.m.set("speed", &Value::Double(rate));
         }
     }
     pub fn device(&mut self, name: String, pcm: bool) {
@@ -1080,8 +1099,13 @@ impl Session {
                         }
                         44 => {
                             let layout = value.string().unwrap_or_default();
-                            let graph = self.audio_cfg.filters(layout);
-                            if graph != self.audio_cfg.filters(&self.layout) {
+                            let graph =
+                                self.audio_cfg.playback_filters(layout, self.requested_rate);
+                            if graph
+                                != self
+                                    .audio_cfg
+                                    .playback_filters(&self.layout, self.requested_rate)
+                            {
                                 self.m.set("af", &Value::Str(graph));
                             }
                             self.layout = layout.into();
@@ -1247,6 +1271,113 @@ impl Session {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn slow_motion_respects_pitch_passthrough_and_effects() {
+        use crate::prefs::*;
+        let mut cfg = Prefs::default();
+        cfg[limit] = 1;
+        let normal = cfg.filters("stereo");
+        for rate in [0.2, 0.25, 0.5, 0.7] {
+            let graph = cfg.playback_filters("stereo", rate);
+            assert!(graph.starts_with(&normal));
+            assert_eq!(graph.matches("scaletempo2").count(), 1);
+        }
+        for rate in [0.75, 1., 1.5, 4.] {
+            assert_eq!(cfg.playback_filters("stereo", rate), normal);
+        }
+        cfg[pitch] = 0;
+        assert_eq!(cfg.playback_filters("stereo", 0.2), normal);
+        cfg[pitch] = 1;
+        cfg[bitstream] = 1;
+        assert!(cfg.playback_filters("5.1", 0.2).is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires the bundled libmpv, writes PCM to a temporary file"]
+    fn slow_playback_pcm_is_continuous_and_in_tune() {
+        for rate in [0.2, 0.5] {
+            let path =
+                std::env::temp_dir().join(format!("pv-tempo-{}-{rate}.pcm", std::process::id()));
+            let core = Mpv::new(
+                api().unwrap(),
+                &[
+                    ("config", "no"),
+                    ("video", "no"),
+                    ("ao", "pcm"),
+                    ("ao-pcm-waveheader", "no"),
+                    ("ao-pcm-file", path.to_str().unwrap()),
+                    ("audio-format", "s16"),
+                    ("audio-channels", "stereo"),
+                    ("audio-samplerate", "48000"),
+                ],
+            )
+            .unwrap();
+            let mut session = Session::new(core);
+            let mut cfg = crate::prefs::Prefs::default();
+            cfg[crate::prefs::limit] = usize::from(rate == 0.5);
+            session.configure_audio(cfg, Some(rate));
+            let input = path.with_extension("wav");
+            let mut wav = Vec::from(&b"RIFF"[..]);
+            wav.extend((36u32 + 144000 * 2).to_le_bytes());
+            wav.extend(b"WAVEfmt ");
+            wav.extend(16u32.to_le_bytes());
+            wav.extend([1, 0, 1, 0]);
+            wav.extend(48000u32.to_le_bytes());
+            wav.extend(96000u32.to_le_bytes());
+            wav.extend([2, 0, 16, 0]);
+            wav.extend(b"data");
+            wav.extend((144000u32 * 2).to_le_bytes());
+            for i in 0..144000 {
+                let phase = i as f64 * std::f64::consts::TAU * 223. / 48000.;
+                wav.extend(((phase.sin() * 16000.) as i16).to_le_bytes());
+            }
+            std::fs::write(&input, wav).unwrap();
+            session
+                .m
+                .command(501, &["loadfile", input.to_str().unwrap()]);
+            let start = Instant::now();
+            loop {
+                if let Some(Event::EndFile { error, .. }) = session.m.next_event() {
+                    assert_eq!(error, None);
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(12));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(session.m.setting_errors(), 0);
+            drop(session);
+            std::fs::remove_file(input).unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let audio: Vec<_> = bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| i16::from_le_bytes([p[0], p[1]]))
+                .collect();
+            assert!(
+                (audio.len() as f64 / 48000. - 3. / rate).abs() < 0.12,
+                "{rate}x {} samples",
+                audio.len()
+            );
+            let middle = &audio[4800..audio.len() - 4800];
+            let gaps = middle
+                .as_chunks::<960>()
+                .0
+                .iter()
+                .filter(|block| block.iter().all(|v| v.unsigned_abs() < 128))
+                .count();
+            let hz = middle.windows(2).filter(|p| p[0] <= 0 && p[1] > 0).count() as f64 * 48000.
+                / middle.len() as f64;
+            eprintln!(
+                "{rate}x {} samples, {gaps} silent 20ms blocks, {hz:.2} Hz",
+                audio.len()
+            );
+            assert_eq!(gaps, 0);
+            assert!((hz - 223.).abs() < 1.);
+        }
+    }
 
     #[test]
     fn nonfinite_metadata_cannot_poison_scrubbing() {

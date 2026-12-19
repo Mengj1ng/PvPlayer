@@ -328,6 +328,19 @@ impl Prefs {
             .find(|d| device_id(&d.0) == self.1)
             .map_or_else(|| "auto".into(), |d| d.0)
     }
+    pub fn playback_filters(self, layout: &str, rate: f64) -> String {
+        let mut chain = self.filters(layout);
+        // libmpv's automatic scaletempo2 silences audio below 0.25x.
+        // One explicit tempo filter handles speed changes without stacking
+        // a second stretch on top of the automatic one.
+        if self[bitstream] == 0 && self.flag(pitch) && (0.2..0.75).contains(&rate) {
+            if !chain.is_empty() {
+                chain.push(',');
+            }
+            chain.push_str("scaletempo2=min-speed=0.15:window-size=12:search-interval=18");
+        }
+        chain
+    }
     pub fn filters(self, layout: &str) -> String {
         if self[bitstream] != 0 {
             return String::new();
@@ -649,11 +662,8 @@ impl App {
         if first || changed(delay) || cfg.3 != old.3 {
             m.set("audio-delay", &Value::Double(cfg.sync()));
         }
-        let graph = cfg.filters(&s.layout);
-        if graph != old.filters(&s.layout) || first && !graph.is_empty() {
-            m.set("af", &Value::Str(graph));
-        }
-        s.audio_cfg = self.prefs;
+        s.configure_audio(cfg, changed(speed).then_some(RATES[cfg[speed]]));
+        let m = &s.m;
         for (k, key) in [
             (sub, "sub-visibility"),
             (deband, "deband"),
@@ -678,7 +688,6 @@ impl App {
         for (k, key, values) in [
             (sub_size, "sub-scale", &[0.8, 1., 1.25, 1.5][..]),
             (sub_pos, "sub-pos", &[100., 90., 50.]),
-            (speed, "speed", &RATES),
             (sharp, "sharpen", &[0., 0.25, 0.55]),
             (volume, "volume", &[25., 50., 75., 100.]),
         ] {
