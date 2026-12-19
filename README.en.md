@@ -4,7 +4,7 @@
 
 **A Windows video player for motion designers and editors.** Open a fresh render, step through a cut to the beat, or compare two versions of a shot side by side.
 
-[**Download the installer**](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.0.0/PvPlayer-v2.0.0-win-x64-Setup.exe) · [Portable ZIP](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.0.0/PvPlayer-v2.0.0-win-x64.zip) · [MSI and checksums](https://github.com/Mengj1ng/PvPlayer/releases/latest) · Windows x64
+[**Download the installer**](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.0.1/PvPlayer-v2.0.1-win-x64-Setup.exe) · [Portable ZIP](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.0.1/PvPlayer-v2.0.1-win-x64.zip) · [MSI and checksums](https://github.com/Mengj1ng/PvPlayer/releases/latest) · Windows x64
 
 <p align="center"><img src="docs/pv-player.png" width="65.4%" alt="Frame 4986 of the Genshin Impact Citlali teaser with an audio waveform and a strip of shot colors below the video"> <img src="docs/pv-scopes.png" width="32.7%" alt="RGB waveform, CIE chromaticity, histogram and vectorscope for the same frame"></p>
 
@@ -36,7 +36,7 @@
 
 ## Motion design and compositing
 
-- **Play a render straight from disk.** Open a numbered PNG or EXR sequence at your project frame rate. Read EXR color tags, switch layers and inspect depth. Use ↑ and ↓ to browse individual images.
+- **Play a render straight from disk.** Open one numbered PNG or EXR to play the sequence at 60 fps by default. Click the frame rate above the picture to change it. Read EXR color tags, switch layers and inspect depth. Use ↑ and ↓ to browse individual images.
 - **Check alpha edges.** Switch between black, white and checkerboard backgrounds for transparent MOV, PNG and EXR files. Zoom in to spot dark fringes around hair or particles.
 - **Loop a move.** Set in and out points to fine-tune the anticipation of a pose, the easing of a camera move or the tail of an effect.
 - **Compare two versions in sync.** Drag a wipe across the shot to see what changed. Switch to difference mode to catch small shifts.
@@ -54,10 +54,12 @@
 [User guide (Chinese)](docs/guide.md) · [Build instructions (Chinese)](docs/DEV.md) · [AGPL-3.0-or-later](notices/Argus-AGPL-3.0.txt) · [Third-party notices](THIRD_PARTY.md)
 
 <details>
-<summary><strong>What's new in v2.0.0</strong></summary>
+<summary><strong>What's new in v2.0.1</strong></summary>
 
-This release adds delivery profiles, batch reports and safeguards for unsaved notes. It improves scrubbing, multichannel EXR playback and the consistency of settings, panels and dialogs.
+- The timeline always shows the full clip. Scroll over it to step through frames. Ctrl + wheel zooms only when the pointer is over the picture.
+- On upgrade, an older 24 fps sequence setting switches to 60 fps once. Other rates stay unchanged. If you switch back to 24 fps, PvPlayer remembers your choice.
+- Fixed a temporary file conflict when opening multiple image sequences at once.
 
-[Full release notes (Chinese)](docs/release-2.0.0.md) · [Changelog (Chinese)](CHANGELOG.md)
+[Full release notes (Chinese)](docs/release-2.0.1.md) · [Changelog (Chinese)](CHANGELOG.md)
 
 </details>

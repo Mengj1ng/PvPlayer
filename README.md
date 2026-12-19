@@ -4,7 +4,7 @@
 
 **为视频设计师打造的 Windows 播放器。** 快速打开刚导出的成片，逐帧对鼓点，同屏看两版特效。
 
-[**下载安装版**](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.0.0/PvPlayer-v2.0.0-win-x64-Setup.exe)　·　[便携版](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.0.0/PvPlayer-v2.0.0-win-x64.zip)　·　[MSI 与校验值](https://github.com/Mengj1ng/PvPlayer/releases/latest)　·　Windows x64
+[**下载安装版**](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.0.1/PvPlayer-v2.0.1-win-x64-Setup.exe)　·　[便携版](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.0.1/PvPlayer-v2.0.1-win-x64.zip)　·　[MSI 与校验值](https://github.com/Mengj1ng/PvPlayer/releases/latest)　·　Windows x64
 
 <p align="center"><img src="docs/pv-player.png" width="65.4%" alt="《原神》茜特菈莉角色预告第 4986 帧，底部可见音频波形和镜头色带"> <img src="docs/pv-scopes.png" width="32.7%" alt="同一帧的 RGB 波形、CIE 色度图、直方图与矢量图"></p>
 
@@ -36,7 +36,7 @@
 
 ## 动效与合成
 
-- **渲染序列直接播**　打开一张连续编号的 PNG 或 EXR，按项目帧率播放。可切换 EXR 图层、检查深度，按文件色彩标记预览。单图用 ↑ ↓ 翻看同目录图片。
+- **渲染序列直接播**　打开一张连续编号的 PNG 或 EXR 就能播放整组，默认 60 fps。点画面上方的帧率即可调整。EXR 支持切换图层、检查深度和按色彩标记预览。单图用 ↑ ↓ 翻看同目录图片。
 - **换底色查透明边缘**　给透明 MOV、PNG 或 EXR 切换黑底、白底和棋盘格，放大看发丝和粒子有没有黑边。
 - **一段动作反复看**　设好起止帧循环播放，仔细看角色起手、镜头缓动和特效收尾是否自然。
 - **同屏比较两版特效**　同步播放新旧版本，拖动分界线看前后效果，切到差值模式找细微的位移。
@@ -54,10 +54,12 @@
 [使用手册](docs/guide.md) · [开发与构建](docs/DEV.md) · [AGPL-3.0-or-later](notices/Argus-AGPL-3.0.txt) · [第三方声明](THIRD_PARTY.md)
 
 <details>
-<summary><strong>v2.0.0 更新详情</strong></summary>
+<summary><strong>v2.0.1 更新详情</strong></summary>
 
-加入交付标准和批量报告，优化拖动缓存与多通道 EXR 读取，保护未保存的批注。统一设置、侧栏和确认窗口的操作。
+- 时间线固定显示全片。滚轮逐帧定位，按住 Ctrl 滚动时不触发操作。画面上的 Ctrl + 滚轮仍可缩放。
+- 升级时，旧版的 24 fps 序列设置会一次性切换到 60 fps。其他帧率保持不变，手动切回 24 fps 也会记住。
+- 修复同时打开多组序列时偶尔出现的临时文件重名问题。
 
-[完整更新说明](docs/release-2.0.0.md) · [历次更新](CHANGELOG.md)
+[完整更新说明](docs/release-2.0.1.md) · [历次更新](CHANGELOG.md)
 
 </details>
