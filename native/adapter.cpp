@@ -140,6 +140,7 @@ struct Engine {
         }
         // Never put nit measurements on a code-value scale for HDR inputs.
         g_set.eightBit = !f.depth;
+        g_set.vectorWide = f.wide!=0;
         g_set.displayCode=g_set.autoCode && f.transfer==0 && !f.wide && g_set.sourceBlur<=.05f;
         // Only reset the manual Controls overrides on an actual preset change.
         if(aa!=f.aa){aa=f.aa;g_set.renderSupersample=aa==2?2:1;}
@@ -171,6 +172,10 @@ struct Engine {
         ScopeFrame probe;
         if(f.tx>=0 && f.ty>=0 && f.tx<(int)width && f.ty<(int)height) {
             probe.probeValid=g_probe.Read(view.Get(),width,height,f.tx,f.ty,probe.probeRGB);
+            const auto* code = static_cast<const unsigned char*>(pixels)
+                + size_t(f.ty)*f.pitch + size_t(f.tx)*(f.depth?8:4);
+            for(int i=0;i<3;++i)
+                probe.probeCode[i]=f.depth ? (code[2*i]+256*code[2*i+1])/65535.f : code[i]/255.f;
             probe.probeU=(f.tx+.5f)/width;
             probe.probeV=(f.ty+.5f)/height;
         }
@@ -206,6 +211,15 @@ extern "C" __declspec(dllexport) int pv_scopes_v3(const Frame* f,const void* pix
     } catch(...) {}
     engine.reset();
     return 0;
+}
+
+// Both views share one scale. A zero scale queries the slider after input.
+extern "C" __declspec(dllexport) float pv_vectors_v1(float scale,int full) noexcept {
+    if(scale>0.f) {
+        g_set.vectorScale=std::clamp(scale,.06f,1.f);
+        g_set.vectorFullTargets=full!=0;
+    }
+    return g_set.vectorScale;
 }
 
 // Optional ABI. Rust calls this on the single renderer thread only.

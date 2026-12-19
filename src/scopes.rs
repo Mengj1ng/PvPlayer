@@ -12,6 +12,30 @@ const BASE: u32 = 0x030405;
 const SCALE: u32 = 0x90a4b2;
 pub const REPLY: u64 = 717_000_005;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Vectors {
+    scale: f32,
+    full_targets: bool,
+}
+impl Default for Vectors {
+    fn default() -> Self {
+        Self {
+            scale: 0.83,
+            full_targets: false,
+        }
+    }
+}
+impl Vectors {
+    fn label(self) -> &'static str {
+        if self.full_targets { "100%" } else { "75%" }
+    }
+    // The basic raster reserves 6% margins. Express the same Cb/Cr
+    // displacement as HDRScopes relative to the *circle*, not the tile.
+    fn diameter(self) -> f32 {
+        0.88 * self.scale
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Input {
     style: [usize; 4],
@@ -138,6 +162,7 @@ impl Worker {
 }
 #[derive(Default)]
 pub struct Scopes {
+    vectors: Vectors,
     region: u8,
     pub details: bool,
     source: signal::Source,
@@ -169,6 +194,10 @@ pub struct Scopes {
     pos: Option<f64>,
 }
 impl Scopes {
+    pub fn toggle_targets(&mut self) {
+        self.vectors.full_targets = !self.vectors.full_targets;
+        self.invalidate();
+    }
     pub fn select(&mut self, k: usize) {
         self.single = k;
         self.pan = Default::default();
@@ -177,19 +206,21 @@ impl Scopes {
         let R(x, y, w, h) = self.pan.zone.unwrap_or_default();
         let native = hdr::WORKSPACE.lock().map(|v| *v).unwrap_or_default();
         format!(
-            "scope {} {} {} {x} {y} {w} {h} {} {} {} {}\n",
+            "scope {} {} {} {x} {y} {w} {h} {} {} {} {} {} {}\n",
             self.legacy as i32,
             self.single,
             self.gain,
             self.pan.extra,
             self.pan.x,
             self.pan.y,
-            native.map(|v| v.to_string()).join(" ")
+            native.map(|v| v.to_string()).join(" "),
+            self.vectors.scale,
+            self.vectors.full_targets as i32,
         )
     }
     pub fn restore(&mut self, s: &str) {
         let a: Vec<_> = s.split_whitespace().collect();
-        if a.len() != 35 || a[0] != "scope" {
+        if !matches!(a.len(), 35 | 37) || a[0] != "scope" {
             return;
         }
         let val = |i: usize| a[i].parse::<i32>().unwrap_or(0);
@@ -205,6 +236,14 @@ impl Scopes {
                 .filter(|f| f.is_finite())
                 .unwrap_or(0.)
         };
+        self.vectors = Vectors::default();
+        if a.len() == 37 {
+            let scale = n(35);
+            if (0.06..=1.).contains(&scale) {
+                self.vectors.scale = scale;
+            }
+            self.vectors.full_targets = val(36) == 1;
+        }
         let zone = R(val(4), val(5), val(6), val(7));
         if (1..=32768).contains(&zone.2) && (1..=32768).contains(&zone.3) {
             let extra = n(8).clamp(0., 7.);
@@ -331,6 +370,7 @@ impl Scopes {
                         }
                     }
                 }
+                self.vectors.scale = data.sample.display.vectors.scale;
                 self.current = Some(data);
                 self.revision += 1;
                 self.failed = false;
@@ -603,6 +643,7 @@ impl App {
                 scope.video_mouse = self.v.mouse;
             }
             let display = Display {
+                vectors: scope.vectors,
                 area,
                 video,
                 video_mouse: self.v.mouse,
@@ -661,8 +702,8 @@ fn signal([r, g, b]: [f32; 3], wide: bool) -> (f32, f32, f32) {
     let y = kr * r + (1. - kr - kb) * g + kb * b;
     (y, (b - y) / (2. * (1. - kb)), (r - y) / (2. * (1. - kr)))
 }
-fn vector(cb: f32, cr: f32) -> (f32, f32) {
-    (0.5 + 0.88 * cb, 0.5 - 0.88 * cr)
+fn vector(cb: f32, cr: f32, config: Vectors) -> (f32, f32) {
+    (0.5 + config.diameter() * cb, 0.5 - config.diameter() * cr)
 }
 fn index(p: f32, n: usize) -> usize {
     (p.clamp(0., 1.) * (n - 1) as f32).round() as usize
@@ -680,9 +721,10 @@ fn histogram_tick(j: usize, divisions: usize, levels: usize, width: usize) -> (u
     let code = code_pixel(j, divisions + 1, levels);
     (code, code_pixel(code, levels, width))
 }
-fn target_pixel(rgb: [f32; 3], wide: bool, side: usize) -> (i32, i32) {
-    let (_, cb, cr) = signal(rgb, wide);
-    let (u, v) = vector(cb, cr);
+fn target_pixel(primary: [f32; 3], wide: bool, side: usize, config: Vectors) -> (i32, i32) {
+    let amplitude = if config.full_targets { 1. } else { 0.75 };
+    let (_, cb, cr) = signal(primary.map(|v| v * amplitude), wide);
+    let (u, v) = vector(cb, cr, config);
     (index(u, side) as i32, index(v, side) as i32)
 }
 // Match the single view even when the operator freezes a quad and enlarges it.
@@ -709,7 +751,7 @@ fn deposit(bin: &mut [f32], (w, h): (usize, usize), x: usize, end: usize, value:
         }
     }
 }
-fn analyze(shot: Value, sample: Input, renderer: &mut Option<Gpu>) -> Option<Chart> {
+fn analyze(shot: Value, mut sample: Input, renderer: &mut Option<Gpu>) -> Option<Chart> {
     let n = |key| usize::try_from(shot.get(key)?.int()?).ok();
     let (w, h, stride) = (n("w")?, n("h")?, n("stride")?);
     let step = if sample.depth { 8 } else { 4 };
@@ -741,7 +783,7 @@ fn analyze(shot: Value, sample: Input, renderer: &mut Option<Gpu>) -> Option<Cha
         gpu = engine.draw(
             &bytes[t * stride + l * step..],
             [r - l, b - t, stride],
-            sample,
+            &mut sample,
         );
         if gpu.is_none() {
             *renderer = None;
@@ -817,7 +859,7 @@ fn analyze(shot: Value, sample: Input, renderer: &mut Option<Gpu>) -> Option<Cha
                     bins[bin as usize][k] += 1;
                 }
                 bins[y_bin][3] += 1;
-                let (a, d) = vector(cb, cr);
+                let (a, d) = vector(cb, cr, sample.display.vectors);
                 vectors[index(d, V) * V + index(a, V)] += 1;
             }
         }
@@ -884,7 +926,7 @@ fn analyze(shot: Value, sample: Input, renderer: &mut Option<Gpu>) -> Option<Cha
                 if power == 0. {
                     continue;
                 }
-                let col = vector_tint(x, y, sample.wide);
+                let col = vector_tint(x, y, sample.wide, sample.display.vectors);
                 let energy = (power * norm).ln_1p();
                 glow(&mut images[2], j, col, (energy / (energy + 1.3)).min(1.));
             }
@@ -941,10 +983,10 @@ fn physical_plot_and_trace() {
     assert_eq!(grid.iter().sum::<f32>(), 3.);
     assert_eq!(grid.iter().filter(|v| **v > 0.).count(), 6);
 }
-fn vector_tint(x: usize, y: usize, wide: bool) -> u32 {
+fn vector_tint(x: usize, y: usize, wide: bool, config: Vectors) -> u32 {
     let (kr, kb) = limits(wide);
-    let u = (x as f32 / (V - 1) as f32 - 0.5) / 0.88;
-    let v = (0.5 - y as f32 / (V - 1) as f32) / 0.88;
+    let u = (x as f32 / (V - 1) as f32 - 0.5) / config.diameter();
+    let v = (0.5 - y as f32 / (V - 1) as f32) / config.diameter();
     let r = 2. * v * (1. - kr);
     let b = 2. * u * (1. - kb);
     let g = -(kr * r + kb * b) / (1. - kr - kb);
@@ -1158,14 +1200,18 @@ impl ZoomPan {
     }
 }
 const TITLES: [&str; 4] = ["亮度波形", "RGB 分量", "矢量图", "直方图"];
-const FLAGS: [&str; 4] = ["Y′", "RGB", "75%", "LOG"];
 impl View {
     pub fn scope_dock(&mut self, c: &Canvas, s: &Session, area: R) {
         let R(x, y, w, h) = area;
         let state = &s.scopes;
         c.rect(area, c.p.floor);
         let native = state.native();
-        let r = R(x + 12, y + 6, 100, 30);
+        let narrow = w < 396;
+        let r = if narrow {
+            R(x + 4, y + 7, 88, 28)
+        } else {
+            R(x + 12, y + 7, 100, 28)
+        };
         let col = self.button(c, r, ScopeEngine, state.legacy);
         c.text(
             r,
@@ -1174,9 +1220,25 @@ impl View {
             col,
             true,
         );
-        if w >= 510 {
+        if w >= 240 {
+            let compact = narrow;
+            let r = if narrow {
+                R(x + 96, y + 7, 48, 28)
+            } else {
+                R(x + 118, y + 7, 92, 28)
+            };
+            let col = self.button(c, r, ScopeTarget, state.vectors.full_targets);
+            let label = state.vectors.label();
+            let title = if compact {
+                label.to_owned()
+            } else {
+                format!("{} {label}", locale::tr("靶框"))
+            };
+            c.text(r, &title, 12, col, true);
+        }
+        if w >= 612 {
             c.text(
-                R(x + 122, y + 8, w - 306, 28),
+                R(x + 222, y + 8, w - 406, 28),
                 "滚轮缩放 · 双击放大 · 双击中键复位",
                 12,
                 c.p.dim,
@@ -1197,17 +1259,25 @@ impl View {
             "实时"
         };
         if w >= 300 {
-            let r = R(x + w - 176, y + 8, 80, 28);
+            let r = if narrow {
+                R(x + w - 148, y + 7, 60, 28)
+            } else {
+                R(x + w - 176, y + 7, 80, 28)
+            };
             let col = self.button(c, r, ScopeGain, state.gain != 0);
             c.text(
                 r,
-                ["亮度  1×", "亮度  2.8×", "亮度  0.42×"][state.gain],
+                if narrow {
+                    ["1×", "2.8×", "0.42×"][state.gain]
+                } else {
+                    ["亮度  1×", "亮度  2.8×", "亮度  0.42×"][state.gain]
+                },
                 12,
                 col,
                 true,
             );
         }
-        let hold = R(x + w - 84, y + 8, 70, 28);
+        let hold = R(x + w - 84, y + 7, 70, 28);
         let col = self.button(c, hold, ScopeHold, state.frozen);
         c.circle(
             hold.0 + 9,
@@ -1289,7 +1359,7 @@ impl View {
                 e.draw(c, a, data.count);
             }
         }
-        for k in 0..4 {
+        for (k, title) in TITLES.iter().enumerate() {
             if single != 0 && single != k + 1 {
                 continue;
             }
@@ -1307,19 +1377,15 @@ impl View {
             self.hits
                 .push((r, ScopeSelect(if single == 0 { k + 1 } else { 0 })));
             c.round(r, 4, BASE);
-            c.text(
-                R(r.0 + 10, r.1, r.2 - 63, 28),
-                TITLES[k],
-                -12,
-                0xdee6ed,
-                false,
-            );
+            c.text(R(r.0 + 10, r.1, r.2 - 63, 28), title, -12, 0xdee6ed, false);
             c.mono(
                 R(r.0 + r.2 - 51, r.1, 46, 28),
-                if k == 3 && state.style[2] != 0 {
-                    "LIN"
-                } else {
-                    FLAGS[k]
+                match k {
+                    0 => "Y′",
+                    1 => "RGB",
+                    2 => state.vectors.label(),
+                    _ if state.style[2] != 0 => "LIN",
+                    _ => "LOG",
                 },
                 12,
                 0x91a9b9,
@@ -1402,15 +1468,20 @@ fn paint_plot(c: &Canvas, data: &Chart, k: usize, R(x, y, w, h): R, mouse: (i32,
             0x596e82,
         );
         for (rgb, label) in [
-            ([0.75, 0., 0.], "R"),
-            ([0., 0.75, 0.], "G"),
-            ([0., 0., 0.75], "B"),
-            ([0., 0.75, 0.75], "Cy"),
-            ([0.75, 0., 0.75], "Mg"),
-            ([0.75, 0.75, 0.], "Yl"),
+            ([1., 0., 0.], "R"),
+            ([0., 1., 0.], "G"),
+            ([0., 0., 1.], "B"),
+            ([0., 1., 1.], "Cy"),
+            ([1., 0., 1.], "Mg"),
+            ([1., 1., 0.], "Yl"),
         ] {
             let col = 0x93a7bc;
-            let (u, v) = target_pixel(rgb, data.sample.wide, side as usize);
+            let (u, v) = target_pixel(
+                rgb,
+                data.sample.wide,
+                side as usize,
+                data.sample.display.vectors,
+            );
             let px = r.0 + u;
             let py = r.1 + v;
             let d = if side >= 240 { 6 } else { 4 };
@@ -1429,7 +1500,17 @@ fn paint_plot(c: &Canvas, data: &Chart, k: usize, R(x, y, w, h): R, mouse: (i32,
             }
             if side >= 122 {
                 c.mono(
-                    R(px - 11 + if px < mx { -13 } else { 13 }, py - 9, 22, 18),
+                    R(
+                        px - 11
+                            + if (px < mx && u >= 24) || u + 24 >= side {
+                                -13
+                            } else {
+                                13
+                            },
+                        py - 9,
+                        22,
+                        18,
+                    ),
                     label,
                     10,
                     col,

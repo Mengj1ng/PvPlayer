@@ -66,7 +66,7 @@ void ChromaScope::Compute(const ScopeInput& in, const Settings& s) {
     context_->ClearUnorderedAccessViewUint(accumUAV_.Get(), zero);
     ID3D11Buffer* cbs[] = { computeCB_.Get() }; context_->CSSetConstantBuffers(0, 1, cbs);
     ID3D11UnorderedAccessView* uavs[] = { accumUAV_.Get() }; context_->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-    ID3D11ShaderResourceView* srvs[] = { r.mode==0 && s.vectorEncoding()==2?in.codeSRV:in.srcSRV }; context_->CSSetShaderResources(0, 1, srvs);
+    ID3D11ShaderResourceView* srvs[] = { r.mode==0 && s.vectorEncoding()>=2?in.codeSRV:in.srcSRV }; context_->CSSetShaderResources(0, 1, srvs);
     ID3D11SamplerState* samp[] = { linear_.Get() }; context_->CSSetSamplers(0, 1, samp);
     context_->CSSetShader(cs_.Get(), nullptr, 0);
     context_->Dispatch(DivUp(sw, 8), DivUp(sh, 8), 1);
@@ -94,7 +94,8 @@ void ChromaScope::Render(UINT outW, UINT outH, const ScopeFrame& f, const Settin
     if (SUCCEEDED(context_->Map(graphCB_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
         GCB* cb = (GCB*)ms.pData;
         *cb = {};
-        cb->size = size_; cb->mode = (UINT)r.mode; cb->colorize = Colorized(s) ? 1u : 0u;
+        cb->size = size_; cb->mode = (UINT)r.mode;
+        cb->colorize = !Colorized(s) ? 0u : (r.mode==0 && s.vectorEncoding()==3 ? 2u : 1u);
         cb->gain = Gain(s)*2.4f; cb->minX = r.minX; cb->maxX = r.maxX; cb->minY = r.minY; cb->maxY = r.maxY;
         cb->scale = (r.mode == 0) ? s.vectorScale : r.scale;
         cb->uvScaleX = 1.0f / f.zoom; cb->uvScaleY = 1.0f / f.zoom;

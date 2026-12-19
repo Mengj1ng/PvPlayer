@@ -272,7 +272,7 @@ static void targets(Lab &lab)
                 v *= a;
             auto [r, g, b] = rgb;
             double y = .2126 * r + .7152 * g + .0722 * b;
-            for (float scale : {1.f, .72f})
+            for (float scale : {1.f, .83f, .72f})
             {
                 auto target = chroma::BarTarget(prim[0], prim[1], prim[2], a, scale);
                 test("overlay_709_normalized", target[0], .5 + (b - y) / 1.8556 * scale, 1e-7);
@@ -289,6 +289,13 @@ static void targets(Lab &lab)
                 }
                 for (int i : {0, 1})
                     test("vector_code_bin", hit[i] * 1024., target[i] * 1024., .51);
+                double yw = .2627*r + .678*g + .0593*b;
+                auto wide = chroma::BarTarget(prim[0], prim[1], prim[2], a, scale, true);
+                test("overlay_2020_normalized", wide[0], .5+(b-yw)/1.8814*scale, 1e-7);
+                test("overlay_2020_normalized", wide[1], .5-(r-yw)/1.4746*scale, 1e-7);
+                auto hit2020 = lab.chroma(lab.rgb({rgb}), 0, 3, scale);
+                for (int i : {0, 1})
+                    test("vector_2020_bin", hit2020[i]*1024., wide[i]*1024., .51);
             }
         }
     }

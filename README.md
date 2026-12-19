@@ -4,7 +4,7 @@
 
 **为视频设计师打造的 Windows 播放器。** 快速打开刚导出的成片，逐帧对鼓点，同屏看两版特效。
 
-[**下载安装版**](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.0.1/PvPlayer-v2.0.1-win-x64-Setup.exe)　·　[便携版](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.0.1/PvPlayer-v2.0.1-win-x64.zip)　·　[MSI 与校验值](https://github.com/Mengj1ng/PvPlayer/releases/latest)　·　Windows x64
+[**下载安装版**](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.0.3/PvPlayer-v2.0.3-win-x64-Setup.exe)　·　[便携版](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.0.3/PvPlayer-v2.0.3-win-x64.zip)　·　[MSI 与校验值](https://github.com/Mengj1ng/PvPlayer/releases/latest)　·　Windows x64
 
 <p align="center"><img src="docs/pv-player.png" width="65.4%" alt="《原神》茜特菈莉角色预告第 4986 帧，底部可见音频波形和镜头色带"> <img src="docs/pv-scopes.png" width="32.7%" alt="同一帧的 RGB 波形、CIE 色度图、直方图与矢量图"></p>
 
@@ -54,12 +54,12 @@
 [使用手册](docs/guide.md) · [开发与构建](docs/DEV.md) · [AGPL-3.0-or-later](notices/Argus-AGPL-3.0.txt) · [第三方声明](THIRD_PARTY.md)
 
 <details>
-<summary><strong>v2.0.1 更新详情</strong></summary>
+<summary><strong>v2.0.3 更新详情</strong></summary>
 
-- 时间线固定显示全片。滚轮逐帧定位，按住 Ctrl 滚动时不触发操作。画面上的 Ctrl + 滚轮仍可缩放。
-- 升级时，旧版的 24 fps 序列设置会一次性切换到 60 fps。其他帧率保持不变，手动切回 24 fps 也会记住。
-- 修复同时打开多组序列时偶尔出现的临时文件重名问题。
+- 矢量图默认 0.83×。基础视图和 HDRScopes 自动模式使用同一套坐标，点击「靶框」可切换 75% 和 100%。
+- 修复高饱和色在图表对边留下亮点的问题。
+- 响度与频谱可独立开关。遇到其他安装程序占用时，安装向导支持原地重试。
 
-[完整更新说明](docs/release-2.0.1.md) · [历次更新](CHANGELOG.md)
+[完整更新说明](docs/release-2.0.3.md) · [历次更新](CHANGELOG.md)
 
 </details>

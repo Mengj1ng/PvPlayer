@@ -15,7 +15,6 @@ static double OETF709(double x) {
 // Per-channel encode matching chroma_cs: PQ (absolute nits, sign preserving)
 // or Rec.709 gamma normalized to SDR white.
 static double Encode(double x, double sdrNorm, int usePQ) {
-    if (usePQ==2) return std::pow(std::clamp(x/sdrNorm,0.,1.),1./2.4);
     if (usePQ) {
         double v = pq::LinearToPQ(std::fabs(x));
         return (x < 0 ? -v : v);
@@ -51,10 +50,8 @@ void VectorScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) 
     dl->AddLine(ImVec2(c.x - radius, c.y), ImVec2(c.x + radius, c.y), col, 1.0f);
     dl->AddLine(ImVec2(c.x, c.y - radius), ImVec2(c.x, c.y + radius), col, 1.0f);
 
-    // Exact Rec.709 color-bar targets (Cb,Cr from the standard matrix): labelled
-    // brackets at 75% amplitude (where 75% bars land), smaller ones at 100%.
-    // Amplitudes are positions in Cb/Cr space, so they hold for both encodings —
-    // what changes with the encoding is which signal reaches them.
+    // Changing reference amplitude must never change the signal magnification.
+    const double sat = s.vectorFullTargets ? 1.0 : 0.75;
     struct T { double rp, gp, bp; const char* n; ImU32 c; };
     const T prim[] = {
         { 1, 0, 0, "R", IM_COL32(255,90,90,255) },
@@ -65,17 +62,18 @@ void VectorScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) 
         { 1, 0, 1, "Mg", IM_COL32(230,120,230,255) },
     };
     for (auto& t : prim) {
-        for (double sat : { 0.75, 1.0 }) {
-            auto target = chroma::BarTarget(t.rp,t.gp,t.bp,sat,s.vectorScale);
-            ImVec2 p = P(ImVec2((float)target[0], (float)target[1]));
-            if(sat==1.0 && W<360) continue;
-            float b=(sat==0.75 ? .43f : .22f)*ImGui::GetFontSize();
-            for(float x : {-1.f,1.f}) for(float y : {-1.f,1.f}){
-                ImVec2 q(p.x+b*x,p.y+b*y);
-                dl->AddLine(q,ImVec2(q.x-.62f*b*x,q.y),colText);
-                dl->AddLine(q,ImVec2(q.x,q.y-.62f*b*y),colText);
-            }
-            if(sat==0.75) dl->AddText(ImVec2(p.x+b+3,p.y-ImGui::GetFontSize()*.5f),colText,t.n);
+        auto target = chroma::BarTarget(t.rp,t.gp,t.bp,sat,s.vectorScale,s.vectorEncoding()==3);
+        ImVec2 p = P(ImVec2((float)target[0], (float)target[1]));
+        float b=std::min(.43f*ImGui::GetFontSize(),.03f*W);
+        for(float x : {-1.f,1.f}) for(float y : {-1.f,1.f}){
+            ImVec2 q(p.x+b*x,p.y+b*y);
+            dl->AddLine(q,ImVec2(q.x-.62f*b*x,q.y),colText);
+            dl->AddLine(q,ImVec2(q.x,q.y-.62f*b*y),colText);
+        }
+        if(W>=122.f && p.x>=g0.x && p.x<=g1.x && p.y>=g0.y && p.y<=g1.y){
+            float tw=ImGui::CalcTextSize(t.n).x;
+            float tx=p.x+b+3+tw>g1.x ? p.x-b-3-tw : p.x+b+3;
+            dl->AddText(ImVec2(tx,p.y-ImGui::GetFontSize()*.5f),colText,t.n);
         }
     }
     // PQ mode: dots where 100% SDR primaries land at the current SDR-white level
@@ -97,7 +95,11 @@ void VectorScope::DrawOverlay(ImDrawList* dl, const ScopeFrame& f, Settings& s) 
 
     // Hover probe point.
     if (s.showHoverProbe && f.probeValid) {
-        ImVec2 p = P(ScrgbToPlot(f.probeRGB[0], f.probeRGB[1], f.probeRGB[2], f.sdrWhiteNits / 80.0, s.vectorEncoding(), s.vectorScale));
+        ImVec2 p;
+        if(s.vectorEncoding()>=2) {
+            auto uv=chroma::BarTarget(f.probeCode[0],f.probeCode[1],f.probeCode[2],1.,s.vectorScale,s.vectorEncoding()==3);
+            p=P(ImVec2((float)uv[0],(float)uv[1]));
+        } else p=P(ScrgbToPlot(f.probeRGB[0], f.probeRGB[1], f.probeRGB[2], f.sdrWhiteNits / 80.0, s.vectorEncoding(), s.vectorScale));
         dl->AddCircle(p, s.hoverCircleRadius, colText, 0, 1.0f);
     }
     dl->PopClipRect();
@@ -107,9 +109,8 @@ void VectorScope::DrawControls(Settings& s) {
     const float u = UiScale();
     ImGui::Combo(pvText("编码方式","Encoding","符号化","인코딩"), &s.vectorMode, pvText("自动\0Rec.709 (SDR)\0PQ (HDR)\0","Auto\0Rec.709 (SDR)\0PQ (HDR)\0","自動\0Rec.709 (SDR)\0PQ (HDR)\0","자동\0Rec.709 (SDR)\0PQ (HDR)\0"));
     UiReset(s.vectorMode, UiDefaults().vectorMode);
-    UiTip(pvText("选择矢量图的色度编码方式。","How pixels are encoded before the Y'CbCr chroma plot. PQ (HDR) works in "
-          "absolute nits - right for HDR signals. Rec.709 (SDR) matches a classic "
-          "SDR vectorscope.","色差の符号化方式を選択します。","벡터스코프 색차 인코딩을 선택합니다."));
+    UiTip(pvText("自动使用与基础视图一致的输出码值和色彩矩阵。","Auto uses the same output codes and matrix as Basic.",
+          "自動では基本表示と同じ出力コード値と行列を使用します。","자동 모드는 기본 보기와 같은 출력 코드값과 행렬을 사용합니다."));
     if (s.vectorPQ()) {
         ImGui::Checkbox(pvText("SDR 原色标记","SDR primary markers","SDR 原色マーカー","SDR 원색 표시"), &s.vectorSdrMarkers);
         UiReset(s.vectorSdrMarkers, UiDefaults().vectorSdrMarkers);

@@ -537,6 +537,9 @@ BT.2020 · HLG 阶梯	BT.2020 · HLG steps	BT.2020 · HLG 階調	BT.2020 · HLG 
 切换 HDRScopes / 基础分量视图	Switch scope engine	表示を切り替え	스코프 엔진 전환
 冻结 / 恢复示波器	Freeze or resume	固定と再開	고정 및 재개
 调整轨迹亮度	Trace brightness	軌跡の明るさ	궤적 밝기
+靶框	Targets	ターゲット	타깃
+切换矢量图 75% / 100% 靶框	Switch 75% / 100% vectorscope targets	ベクトルスコープの 75% / 100% ターゲットを切り替え	벡터스코프 75% / 100% 타깃 전환
+请先恢复实时监看，再切换靶框	Resume live scopes to switch targets	ライブ表示を再開してからターゲットを切り替えてください	실시간 모니터링을 재개한 후 타깃을 전환하세요
 上一个	Previous	前へ	이전
 下一个	Next	次へ	다음
 单曲循环	Repeat one	リピート	한 곡 반복

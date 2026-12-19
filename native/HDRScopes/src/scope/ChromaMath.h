@@ -44,9 +44,13 @@ inline void Rec709YCbCr(double r, double g, double b, double& cb, double& cr) {
 }
 
 // PvPlayer: both the visible target centre and GPU calibration use this mapping.
-inline std::array<double, 2> BarTarget(double r, double g, double b, double amplitude, double scale) {
+inline std::array<double, 2> BarTarget(double r, double g, double b, double amplitude, double scale, bool wide=false) {
     double cb, cr;
-    Rec709YCbCr(r, g, b, cb, cr);
+    if (wide) {
+        const double y = .2627*r + .6780*g + .0593*b;
+        cb = (b-y)/1.8814;
+        cr = (r-y)/1.4746;
+    } else Rec709YCbCr(r, g, b, cb, cr);
     return {0.5 + cb * amplitude * scale, 0.5 - cr * amplitude * scale};
 }
 

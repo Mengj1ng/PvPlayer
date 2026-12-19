@@ -53,6 +53,7 @@ void ScopePanel::Draw(int index, const ImVec2& panelP0, const ImVec2& panelP1,
     f.panX = s.panX[index]; f.panY = s.panY[index];
     f.sdrWhiteNits = sdrWhiteNits;
     f.probeValid = probe.probeValid;
+    for (int i=0;i<3;++i) f.probeCode[i]=probe.probeCode[i];
     f.probeRGB[0] = probe.probeRGB[0]; f.probeRGB[1] = probe.probeRGB[1]; f.probeRGB[2] = probe.probeRGB[2];
     f.probeU = probe.probeU; f.probeV = probe.probeV;
 

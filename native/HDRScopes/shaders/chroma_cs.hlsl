@@ -43,19 +43,20 @@ bool MapPoint(float3 c, out float2 p)
 {
     p = float2(0, 0);
     if (gMode == 0) {
-        // Rec.709-matrix Y'CbCr vectorscope, two encodings:
-        //  PQ (default): absolute-nits ST.2084 per Rec.709 channel — HDR-style
+        // Auto uses output codes (2 = BT.709, 3 = BT.2020). Manual encodings:
+        //  PQ: absolute-nits ST.2084 per Rec.709 channel — HDR-style
         //   response: chroma amplitude grows only slowly with brightness and is
         //   independent of the SDR-white level. (Not a broadcast-exact BT.2100
         //   scope: the source is the composited scRGB desktop, not code values,
         //   so authored HDR bar patterns need not land exactly on the targets.)
         //  Rec.709 gamma: classic SDR vectorscope (matches DaVinci SDR timelines) —
         //   normalized to SDR white so 100% SDR primaries hit full amplitude.
-        float3 sig = gVectorPQ==2 ? c : gVectorPQ ? PQEncode(c)
+        float3 sig = gVectorPQ>=2 ? c : gVectorPQ ? PQEncode(c)
                                : Rec709OETF(c / max(gSdrNorm, 1e-4));
-        float Y  = dot(sig, float3(0.2126, 0.7152, 0.0722));
-        float Cb = (sig.b - Y) / 1.8556;
-        float Cr = (sig.r - Y) / 1.5748;
+        bool wide = gVectorPQ==3;
+        float Y  = dot(sig, wide ? float3(.2627,.6780,.0593) : float3(.2126,.7152,.0722));
+        float Cb = (sig.b - Y) / (wide ? 1.8814 : 1.8556);
+        float Cr = (sig.r - Y) / (wide ? 1.4746 : 1.5748);
         p = float2(0.5 + Cb * gScale, 0.5 - Cr * gScale);
         return true;
     }

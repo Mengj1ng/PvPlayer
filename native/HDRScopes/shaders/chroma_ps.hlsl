@@ -48,9 +48,10 @@ float3 VectorColor(float2 uv)
     float Cb = (uv.x - 0.5) / max(gScale, 1e-4);
     float Cr = (0.5 - uv.y) / max(gScale, 1e-4);
     float Y = 0.5;
-    float r = Y + 1.5748 * Cr;
-    float b = Y + 1.8556 * Cb;
-    float g = (Y - 0.2126 * r - 0.0722 * b) / 0.7152;
+    bool wide = gColorize==2;
+    float r = Y + (wide ? 1.4746 : 1.5748) * Cr;
+    float b = Y + (wide ? 1.8814 : 1.8556) * Cb;
+    float g = wide ? (Y - .2627*r - .0593*b)/.6780 : (Y - .2126*r - .0722*b)/.7152;
     float3 rgb = max(float3(r, g, b), 0.0);
     rgb /= max(max(rgb.r, max(rgb.g, rgb.b)), 1e-3);
     return saturate(rgb);

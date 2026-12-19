@@ -1577,6 +1577,13 @@ impl App {
                 }
             }
             ScopeDetails => s.scopes.details = !s.scopes.details,
+            ScopeTarget => {
+                if s.scopes.frozen {
+                    s.notice = Some("请先恢复实时监看，再切换靶框".into());
+                    return;
+                }
+                s.scopes.toggle_targets();
+            }
             ScopeGain => {
                 if s.scopes.frozen {
                     s.notice = Some("请先恢复实时监看，再调节轨迹亮度".into());

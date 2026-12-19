@@ -13,6 +13,7 @@ pub(super) struct Mouse {
 }
 #[derive(Default, Clone, Copy)]
 pub(super) struct Display {
+    pub vectors: Vectors,
     pub area: R,
     pub video: R,
     pub video_mouse: (i32, i32),
@@ -36,8 +37,10 @@ impl Display {
 
 pub(super) static WORKSPACE: std::sync::Mutex<[i32; 24]> = std::sync::Mutex::new([0; 24]);
 type Workspace = unsafe extern "C" fn(*mut i32, i32);
+type ConfigureVectors = unsafe extern "C" fn(f32, i32) -> f32;
 type Render = unsafe extern "C" fn(*const i32, *const u8, *mut u8) -> i32;
 pub(super) struct Gpu {
+    vectors: ConfigureVectors,
     module: HMODULE,
     workspace: Option<Workspace>,
     render: Render,
@@ -69,6 +72,12 @@ impl Gpu {
                 FreeLibrary(module);
                 return None;
             };
+            // Older plugins cannot move the graticule. Use Basic rather than
+            // displaying a target label that disagrees with the native image.
+            let Some(config) = GetProcAddress(module, c"pv_vectors_v1".as_ptr().cast()) else {
+                FreeLibrary(module);
+                return None;
+            };
             let workspace = GetProcAddress(module, c"pv_workspace_v1".as_ptr().cast())
                 .map(|f| std::mem::transmute::<unsafe extern "system" fn() -> isize, Workspace>(f));
             if let Some(sync) = workspace
@@ -77,6 +86,10 @@ impl Gpu {
                 sync(data.as_mut_ptr(), 1);
             }
             Some(Self {
+                vectors: std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    ConfigureVectors,
+                >(config),
                 workspace,
                 module,
                 render: std::mem::transmute::<unsafe extern "system" fn() -> isize, Render>(addr),
@@ -84,7 +97,12 @@ impl Gpu {
             })
         }
     }
-    pub fn draw(&mut self, pixels: &[u8], size: [usize; 3], s: Input) -> Option<(Vec<u8>, i32)> {
+    pub fn draw(
+        &mut self,
+        pixels: &[u8],
+        size: [usize; 3],
+        s: &mut Input,
+    ) -> Option<(Vec<u8>, i32)> {
         let [width, height, pitch] = size;
         let Display {
             area: R(x, y, ..),
@@ -162,7 +180,13 @@ impl Gpu {
         let mut buf = vec![0u8; 4 * w as usize * h as usize];
         // SAFETY: 20 consecutive 32-bit fields, validated input stride and
         // tightly packed output. Pointers are borrowed until the call returns.
-        let count = unsafe { (self.render)(args.as_ptr(), pixels.as_ptr(), buf.as_mut_ptr()) };
+        let count = unsafe {
+            let config = &mut s.display.vectors;
+            (self.vectors)(config.scale, config.full_targets as i32);
+            let count = (self.render)(args.as_ptr(), pixels.as_ptr(), buf.as_mut_ptr());
+            config.scale = (self.vectors)(0., 0).clamp(0.06, 1.);
+            count
+        };
         if count > 0
             && let Some(sync) = self.workspace
             && let Ok(mut data) = WORKSPACE.lock()
@@ -259,7 +283,7 @@ fn display_code_axis_matches_sdr_patches() {
         let cb = (if k == 2 { 0.75 } else { 0. } - y) / 1.8556;
         let cr = (if k == 0 { 0.75 } else { 0. } - y) / 1.5748;
         for (label, x, y) in [
-            ("CbCr", 1010.5 + 329. * cb, 625.5 - 329. * cr),
+            ("CbCr", 1010.5 + 329. * 0.83 * cb, 625.5 - 329. * 0.83 * cr),
             ("xy", 847. + 328. * cx / 0.75, 407. - 328. * cy / 0.85),
         ] {
             let (u, v) = (x as usize, y as usize);
@@ -273,6 +297,41 @@ fn display_code_axis_matches_sdr_patches() {
                 power > 30 && err <= 2.,
                 "{label} {k} delta {err} power {power}"
             );
+        }
+    }
+    // Saturated blue and cyan reach the right/bottom edges at 1x.
+    // Check the final filtered texture, not just the compute bins.
+    args[16] = 1;
+    for (rgb, x, y, opposite_x, opposite_y) in [
+        ([0, 0, 255], 1174, 640, 846, 640),
+        ([0, 255, 255], 1048, 789, 1048, 461),
+    ] {
+        let frame = [rgb[0], rgb[1], rgb[2], 255u8].repeat(640 * 360);
+        args[2] = 640 * 4;
+        args[3] = 0;
+        for full in [0, 1] {
+            // SAFETY: same owned renderer and correctly sized buffers as above, now RGBA8.
+            unsafe {
+                (gpu.vectors)(1., full);
+                assert_eq!(
+                    (gpu.render)(args.as_ptr(), frame.as_ptr(), surface.as_mut_ptr()),
+                    4
+                );
+            }
+            let blue = |i: usize, j: usize| {
+                let p = (j * 1200 + i) * 4;
+                surface[p].saturating_sub(surface[p + 2])
+            };
+            let peak = |i: usize, j: usize| {
+                (i - 1..=i + 1)
+                    .flat_map(|u| (j - 1..=j + 1).map(move |v| blue(u, v)))
+                    .max()
+                    .unwrap()
+            };
+            let real = peak(x, y);
+            let ghost = peak(opposite_x, opposite_y);
+            eprintln!("full={full} rgb={rgb:?} edge={real} opposite={ghost}");
+            assert!(real > 45 && ghost < 32);
         }
     }
 }

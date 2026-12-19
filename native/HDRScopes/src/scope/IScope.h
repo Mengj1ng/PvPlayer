@@ -24,6 +24,7 @@ struct ScopeFrame {
     float  sdrWhiteNits = 200.0f;
     bool   probeValid = false;      // a source pixel is under the cursor
     float  probeRGB[3] = { 0, 0, 0 }; // its sanitized scRGB value
+    float  probeCode[3] = {}; // unmodified output codes for the automatic vectorscope
     float  probeU = 0, probeV = 0;  // its 0..1 position within the crop region
 };
 

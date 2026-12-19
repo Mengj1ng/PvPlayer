@@ -92,13 +92,17 @@ struct Settings {
     // ---- Vectorscope ----
     float  vectorGain = 0.004f;
     bool   vectorShowSkin = false;
-    float  vectorScale = 1.0f;        // Cb/Cr -> plot radius
+    float  vectorScale = 0.83f;       // Cb/Cr -> fraction of graticule diameter
+    bool   vectorFullTargets = false;
+    bool   vectorWide = false;
     float  vectorSkinAngleDeg = 123.0f; // flesh/I-line angle (math convention, Y up)
     bool   vectorColorize = true;
     bool   vectorExtents = false;
     float  vectorExtentsOpacity = 0.05f;
     int vectorMode = 0; // automatic, Rec.709 OETF, ST.2084
-    int vectorEncoding() const { return vectorMode==0 ? (displayCode?2:1) : vectorMode-1; }
+    // Auto plots the same output codes as the basic view. Manual modes
+    // deliberately re-encode linear scRGB as Rec.709 or PQ.
+    int vectorEncoding() const { return vectorMode==0 ? (vectorWide?3:2) : vectorMode-1; }
     bool vectorPQ() const {return vectorEncoding()==1;}           // encode PQ (absolute nits) instead of Rec.709 gamma
     bool   vectorSdrMarkers = false;   // PQ mode: mark where 100% SDR primaries land
 

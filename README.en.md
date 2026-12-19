@@ -4,7 +4,7 @@
 
 **A Windows video player for motion designers and editors.** Open a fresh render, step through a cut to the beat, or compare two versions of a shot side by side.
 
-[**Download the installer**](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.0.1/PvPlayer-v2.0.1-win-x64-Setup.exe) · [Portable ZIP](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.0.1/PvPlayer-v2.0.1-win-x64.zip) · [MSI and checksums](https://github.com/Mengj1ng/PvPlayer/releases/latest) · Windows x64
+[**Download the installer**](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.0.3/PvPlayer-v2.0.3-win-x64-Setup.exe) · [Portable ZIP](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.0.3/PvPlayer-v2.0.3-win-x64.zip) · [MSI and checksums](https://github.com/Mengj1ng/PvPlayer/releases/latest) · Windows x64
 
 <p align="center"><img src="docs/pv-player.png" width="65.4%" alt="Frame 4986 of the Genshin Impact Citlali teaser with an audio waveform and a strip of shot colors below the video"> <img src="docs/pv-scopes.png" width="32.7%" alt="RGB waveform, CIE chromaticity, histogram and vectorscope for the same frame"></p>
 
@@ -54,12 +54,12 @@
 [User guide (Chinese)](docs/guide.md) · [Build instructions (Chinese)](docs/DEV.md) · [AGPL-3.0-or-later](notices/Argus-AGPL-3.0.txt) · [Third-party notices](THIRD_PARTY.md)
 
 <details>
-<summary><strong>What's new in v2.0.1</strong></summary>
+<summary><strong>What's new in v2.0.3</strong></summary>
 
-- The timeline always shows the full clip. Scroll over it to step through frames. Ctrl + wheel zooms only when the pointer is over the picture.
-- On upgrade, an older 24 fps sequence setting switches to 60 fps once. Other rates stay unchanged. If you switch back to 24 fps, PvPlayer remembers your choice.
-- Fixed a temporary file conflict when opening multiple image sequences at once.
+- Basic and HDRScopes Auto now use the same vectorscope coordinates and default to 0.83×. Click **Targets** to switch between 75% and 100%.
+- Fixed stray dots that appeared on the opposite edge of the plot at high saturation.
+- Loudness and spectrum work independently of the timeline waveform. Setup can retry when Windows Installer is busy.
 
-[Full release notes (Chinese)](docs/release-2.0.1.md) · [Changelog (Chinese)](CHANGELOG.md)
+[Full release notes (Chinese)](docs/release-2.0.3.md) · [Changelog (Chinese)](CHANGELOG.md)
 
 </details>

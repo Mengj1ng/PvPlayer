@@ -137,31 +137,63 @@ fn six_colour_targets_match_sampled_traces() {
             [1., 0., 1.],
             [1., 1., 0.],
         ];
-        let chart = analyze_row(
-            &bars.map(|rgb| rgb.map(|v| (v * 49151.) as u16)),
-            true,
-            wide,
-        );
-        for [r, g, b] in bars {
-            let y = 0.75 * (r * coeff[0] + g * coeff[1] + b * coeff[2]);
-            let p = 0.5 + 0.44 * (0.75 * b - y) / (1. - coeff[2]);
-            let q = 0.5 - 0.44 * (0.75 * r - y) / (1. - coeff[0]);
-            let rgb = [r, g, b].map(|v| (v * 0.75) as f32);
-            for size in [127, 256, V, 989, 1440] {
-                let (x, y) = target_pixel(rgb, wide, size);
-                for (v, t) in [(x, p), (y, q)] {
-                    worst = worst.max((v as f64 - t * (size - 1) as f64).abs());
+        for (full_targets, amplitude) in [(false, 0.75f64), (true, 1.)] {
+            let config = Vectors {
+                full_targets,
+                ..Default::default()
+            };
+            let chart = analyze_row(
+                &bars.map(|rgb| rgb.map(|v| (v * amplitude * 65535.).round() as u16)),
+                true,
+                wide,
+            );
+            for [r, g, b] in bars {
+                let y = amplitude * (r * coeff[0] + g * coeff[1] + b * coeff[2]);
+                let p = 0.5 + 0.44 * 0.83 * (amplitude * b - y) / (1. - coeff[2]);
+                let q = 0.5 - 0.44 * 0.83 * (amplitude * r - y) / (1. - coeff[0]);
+                let primary = [r, g, b].map(|v| v as f32);
+                let rgb = primary.map(|v| v * amplitude as f32);
+                for size in [127, 256, V, 989, 1440] {
+                    let (x, y) = target_pixel(primary, wide, size, config);
+                    for (v, t) in [(x, p), (y, q)] {
+                        worst = worst.max((v as f64 - t * (size - 1) as f64).abs());
+                    }
                 }
+                let (x, y) = target_pixel(primary, wide, V, config);
+                let j = y as usize * V + x as usize;
+                assert!(brightness(&chart.image[2], j) > brightness(&backgrounds()[2], j) + 70);
+                assert!(chart.bins[(y_code(rgb, coeff) * 1023.).round() as usize][3] > 0);
             }
-            let (x, y) = target_pixel(rgb, wide, V);
-            let j = y as usize * V + x as usize;
-            assert!(brightness(&chart.image[2], j) > brightness(&backgrounds()[2], j) + 70);
-            assert!(chart.bins[(y_code(rgb, coeff) * 1023.).round() as usize][3] > 0);
         }
     }
     eprintln!("CAL vector target max_axis_error={worst:.5} px");
     assert!(worst <= 0.501);
 }
+#[test]
+fn targets_switch_without_rescaling_and_restore_legacy_workspace() {
+    let mut s = Scopes::default();
+    let point = vector(-0.1, 0.375, s.vectors);
+    let old = s
+        .workspace()
+        .split_whitespace()
+        .take(35)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let red = |v| target_pixel([1., 0., 0.], false, V, v);
+    let p = red(s.vectors);
+    s.toggle_targets();
+    assert_ne!(p, red(s.vectors));
+    assert_eq!(point, vector(-0.1, 0.375, s.vectors));
+    s.vectors.scale = 0.72;
+    let mut restored = Scopes::default();
+    restored.restore(&s.workspace());
+    assert_eq!(restored.vectors, s.vectors);
+    for workspace in [&old, &format!("{old} NaN -1")] {
+        restored.restore(workspace);
+        assert_eq!(restored.vectors, Vectors::default());
+    }
+}
+
 fn y_code(rgb: [f32; 3], coeff: [f64; 3]) -> f64 {
     rgb.into_iter().zip(coeff).map(|(a, b)| a as f64 * b).sum()
 }
