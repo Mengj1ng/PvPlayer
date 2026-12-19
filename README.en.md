@@ -4,7 +4,7 @@
 
 **A Windows video player for motion designers and editors.** Open a fresh render, step through a cut to the beat, or compare two versions of a shot side by side.
 
-[**Download the installer**](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.0.3/PvPlayer-v2.0.3-win-x64-Setup.exe) · [Portable ZIP](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.0.3/PvPlayer-v2.0.3-win-x64.zip) · [MSI and checksums](https://github.com/Mengj1ng/PvPlayer/releases/latest) · Windows x64
+[**Download the installer**](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.0.5/PvPlayer-v2.0.5-win-x64-Setup.exe) · [Portable ZIP](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.0.5/PvPlayer-v2.0.5-win-x64.zip) · [MSI and checksums](https://github.com/Mengj1ng/PvPlayer/releases/latest) · Windows x64
 
 <p align="center"><img src="docs/pv-player.png" width="65.4%" alt="Frame 4986 of the Genshin Impact Citlali teaser with an audio waveform and a strip of shot colors below the video"> <img src="docs/pv-scopes.png" width="32.7%" alt="RGB waveform, CIE chromaticity, histogram and vectorscope for the same frame"></p>
 
@@ -54,12 +54,12 @@
 [User guide (Chinese)](docs/guide.md) · [Build instructions (Chinese)](docs/DEV.md) · [AGPL-3.0-or-later](notices/Argus-AGPL-3.0.txt) · [Third-party notices](THIRD_PARTY.md)
 
 <details>
-<summary><strong>What's new in v2.0.3</strong></summary>
+<summary><strong>What's new in v2.0.5</strong></summary>
 
-- Basic and HDRScopes Auto now use the same vectorscope coordinates and default to 0.83×. Click **Targets** to switch between 75% and 100%.
-- Fixed stray dots that appeared on the opposite edge of the plot at high saturation.
-- Loudness and spectrum work independently of the timeline waveform. Setup can retry when Windows Installer is busy.
+- Press Tab to see resolution, frame rate and bitrate first. For indexed MP4 and MOV files, the video bitrate follows the playhead in 100 ms steps.
+- Removed Color from the title bar. Press Shift+H to open color management.
+- Fixed silent audio at 0.2× and tuned time stretching at 0.5× when pitch correction is enabled.
 
-[Full release notes (Chinese)](docs/release-2.0.3.md) · [Changelog (Chinese)](CHANGELOG.md)
+[Full release notes (Chinese)](docs/release-2.0.5.md) · [Changelog (Chinese)](CHANGELOG.md)
 
 </details>

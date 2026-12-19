@@ -42,7 +42,7 @@ fn rows(s: &Session, ext: &str) -> Vec<Row> {
                 },
             ));
             if s.seq.is_none() {
-                rows.push(Field("视频码率", t.bitrate(0)));
+                rows.push(Field("视频码率", s.video_rate.label(t)));
             }
         }
         let decoder = match t.hw.as_str() {

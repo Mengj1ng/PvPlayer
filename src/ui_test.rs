@@ -2304,7 +2304,7 @@ fn run_hidden(reference: Option<PathBuf>) {
         app.v.animate();
         render(&mut app, "queue-long");
         let rect = |a| app.v.hits.iter().find(|item| item.1 == a).unwrap().0;
-        let tools = rect(Color);
+        let tools = rect(Scopes);
         assert_eq!(rect(Pin).0 - (tools.0 + tools.2), view::kit::XL);
         for a in [Pin, Min, Max, Close] {
             assert_eq!(rect(a).mid().1, tools.mid().1);
@@ -3073,7 +3073,6 @@ fn stress_layout(app: &mut App, folder: PathBuf) {
                 (StudioToggle(prefs::waveform), "波形"),
                 (AudioDock, "响度"),
                 (Scopes, "监看"),
-                (Color, "色彩"),
             ] {
                 assert!(
                     rect(&app.v, a).unwrap().2 - view::kit::XL
@@ -3343,6 +3342,51 @@ fn hidden_control_probe<T>(probe: impl FnOnce(&mut App) -> T) -> T {
 }
 
 #[test]
+#[ignore = "requires hidden Win32, bundled libmpv and the 60 fps MP4 fixture"]
+fn live_video_rate_follows_play_and_seek() {
+    hidden_control_probe(|app| {
+        let mut cfg = prefs::Prefs::default();
+        cfg[prefs::pause] = 1;
+        cfg[prefs::strip] = 0;
+        app.apply_prefs(cfg, false);
+        app.session.volume(0.);
+        app.session.open(vec![
+            std::env::current_dir()
+                .unwrap()
+                .join("samples/stress/scrub60.mp4"),
+        ]);
+        wait_for(app, |a| {
+            a.session.ready && a.session.st.pause && a.session.st.dur > 0.
+        });
+        assert!(!app.session.video_rate.indexed());
+        app.v.panel = Panel::Media;
+        wait_for(app, |a| a.session.video_rate.indexed());
+        let rate = |s: &Session| s.video_rate.label(&s.st);
+        let first = rate(&app.session);
+        app.session.toggle();
+        let changes = std::cell::RefCell::new(vec![first.clone()]);
+        wait_for(app, |a| {
+            let mut list = changes.borrow_mut();
+            let next = rate(&a.session);
+            if list.last() != Some(&next) {
+                list.push(next);
+            }
+            a.session.st.pos >= 2.
+        });
+        eprintln!("2s MP4 playback: {} changes", changes.borrow().len() - 1);
+        assert!(changes.borrow().len() >= 15);
+        app.session.toggle();
+        wait_for(app, |a| a.session.st.pause);
+        app.session.seek(0.);
+        wait_for(app, |a| a.session.settled() && a.session.st.pos < 0.1);
+        assert_eq!(rate(&app.session), first);
+        app.v.panel = Panel::Queue;
+        app.tick();
+        assert!(!app.session.video_rate.indexed());
+    });
+}
+
+#[test]
 #[ignore = "requires hidden Win32 window and the pinned libmpv DLL"]
 fn grouped_info_scroll_and_scale() {
     hidden_control_probe(|app| unsafe {
@@ -3393,11 +3437,14 @@ fn grouped_info_scroll_and_scale() {
                 if scroll > 0 && height == 400 {
                     assert!(v.info_scroll > 0);
                 }
-                assert!(
-                    v.hits
-                        .iter()
-                        .any(|(r, a)| *a == Color && r.1 + r.3 <= height)
+                let color: Vec<_> = v.hits.iter().filter(|(_, a)| *a == Color).collect();
+                assert_eq!(
+                    color.len(),
+                    1,
+                    "only the information panel has a color button"
                 );
+                assert!(color[0].0.1 >= 46 && color[0].0.1 + color[0].0.3 <= height);
+                assert!(v.hits.iter().any(|(r, a)| *a == Scopes && r.1 < 46));
                 if let Some(out) = std::env::var_os("MPLAYER_TEST_FRAMES") {
                     c.save_frame(PathBuf::from(out).join(format!(
                         "info-{}-{}x{}.bgr",

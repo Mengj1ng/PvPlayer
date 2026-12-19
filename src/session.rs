@@ -14,6 +14,8 @@ use std::{
 
 #[path = "cold_seek.rs"]
 mod cold_seek;
+#[path = "video_rate.rs"]
+mod video_rate;
 pub(crate) use cold_seek::REST as SCRUB_REST;
 
 pub const RATES: [f64; 9] = [0.25, 0.5, 0.75, 1., 1.25, 1.5, 2., 3., 4.];
@@ -307,6 +309,7 @@ enum Pending {
 }
 
 pub struct Session {
+    pub video_rate: video_rate::Meter,
     pub seq: Option<crate::sequence::Sequence>,
     pub scan: Option<crate::sequence::IndexJob>,
     photos: Option<crate::sequence::PhotoFolder>,
@@ -372,6 +375,7 @@ impl Session {
             m.observe(i as u64, key, *kind)
         }
         Self {
+            video_rate: Default::default(),
             seq: None,
             scan: None,
             delta: None,
@@ -885,6 +889,7 @@ impl Session {
         self.seek_start = None;
         self.st.seeking = false;
         self.st.rates = [0.; 2];
+        self.video_rate = Default::default();
         self.monitor.reset_source(&self.m);
         self.scopes.reset();
         self.health = Default::default();
@@ -954,6 +959,7 @@ impl Session {
         self.deferred_step = None;
         self.acknowledged = false;
         self.title.clear();
+        self.video_rate = Default::default();
         self.notes.reset();
         self.error.clear();
         self.cold.reset();

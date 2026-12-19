@@ -906,6 +906,13 @@ impl App {
             .is_none_or(|b| b.mode == compare::Mode::Side);
         let dragging = self.session.scrubbing;
         let minimized = unsafe { IsIconic(self.win) != 0 };
+        let s = &mut self.session;
+        dirty |= s.video_rate.tick(
+            self.v.panel == Panel::Media && !minimized && s.ready && s.seq.is_none(),
+            s.queue.current(),
+            &s.st,
+            dragging,
+        );
         self.session
             .warm_neighbors(minimized || self.compare.is_some());
         let paired = paired
@@ -1141,7 +1148,9 @@ impl App {
             if self.session.st.pause { 48 } else { 16 }
         } else if self.session.strip_enabled && self.session.strip.busy() {
             33
-        } else if (self.v.full || self.v.frameless) && !hide {
+        } else if (self.v.full || self.v.frameless) && !hide
+            || self.v.panel == Panel::Media && playing && !minimized
+        {
             100
         } else {
             200

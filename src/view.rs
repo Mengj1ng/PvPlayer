@@ -819,12 +819,6 @@ impl View {
                 // Geometry follows window width, never asynchronous title changes.
                 let labels = w >= 1200;
                 for (act, title, glyph, active) in [
-                    (
-                        Color,
-                        "色彩",
-                        icons::BG_COLORS,
-                        matches!(s.st.gamma.as_str(), "pq" | "hlg") && s.ready,
-                    ),
                     (Scopes, "监看", icons::LINE_CHART, tools.scopes.open),
                     (AudioDock, "响度", icons::SOUND, tools.audio.open),
                     (
