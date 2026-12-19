@@ -1509,12 +1509,7 @@ impl App {
         match a {
             ExportFrame => self.export_frame(),
             Create(op) => self.creator_action(op),
-            AudioDock => {
-                let mut cfg = self.prefs;
-                let open = !self.displays.audio.open;
-                cfg[prefs::audio_meter] = usize::from(open);
-                self.apply_prefs(cfg, false);
-            }
+            AudioDock => self.show_tool(Tool::Audio, !self.displays.audio.open),
             LoudTarget => {
                 let mut cfg = self.prefs;
                 cfg[prefs::loud_target] = (cfg[prefs::loud_target] + 1) % 4;

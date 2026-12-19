@@ -3342,6 +3342,128 @@ fn hidden_control_probe<T>(probe: impl FnOnce(&mut App) -> T) -> T {
     }
 }
 
+fn click_audio_close(app: &mut App) {
+    let hwnd = app.displays.audio.hwnd;
+    let scale = 1.5;
+    let size = (588, 840);
+    unsafe {
+        let dc = GetDC(hwnd);
+        let canvas = Canvas::new(dc, size, scale);
+        app.paint_tool(Tool::Audio, &canvas, size, scale);
+        drop(canvas);
+        ReleaseDC(hwnd, dc);
+    }
+    let (x, y) = app
+        .displays
+        .audio
+        .view
+        .hits
+        .iter()
+        .find(|(_, a)| *a == Close)
+        .unwrap()
+        .0
+        .mid();
+    let pt = (x as f32 * scale) as isize | (((y as f32 * scale) as isize) << 16);
+    for msg in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP] {
+        assert!(app.tool_event(Tool::Audio, msg, 0, pt));
+    }
+}
+
+#[test]
+#[ignore = "requires Win32, libmpv, FFmpeg and the 440 Hz AAC fixture"]
+fn restored_audio_dock_works_without_waveform() {
+    hidden_control_probe(|app| {
+        let mut cfg = prefs::Prefs::default();
+        cfg[prefs::pause] = 1;
+        app.apply_prefs(cfg, false);
+        assert!(!app.prefs.flag(prefs::waveform) && !app.prefs.flag(prefs::audio_meter));
+        app.apply_saved_layout("1 0 0 0 0\n0 0 0 0 0\n1 0 0 0 0\n");
+        assert!(app.displays.audio.open);
+        app.session.open(vec![
+            std::env::current_dir()
+                .unwrap()
+                .join("samples/h264-aac.mp4"),
+        ]);
+        wait_for(app, |a| {
+            a.session.ready
+                && a.session.st.pause
+                && a.session.st.audio == "aac"
+                && a.session.st.dur > 0.
+        });
+        wait_for(app, |a| !a.session.studio.busy());
+        let samples = app.session.studio.meter_samples();
+        eprintln!(
+            "AUDIO restored open={} enabled={} waveform={} levels/spectra={samples:?}",
+            app.displays.audio.open,
+            app.prefs.flag(prefs::audio_meter),
+            app.prefs.flag(prefs::waveform)
+        );
+        assert!(samples.0 > 0 && samples.1 > 0);
+        assert!(app.prefs.flag(prefs::audio_meter));
+        assert!(app.session.audio_cfg.flag(prefs::audio_meter));
+        assert!(!app.prefs.flag(prefs::waveform));
+        assert_eq!(app.v.deck, 0);
+        let viewport = app.v.viewport();
+        click_audio_close(app);
+        app.tick();
+        assert!(!app.displays.audio.open);
+        assert!(!app.prefs.flag(prefs::audio_meter));
+        assert_eq!(app.session.studio.meter_samples(), (0, 0));
+        assert_eq!(app.v.viewport(), viewport);
+
+        app.shortcut(77, false, false, true, false);
+        wait_for(app, |a| !a.session.studio.busy());
+        assert_eq!(app.session.studio.meter_samples(), samples);
+        app.action(StudioToggle(prefs::waveform));
+        app.tick();
+        assert_eq!(app.session.studio.meter_samples(), samples);
+        click_audio_close(app);
+        app.tick();
+        assert!(!app.displays.audio.open);
+        assert!(app.prefs.flag(prefs::waveform));
+        assert_eq!(app.session.studio.meter_samples(), samples);
+        app.action(AudioDock);
+        app.action(StudioToggle(prefs::waveform));
+        app.tick();
+        assert!(app.displays.audio.open && !app.prefs.flag(prefs::waveform));
+        assert_eq!(app.session.studio.meter_samples(), samples);
+        app.action(AudioDock);
+        app.tick();
+        assert_eq!(app.session.studio.meter_samples(), (0, 0));
+    });
+}
+
+#[test]
+#[ignore = "requires Win32 and libmpv"]
+fn restored_audio_dock_matches_saved_layout_and_closes_independently() {
+    hidden_control_probe(|app| {
+        for enabled in [false, true] {
+            for mode in 0..=2 {
+                let mut cfg = app.prefs;
+                cfg[prefs::audio_meter] = usize::from(enabled);
+                app.apply_prefs(cfg, false);
+                app.apply_saved_layout(&format!("1 0 0 0 0\n1 0 0 0 0\n{mode} 0 0 0 0\n"));
+                let open = mode != 0;
+                assert_eq!(app.displays.audio.open, open);
+                assert_eq!(app.displays.audio.floating(), mode == 2);
+                assert_eq!(app.prefs.flag(prefs::audio_meter), open);
+                assert_eq!(app.session.audio_cfg.flag(prefs::audio_meter), open);
+                if !open {
+                    app.action(AudioDock);
+                }
+                if enabled {
+                    assert!(app.tool_event(Tool::Audio, WM_CLOSE, 0, 0));
+                } else {
+                    assert!(app.tool_event(Tool::Audio, WM_KEYDOWN, 27, 0));
+                }
+                assert!(!app.displays.audio.open && app.displays.scopes.open);
+                assert!(!app.prefs.flag(prefs::audio_meter));
+                assert!(!app.session.audio_cfg.flag(prefs::audio_meter));
+            }
+        }
+    });
+}
+
 #[test]
 #[ignore = "requires Win32, libmpv and FFmpeg"]
 fn creator_stills_and_sequence_controls() {

@@ -592,7 +592,7 @@ impl App {
         if changed(workspace) {
             self.show_tool(Tool::Scopes, cfg[workspace] == 2);
         }
-        if changed(audio_meter) || changed(workspace) {
+        if cfg.flag(audio_meter) != self.displays.audio.open {
             self.show_tool(Tool::Audio, cfg.flag(audio_meter));
         }
         if first || changed(appearance) {
@@ -653,7 +653,7 @@ impl App {
         if graph != old.filters(&s.layout) || first && !graph.is_empty() {
             m.set("af", &Value::Str(graph));
         }
-        s.audio_cfg = cfg;
+        s.audio_cfg = self.prefs;
         for (k, key) in [
             (sub, "sub-visibility"),
             (deband, "deband"),

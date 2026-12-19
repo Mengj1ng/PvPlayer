@@ -303,12 +303,16 @@ impl App {
             a.hwnd = create(self.win, true);
             if a.hwnd.is_null() {
                 self.session.notice = Some("监看窗口创建失败".into());
-                if kind == Tool::Audio {
-                    self.prefs[prefs::audio_meter] = 0;
-                }
-                return;
+            } else {
+                a.restyle(kind);
             }
-            a.restyle(kind);
+        }
+        let open = open && !a.hwnd.is_null();
+        if kind == Tool::Audio {
+            // Layout restore and tray wake can open the meters without applying
+            // preferences. Keep analysis and the settings UI in sync with the window.
+            self.prefs[prefs::audio_meter] = usize::from(open);
+            self.session.audio_cfg[prefs::audio_meter] = usize::from(open);
         }
         if a.open == open {
             return;

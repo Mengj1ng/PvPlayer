@@ -377,6 +377,9 @@ impl App {
         let Some(txt) = path("pv-layout.ini").and_then(|p| fs::read_to_string(p).ok()) else {
             return;
         };
+        self.apply_saved_layout(&txt);
+    }
+    pub(crate) fn apply_saved_layout(&mut self, txt: &str) {
         if let Some(saved) = txt.lines().nth(3) {
             self.session.scopes.restore(saved);
         }

@@ -424,6 +424,20 @@ impl Drop for Studio {
     }
 }
 impl Studio {
+    #[cfg(test)]
+    pub fn meter_samples(&self) -> (usize, usize) {
+        let levels = self
+            .levels
+            .iter()
+            .filter(|l| l.total.is_finite() && l.total > -70.)
+            .count();
+        let spectra = self
+            .sound
+            .iter()
+            .filter(|s| s.spectrum.iter().any(|&n| n > 0))
+            .count();
+        (levels, spectra)
+    }
     pub fn peak_near(&self, t: f64) -> Option<f64> {
         let center = (t * 100.).round() as usize;
         let lo = center.saturating_sub(25);
