@@ -26,6 +26,7 @@ sealed class Setup {
     Window w;
     PvFlow flow = new PvFlow();
     PvWindowInput input;
+    const int InstallerBusy=2;
     int page=-1;
     bool selected;
     InstallState state;
@@ -109,12 +110,12 @@ sealed class Setup {
         Button("Next").Click+=delegate{
             switch(page){
                 case 0:if(state!=null&&!state.Blocked)Show(1,null);break;
-                case 1:Run();break;
+                case 1:case InstallerBusy:Run();break;
                 case 4:if(selected)Process.Start("ms-settings:defaultapps");w.Close();break;
                 case 5:Show(0,null);break;
             }
         };
-        Button("Back").Click+=delegate{if(page==1)Show(0,null);else w.Close();};
+        Button("Back").Click+=delegate{if(page==InstallerBusy)Show(1,null);else if(page==1)Show(0,null);else w.Close();};
         w.Closing+=delegate(object a,System.ComponentModel.CancelEventArgs b){b.Cancel=page==3;};
         w.Loaded+=delegate{foreach(string n in new[]{"Next","Back","Browse","Cancel","Audio","Transport","Video","Png","Exr"})PvInteractions.Bind(Get<System.Windows.Controls.Primitives.ButtonBase>(n));};
         if(detected.IsCompleted)Configure(detected.Result);
@@ -154,12 +155,14 @@ sealed class Setup {
         rail.BeginAnimation(ScaleTransform.ScaleXProperty,new DoubleAnimation(x,TimeSpan.FromMilliseconds(motion?230:0)){EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut}});
         Visible("Location",id==0);Visible("Includes",id==0);Visible("Options",id==1);Visible("KeepBox",false);
         Visible("Busy",id==3);Get<ProgressBar>("Busy").IsIndeterminate=id==3;
-        Visible("Next",id!=3);Visible("Back",id<=1);Button("Cancel").IsEnabled=id!=3;
+        Visible("Next",id!=3);Visible("Back",id<=1 || id==InstallerBusy);Button("Cancel").IsEnabled=id!=3;
         Button("Back").Content=id==0?"取消":"←   返回";
-        Get<TextBlock>("Heading").Text=new[]{"安装 PvPlayer","选择文件关联","","正在校验和安装","安装完成","安装未完成"}[id];
-        Get<TextBlock>("Step").Text=new[]{"01   安装位置","02   文件关联","","Windows Installer","完成","需要检查"}[id];
-        Get<TextBlock>("Body").Text=new[]{"选择安装位置。升级时保留你的偏好设置。","选择要注册的格式，再到 Windows 中确认默认应用。留空会保留原有选择。","",Get<TextBox>("PathBox").Text,selected?"在 Windows 默认应用中确认所选格式。":"可以从桌面或开始菜单打开 PvPlayer。",error}[id];
-        Button("Next").Content=new[]{"下一步  →","开始安装","","",selected?"设置默认应用":"完成","返回检查"}[id];
+        Get<TextBlock>("Heading").Text=new[]{"安装 PvPlayer","选择文件关联","其他安装正在进行","正在校验和安装","安装完成","安装未完成"}[id];
+        Get<TextBlock>("Step").Text=new[]{"01   安装位置","02   文件关联","Windows Installer · 1618","Windows Installer","完成","需要检查"}[id];
+        Get<TextBlock>("Body").Text=new[]{"选择安装位置。升级时保留你的偏好设置。","选择要注册的格式，再到 Windows 中确认默认应用。留空会保留原有选择。",
+            "请等其他软件安装或更新完成后，再点击「重试」。\n已保留你的安装位置和文件关联选项。",
+            Get<TextBox>("PathBox").Text,selected?"在 Windows 默认应用中确认所选格式。":"可以从桌面或开始菜单打开 PvPlayer。",error}[id];
+        Button("Next").Content=new[]{"下一步  →","开始安装","重试","",selected?"设置默认应用":"完成","返回检查"}[id];
         Button("Next").IsEnabled=state!=null&&!state.Blocked;
         if(id==0 && (state==null || state.Action!=Mode.Fresh)){
             var heading=Get<TextBlock>("Heading");
@@ -187,7 +190,7 @@ sealed class Setup {
         PvInteractions.Reveal(panel,!motion,old<0);
     }
     async void Run(){
-        if(measuring || state==null || state.Blocked || page!=1)return;
+        if(measuring || state==null || state.Blocked || (page!=1 && page!=InstallerBusy))return;
         try{
             string folder=Normal(Get<TextBox>("PathBox").Text);
             var previous=state.Path;
@@ -216,16 +219,22 @@ sealed class Setup {
                 if(chosen||Read(Cap,"."+ext)=="PvPlayer."+ext)features.Add("Ext"+ext);
             }
             Show(3,null);
-            await Task.Run(()=>{
+            bool installed=await Task.Run(()=>{
                 var current=Detect();
                 if(current.Action!=state.Action || current.Version!=state.Version || current.Path!=state.Path)
                     throw new IOException("安装记录已变化，请重新打开安装程序。");
-                Install(folder,String.Join(",",features),state.Action==Mode.Repair);
+                return Install(folder,String.Join(",",features),state.Action==Mode.Repair);
             });
-            Show(4,null);
+            Show(installed?4:InstallerBusy,null);
         }catch(Exception e){Show(5,e.GetBaseException().Message);}
     }
-    static void Install(string folder,string features,bool repair){
+    static bool MsiCompleted(int code,string log){
+        // 1618 can occur before MSI opens a transaction or writes any useful log.
+        if(code==1618)return false;
+        if(code!=0 && code!=3010)throw new IOException("Windows Installer 错误 "+code+"，请查看 "+log);
+        return true;
+    }
+    static bool Install(string folder,string features,bool repair){
         string cache=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PvPlayer","Packages");
         Directory.CreateDirectory(cache);
         var msi=Path.Combine(cache,"PvPlayer-"+Payload.Version+"-"+Payload.Sha.Substring(0,12)+".msi");
@@ -244,7 +253,7 @@ sealed class Setup {
                 (repair?" REINSTALL=ALL REINSTALLMODE=vamus":"")){UseShellExecute=false};
             using(var p=Process.Start(info)){
                 p.WaitForExit();
-                if(p.ExitCode!=0 && p.ExitCode!=3010)throw new IOException("Windows Installer 错误 "+p.ExitCode+"，请查看 "+log);
+                if(!MsiCompleted(p.ExitCode,log))return false;
             }
         }
         var old=Read(Legacy,"InstallLocation");
@@ -256,6 +265,7 @@ sealed class Setup {
             Retire(folder,"PvIntegration.ps1","30AAD0EB41E7D50ABCACC0B4A6070541F11B6CFDBD02F56D47DB1BFC67BFDD8E");
             Retire(folder,"Uninstall.exe","9D7024618A17F6769FBAB9ED9B23B2F7C9BAC9354E1AD9DDF2FF5DD5CF7952EB");
         }
+        return true;
     }
     static void Retire(string dir,string name,string digest){
         string path=Path.Combine(dir,name);
@@ -268,7 +278,16 @@ sealed class Setup {
     static void Verify(){
         LaunchCard.VerifyArtwork();
         using(var stream=Resource("PvPlayer.msi"))if(Hash(stream)!=Payload.Sha)throw new IOException("MSI hash mismatch");
+        VerifyWizard();
+    }
+    internal static void VerifyWizard(){
         var actual=Detect();
+        if(MsiCompleted(1618,"") || !MsiCompleted(0,"") || !MsiCompleted(3010,""))
+            throw new InvalidOperationException("Incorrect Windows Installer result");
+        try{
+            MsiCompleted(1603,"install.log");
+            throw new InvalidOperationException("Unexpected MSI error ignored");
+        }catch(IOException e){if(!e.Message.Contains("1603") || !e.Message.Contains("install.log"))throw;}
         if(Existing(@"C:\PvPlayer","1.0.0").Action!=Mode.Upgrade ||
            Existing(@"C:\PvPlayer",Payload.Version).Action!=Mode.Repair ||
            Existing(@"C:\PvPlayer","999.0.0").Action!=Mode.Newer ||
@@ -291,9 +310,18 @@ sealed class Setup {
                     || check.Button("Browse").Visibility!=Visibility.Collapsed)))
                 throw new InvalidOperationException("Incorrect install state: "+sample.Action);
             if(!sample.Blocked){
-                foreach(int id in new[]{1,3,4,5,0}){
+                var png=check.Get<CheckBox>("Png");
+                png.IsChecked=true;
+                var folder=path.Text;
+                foreach(int id in new[]{1,3,InstallerBusy,3,InstallerBusy,3,4,5,0}){
                     check.Show(id,"test");
                     if(id==1 && sample.Action==Mode.Upgrade && (string)next.Content!="开始更新")throw new InvalidOperationException("Upgrade button");
+                    if(id==InstallerBusy && (!next.IsEnabled || next.Visibility!=Visibility.Visible ||
+                       (string)next.Content!="重试" || !display.Text.Contains("重试") || !check.Button("Cancel").IsEnabled ||
+                       path.Text!=folder || png.IsChecked!=true))
+                        throw new InvalidOperationException("Cannot retry busy installer with previous choices");
+                    if(id==3 && (next.Visibility==Visibility.Visible || check.Button("Cancel").IsEnabled))
+                        throw new InvalidOperationException("Unexpected input during installation");
                 }
             }
             check.w.Measure(new Size(834,528));check.w.Arrange(new Rect(0,0,834,528));
