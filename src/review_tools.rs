@@ -903,7 +903,7 @@ impl App {
         self.refresh();
         true
     }
-    pub fn pan_event(&mut self, msg: u32, w: usize, l: isize) -> bool {
+    pub fn pan_event(&mut self, msg: u32, w: usize, pos: (i32, i32)) -> bool {
         if matches!(msg, WM_CANCELMODE | WM_CAPTURECHANGED | WM_KILLFOCUS) {
             self.pan.last = None;
             self.pan.mark = None;
@@ -923,7 +923,7 @@ impl App {
         }
         if let Some(mut draft) = self.pan.mark.take() {
             if matches!(msg, WM_MOUSEMOVE | WM_LBUTTONUP) {
-                let p = self.normalized_point(xy(l));
+                let p = self.normalized_point(pos);
                 if let Some((_, original, handle, origin)) = &draft.edit {
                     draft.mark = original.transform(*handle, *origin, p);
                 } else {
@@ -994,7 +994,6 @@ impl App {
             && (w & 8 != 0 || self.tool() != ink::Tool::Cursor && unsafe { GetKeyState(32) >= 0 });
         let level = self.prefs[prefs::video_zoom];
         let scale_old = self.creator.actual.unwrap_or(ZOOMS[level]);
-        let mut pos = xy(l);
         let scale = self.v.scale as f64;
         if msg == WM_MOUSEMOVE {
             let Some(old) = self.pan.last else {
@@ -1021,11 +1020,6 @@ impl App {
             if w & 8 == 0 {
                 return false;
             }
-            let mut point = POINT { x: pos.0, y: pos.1 };
-            if unsafe { ScreenToClient(self.win, &mut point) } == 0 {
-                return false;
-            }
-            pos = (point.x, point.y);
         } else if (scale_old <= 1. && !paint && !select)
             || !matches!(msg, WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_MBUTTONDBLCLK)
         {

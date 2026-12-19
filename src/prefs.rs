@@ -5,6 +5,7 @@ use std::io::{self, Write};
 
 mod equalizer;
 pub const ABOUT: usize = 13;
+const RATE_SCHEMA: &str = "img_rate_schema=2";
 const WIDTH: i32 = 820;
 const HEIGHT: i32 = 610;
 const MIN_WIDTH: i32 = 676;
@@ -69,7 +70,7 @@ settings! {
     hide,3,"全屏自动隐藏控制栏","停止操作后以动画收起控制栏",&[],1;
     click,1,"单击画面播放或暂停","关闭后仍可使用空格键",&[],1;
     double,1,"双击画面切换全屏","间隔上限 280 ms，也可用 Enter",&[],1;
-    wheel,1,"鼠标滚轮","时间线上逐帧定位，按 Ctrl 缩放时间线",&["音量","跳转","关闭"],0;
+    wheel,1,"鼠标滚轮","时间线上逐帧定位，画面上按 Ctrl 滚动缩放",&["音量","跳转","关闭"],0;
     jump,1,"方向键跳转","左、右方向键的跳转距离",&["1 秒","5 秒","10 秒","30 秒"],1;
     next,2,"自动连续播放","当前文件结束后播放列表下一项",&[],1;
     pause,2,"打开文件后暂停","停在第一帧，方便核对素材",&[],0;
@@ -144,7 +145,7 @@ settings! {
     photo_double,12,"双击单张图片","按 Enter 始终可切换全屏",&["原始像素 / 适应窗口","切换全屏"],0;
     render_watch,12,"渲染目录更新","文件稳定后刷新序列，保留当前帧或跳到最新帧",&["关闭","保留当前帧","跟随最新帧"],0;
     img_detect,12,"自动识别序列","按目录、前后缀和编号位数归组",&[],1;
-    img_rate,12,"序列帧率","按渲染或合成项目的帧率解释",crate::sequence::RATE_LABELS,1;
+    img_rate,12,"序列帧率","按渲染或合成项目的帧率解释",crate::sequence::RATE_LABELS,crate::sequence::DEFAULT_RATE;
     img_prim,12,"图像输入原色","自动读取 EXR 标记，缺失时按 Rec.709 预览",crate::exr_color::OPTIONS,crate::exr_color::AUTO;
     img_ev,12,"序列曝光补偿","仅影响线性素材的合成预览 · EV",&["−10","−8","−6","−5","−4","−3","−2","−1","−0.5","0","+0.5","+1","+2","+3","+4","+5","+6","+8","+10"],9;
     img_space,12,"输入传递函数","优先读取 EXR 标记，缺失时按线性解释",&["自动","线性","sRGB"],0;
@@ -439,15 +440,37 @@ impl Prefs {
             return Self::default();
         }
         Self::path()
-            .and_then(|path| match std::fs::read_to_string(&path) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => std::fs::read_to_string(
-                    path.with_file_name("mplayer-settings.ini"),
-                )
-                .or_else(|_| std::fs::read_to_string(path.with_file_name("luma-settings.ini"))),
-                v => v,
-            })
-            .map(|data| Self::parse(&data))
+            .and_then(|path| Self::read_from(&path))
             .unwrap_or_default()
+    }
+    fn read_from(path: &std::path::Path) -> io::Result<Self> {
+        let data = match std::fs::read_to_string(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                std::fs::read_to_string(path.with_file_name("mplayer-settings.ini"))
+                    .or_else(|_| std::fs::read_to_string(path.with_file_name("luma-settings.ini")))
+            }
+            v => v,
+        }?;
+        let mut cfg = Self::parse(&data);
+        // Older builds wrote 24 fps even when only unrelated settings changed.
+        // The marker protects an explicit selection of 24 fps in newer builds.
+        if crate::sequence::RATES[cfg[img_rate]] == 24.
+            && !data.lines().any(|s| s.starts_with("img_rate_schema="))
+        {
+            cfg[img_rate] = crate::sequence::DEFAULT_RATE;
+            let nl = if data.contains("\r\n") { "\r\n" } else { "\n" };
+            let mut updated = String::with_capacity(data.len() + 32);
+            for line in data.lines() {
+                if !line.starts_with("img_rate=") {
+                    updated.push_str(line);
+                    updated.push_str(nl);
+                }
+            }
+            updated.push_str(&format!("img_rate={}{nl}{RATE_SCHEMA}{nl}", cfg[img_rate]));
+            // Keep playback working on read-only portable media.
+            let _ = notes::atomic_file(path, |f| f.write_all(updated.as_bytes()));
+        }
+        Ok(cfg)
     }
     fn parse(data: &str) -> Self {
         let mut value = Self::default();
@@ -486,7 +509,7 @@ impl Prefs {
             .map(|(f, v)| format!("{}={v}\n", f.key))
             .collect();
         out.push_str(&format!(
-            "device_id={}\nsync_ms={}\nbindings={}\n",
+            "{RATE_SCHEMA}\ndevice_id={}\nsync_ms={}\nbindings={}\n",
             self.1,
             self.3,
             self.2
@@ -502,12 +525,7 @@ impl Prefs {
         self.save_to(&Self::path()?)
     }
     fn save_to(self, path: &std::path::Path) -> io::Result<()> {
-        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-        let mut file = std::fs::File::create_new(&tmp)?;
-        file.write_all(self.encode().as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(tmp, path)
+        notes::atomic_file(path, |f| f.write_all(self.encode().as_bytes()))
     }
 }
 impl App {
@@ -2541,6 +2559,60 @@ pub(super) fn validate_layout(dc: HDC, folder: Option<&std::ffi::OsStr>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sequence_defaults_to_60_and_respects_saved_rates() {
+        use crate::sequence::{RATE_LABELS, RATES};
+        for data in ["", "img_rate=invalid", "img_rate=999", "motion=0"] {
+            let rate = Prefs::parse(data)[img_rate];
+            assert_eq!(RATES[rate], 60.);
+            assert_eq!(RATE_LABELS[rate], "60");
+        }
+        for i in 0..RATES.len() {
+            let mut cfg = Prefs::default();
+            cfg[img_rate] = i;
+            assert_eq!(Prefs::parse(&cfg.encode())[img_rate], i);
+        }
+    }
+    #[test]
+    fn migrate_only_legacy_24_once_and_keep_later_choices() {
+        use crate::sequence::RATES;
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!(
+            "pv-migrate-rate-{}-{}",
+            std::process::id(),
+            std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("pvplayer-settings.ini");
+        for (i, fps) in RATES.iter().copied().enumerate() {
+            let data = format!("motion=0\r\nimg_rate={i}\r\nfuture_key=keep\r\n");
+            fs::write(&path, &data).unwrap();
+            let cfg = Prefs::read_from(&path).unwrap();
+            assert!(!cfg.flag(motion));
+            assert_eq!(RATES[cfg[img_rate]], if fps == 24. { 60. } else { fps });
+            let after = fs::read_to_string(&path).unwrap();
+            if fps == 24. {
+                assert!(after.contains("future_key=keep\r\n"));
+                assert!(after.contains(RATE_SCHEMA));
+            } else {
+                assert_eq!(after, data);
+            }
+            assert_eq!(Prefs::read_from(&path).unwrap(), cfg);
+            assert_eq!(fs::read_to_string(&path).unwrap(), after);
+        }
+        fs::remove_file(&path).unwrap();
+        let legacy = dir.join("mplayer-settings.ini");
+        fs::write(&legacy, "img_rate=1\n").unwrap();
+        let mut cfg = Prefs::read_from(&path).unwrap();
+        assert_eq!(RATES[cfg[img_rate]], 60.);
+        assert_eq!(fs::read_to_string(&legacy).unwrap(), "img_rate=1\n");
+        cfg[img_rate] = 1;
+        cfg.save_to(&path).unwrap();
+        assert_eq!(RATES[Prefs::read_from(&path).unwrap()[img_rate]], 24.);
+        fs::remove_file(path).unwrap();
+        fs::remove_file(legacy).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
     #[test]
     fn output_refresh_invalidates_pressed_device_rows() {
         let mut e = Editor::new(Prefs::default(), 7, 1.);

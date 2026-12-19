@@ -948,7 +948,7 @@ Ctrl+单击复制时码 · 加 Shift 复制帧号	Ctrl+click copies timecode · 
 计算参考	Reference	基準	기준
 滚轮缩放 · 双击放大 · 双击中键复位	Wheel zoom · Double-click to focus · Middle twice to reset	ホイールで拡大 · ダブルクリックで切替 · 中ボタン2回でリセット	휠 확대 · 더블 클릭으로 전환 · 가운데 두 번으로 초기화
 F9  开关面板     双击图表放大	F9 toggles scopes · Double-click a plot to focus	F9 表示切替 · グラフをダブルクリックで拡大	F9 패널 전환 · 그래프 더블 클릭으로 확대
-时间线上逐帧定位，按 Ctrl 缩放时间线	Step frames on timeline, Ctrl to zoom	コマ送り、Ctrl で時間軸を拡大	프레임 이동, Ctrl로 타임라인 확대
+时间线上逐帧定位，画面上按 Ctrl 滚动缩放	Step frames on the timeline, Ctrl + wheel to zoom the picture	時間軸でコマ送り、映像上で Ctrl＋ホイールで拡大縮小	타임라인에서 프레임 이동, 화면에서 Ctrl + 휠로 확대/축소
 间隔上限 280 ms，也可用 Enter	Up to 280 ms or press Enter	最大 280 ms、Enter も利用可	최대 280 ms 또는 Enter
 删除这条批注	Delete note	注釈を削除	주석 삭제
 编辑批注	Edit note	注釈を編集	주석 편집

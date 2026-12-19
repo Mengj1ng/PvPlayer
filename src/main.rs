@@ -976,7 +976,6 @@ impl App {
         {
             self.end_input(false);
         }
-        self.v.timeline.sync(self.session.generation);
         self.preview.reset(self.session.generation);
         let s = &mut self.session;
         let pace = if !s.ready
@@ -2287,10 +2286,6 @@ impl App {
             90 if ctrl && self.v.panel == Panel::Notes => History(shift),
             27 if self.v.full => Full,
             27 if self.prefs[prefs::esc_behavior] == 0 => Close,
-            48 if ctrl && shift => {
-                self.zoom_time(0);
-                return;
-            }
             78 if ctrl => NotesPanel,
             38 | 40 if ctrl && !shift && self.v.panel == Panel::Notes => StepNote(key == 40),
             48 if ctrl && !shift => Zoom(0),
@@ -2470,12 +2465,15 @@ impl App {
         self.hide_preview();
         self.refresh();
     }
-    fn mouse(&mut self, l: isize, buttons: usize, releasing: bool) {
-        let pos = xy(l);
+    fn update_mouse_position(&mut self, pos: (i32, i32)) {
         self.v.mouse = (
             (pos.0 as f32 / self.v.scale) as i32,
             (pos.1 as f32 / self.v.scale) as i32,
         );
+    }
+    fn mouse(&mut self, l: isize, buttons: usize, releasing: bool) {
+        let pos = xy(l);
+        self.update_mouse_position(pos);
         self.last_move = Instant::now();
         if self.cursor_idle {
             self.cursor_idle = false;
@@ -2608,7 +2606,23 @@ impl App {
                 }
                 _ => {}
             }
-            if self.pan_event(msg, w, l) {
+            // Wheel messages carry screen coordinates. Route using this event's
+            // position even if no mouse-move was delivered after a layout change.
+            let mut pos = xy(l);
+            if msg == WM_MOUSEWHEEL {
+                let mut p = POINT { x: pos.0, y: pos.1 };
+                if ScreenToClient(self.win, &mut p) == 0 {
+                    return Some(0);
+                }
+                pos = (p.x, p.y);
+                self.update_mouse_position(pos);
+                if w & 8 != 0
+                    && (self.v.drag == Seek || matches!(self.v.hit(), Seek | Marker(_) | NoteAt(_)))
+                {
+                    return Some(0);
+                }
+            }
+            if self.pan_event(msg, w, pos) {
                 return Some(0);
             }
             if msg == WM_COPYDATA {
@@ -2937,9 +2951,7 @@ impl App {
                 WM_MOUSEWHEEL => {
                     let d = (w >> 16) as i16 as i32;
                     let over_sidebar = self.v.sidebar().hit(self.v.mouse);
-                    if self.v.hit() == Seek && w & 8 != 0 {
-                        self.zoom_time(d);
-                    } else if self.v.hit() == Seek {
+                    if self.v.hit() == Seek {
                         self.action(if d > 0 { ForwardFrame } else { BackFrame })
                     } else if self.v.panel == Panel::Media && over_sidebar {
                         self.v.info_scroll =

@@ -179,6 +179,8 @@ fn review_tools(app: &mut App, dir: &std::path::Path) {
     app.event(WM_LBUTTONUP, 0, moved);
     assert!(app.pan.xy[0] < anchor[0] && app.pan.xy[1] > anchor[1]);
     assert!(app.session.st.pause);
+    app.shortcut(48, false, true, true, false);
+    assert_eq!(app.prefs[prefs::video_zoom], 1);
     app.shortcut(48, false, true, false, false);
     assert_eq!(app.pan.xy, [0.; 2]);
     assert_eq!(app.prefs[prefs::video_zoom], 0);
@@ -1097,9 +1099,7 @@ fn exr_ocio_output() {
 }
 
 fn check_exr_reference(app: &mut App, dir: PathBuf) {
-    let mut cfg = prefs::Prefs::default();
-    cfg[prefs::img_rate] = 8;
-    app.session.audio_cfg = cfg;
+    app.session.audio_cfg = prefs::Prefs::default();
     app.session.pause_on_start = true;
     for name in ["half", "mono", "range", "float", "color"] {
         app.session.open(vec![dir.join(format!("{name}.1001.exr"))]);
@@ -1229,7 +1229,8 @@ fn check_sequences(app: &mut App) {
             app.session.st.gamma,
             app.session.st.alpha
         );
-        assert_eq!(app.session.st.fps, 24.);
+        assert_eq!(app.session.st.fps, 60.);
+        assert!((app.session.st.dur - 0.4).abs() < 0.001);
         for (p, expected) in rgb
             .into_iter()
             .zip([0, if suffix == "png" { 59 } else { 85 }, 118])
@@ -1239,12 +1240,37 @@ fn check_sequences(app: &mut App) {
                 "{ext} {p:?}"
             );
         }
-        app.session.seek(0.5);
+        if ext == "png16" {
+            // Exercise the real paused decoder. A stray Ctrl+wheel must neither
+            // advance a frame nor fall through to the volume handler.
+            let mut p = unsafe {
+                let dc = GetDC(app.win);
+                let c = Canvas::new(dc, (app.v.w, app.v.h), 1.);
+                app.v.paint(&c, &app.session, &app.displays, &mut app.qc);
+                ReleaseDC(app.win, dc);
+                let (x, y) = app.v.hits.iter().find(|(_, a)| *a == Seek).unwrap().0.mid();
+                let px = |n: i32| (n as f32 * app.v.scale).round() as i32;
+                POINT { x: px(x), y: px(y) }
+            };
+            assert_ne!(unsafe { ClientToScreen(app.win, &mut p) }, 0);
+            let at = ((p.y as u16 as isize) << 16) | p.x as u16 as isize;
+            let before = (app.session.st.time(), app.session.st.vol);
+            app.event(WM_MOUSEWHEEL, (120 << 16) | 8, at);
+            let start = Instant::now();
+            wait_for(app, |_| start.elapsed() >= Duration::from_millis(120));
+            assert_eq!((app.session.st.time(), app.session.st.vol), before);
+            app.event(WM_MOUSEWHEEL, 120 << 16, at);
+            wait_for(app, |a| {
+                a.session.st.pause && ((a.session.st.time() - before.0) * 60. - 1.).abs() < 0.01
+            });
+        }
+        let target = 12. / app.session.st.fps;
+        app.session.seek(target);
         wait_for(app, |a| {
-            a.session.settled() && (a.session.st.time() - 0.5).abs() < 0.021
+            a.session.settled() && (a.session.st.time() - target).abs() < 0.008
         });
-        let file = app.session.seq.as_ref().unwrap().source(0.5).to_owned();
-        for n in [8, 3, 10, 1] {
+        let file = app.session.seq.as_ref().unwrap().source(target).to_owned();
+        for n in [1, 3, 10, sequence::DEFAULT_RATE] {
             let fps = sequence::RATES[n];
             app.action(SetSequenceRate(n));
             wait_for(app, |a| {
@@ -1298,24 +1324,27 @@ fn check_sequences(app: &mut App) {
             a.session.ready && a.session.st.w > 0 && a.session.st.pos > 0.01
         });
         let first = open.elapsed().as_millis();
-        wait_for(app, |a| a.session.st.pos >= 2.8 || a.session.st.eof);
+        let fps = app.session.st.fps;
+        assert_eq!(fps, 60.);
+        wait_for(app, |a| a.session.st.pos * fps >= 67. || a.session.st.eof);
         let elapsed = open.elapsed().as_millis();
         let st = &app.session.st;
-        assert!(st.pos >= 2.8);
+        assert!(st.pos * fps >= 67.);
         let (drops, decode, w) = (st.drops, st.decoder_drops, st.w);
         app.session.m.set("pause", &Value::Flag(true));
         wait_for(app, |a| a.session.st.pause);
         let mut seeks = Vec::new();
-        for target in [0.5, 1.75, 0.25, 2., 1.] {
+        for frame in [12., 42., 6., 48., 24.] {
+            let target = frame / fps;
             let now = Instant::now();
             app.session.seek(target);
             wait_for(app, |a| {
-                a.session.settled() && (a.session.st.time() - target).abs() < 0.0209
+                a.session.settled() && (a.session.st.time() - target).abs() < 0.5 / fps
             });
             seeks.push(now.elapsed().as_millis());
         }
         eprintln!(
-            "SEQPERF {file} w={w} first={first}ms end={elapsed}ms drop={drops} dec={decode} seek={seeks:?}"
+            "SEQPERF {file} w={w} fps={fps} first={first}ms end={elapsed}ms drop={drops} dec={decode} seek={seeks:?}"
         );
         app.session.stop();
     }
@@ -3590,7 +3619,6 @@ fn sidebar_wheel_targets_visible_controls() {
                 app.v.h = 640;
                 app.v.scale = 1.;
                 app.v.info_scroll = 0;
-                app.v.timeline = Default::default();
                 app.v.paint(&c, &app.session, &app.displays, &mut app.qc);
                 let (r, _) = app.v.hits.iter().find(|(_, a)| *a == Seek).unwrap();
                 let (x, y) = (r.0 + r.2 - 32, r.mid().1);
@@ -3599,11 +3627,25 @@ fn sidebar_wheel_targets_visible_controls() {
                 let mut pt = POINT { x, y };
                 ClientToScreen(hwnd, &mut pt);
                 let at = ((pt.y as isize) << 16) | (pt.x as u16 as isize);
-                app.event(WM_MOUSEWHEEL, (120 << 16) | 8, at);
-                let zoomed = app.v.timeline.zoomed();
-                eprintln!("SIDEBAR width={width} panel={panel:?} point=({x},{y}) zoomed={zoomed}");
-                if !zoomed {
-                    failures.push((width, panel));
+                let fraction = app.v.fraction(Seek);
+                let zoom = app.prefs[prefs::video_zoom];
+                let volume = app.session.st.vol;
+                app.session.notice = None;
+                for hit in [Seek, Marker(15), NoteAt(30)] {
+                    app.v.hits.push((R(x - 1, y - 1, 3, 3), hit));
+                    for d in [120i16, 60, -240] {
+                        app.v.mouse = (0, 0);
+                        app.event(WM_MOUSEWHEEL, ((d as u16 as usize) << 16) | 8, at);
+                        if app.v.fraction(Seek) != fraction
+                            || app.prefs[prefs::video_zoom] != zoom
+                            || app.session.st.vol != volume
+                            || app.session.notice.is_some()
+                            || app.v.info_scroll != 0
+                        {
+                            failures.push((width, panel, hit, d));
+                        }
+                    }
+                    app.v.hits.pop();
                 }
             }
         }

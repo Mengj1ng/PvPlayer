@@ -1,66 +1,10 @@
 use super::*;
 use windows_sys::Win32::System::{DataExchange::*, Memory::*};
 
-#[derive(Default, Clone, Copy)]
-pub struct Range {
-    generation: u64,
-    start: f64,
-    level: u8,
-    wheel: i32,
-}
-impl Range {
-    pub fn sync(&mut self, generation: u64) {
-        if self.generation != generation {
-            *self = Self {
-                generation,
-                ..Self::default()
-            };
-        }
-    }
-    fn scale(self) -> f64 {
-        (1u32 << self.level) as f64
-    }
-    pub fn absolute(self, u: f64) -> f64 {
-        (self.start + u / self.scale()).clamp(0., 1.)
-    }
-    pub fn relative(self, t: f64) -> f64 {
-        (t - self.start) * self.scale()
-    }
-    fn zoom(&mut self, u: f64, delta: i32) {
-        let anchor = self.absolute(u);
-        self.wheel += delta;
-        self.level = (self.level as i32 + self.wheel / 120).clamp(0, 8) as u8;
-        self.wheel %= 120;
-        self.start = (anchor - u / self.scale()).clamp(0., 1. - 1. / self.scale());
-    }
-    pub fn zoomed(&self) -> bool {
-        self.level != 0
-    }
-}
-
 pub fn double(last: Option<u32>, now: u32, system: u32) -> bool {
     last.is_some_and(|t| now.wrapping_sub(t) <= system.min(280))
 }
 impl App {
-    pub fn zoom_time(&mut self, delta: i32) {
-        if self.v.drag != Blank {
-            return;
-        }
-        let u = self.v.pointer_fraction(Seek);
-        if delta == 0 {
-            self.v.timeline = Range::default();
-            self.v.timeline.sync(self.session.generation);
-        } else {
-            self.v.timeline.zoom(u, delta);
-        }
-        self.session.notice = Some(format!(
-            "{}  ×{}    Ctrl+Shift+0",
-            locale::tr("时间线"),
-            self.v.timeline.scale()
-        ));
-        self.hide_preview();
-        self.refresh();
-    }
     pub fn magnet(&self, t: f64) -> f64 {
         let s = &self.session;
         let Some(tc) = s.st.timeline() else {
@@ -69,7 +13,7 @@ impl App {
         let Some((r, _)) = self.v.hits.iter().find(|(_, op)| *op == Seek) else {
             return t;
         };
-        let radius = s.st.dur * 8. / (r.2.max(1) as f64 * self.v.timeline.scale());
+        let radius = s.st.dur * 8. / r.2.max(1) as f64;
         let k = s.studio.cuts.partition_point(|x| *x < t);
         s.studio.cuts[k.saturating_sub(1)..(k + 1).min(s.studio.cuts.len())]
             .iter()
@@ -139,15 +83,13 @@ mod tests {
         assert!(!double(Some(0), 201, 200));
     }
     proptest::proptest! {
-    #[test] fn cursor_anchor(x in 0.0..1.,events in proptest::collection::vec(-360i32..360,1..80)){
-    let mut r=Range::default();
-    for d in events {
-    let a=r.absolute(x);
-    r.zoom(x,d);
-    if d>=0 {proptest::prop_assert!((r.absolute(x)-a).abs()<1e-9);}
-    proptest::prop_assert!((r.relative(r.absolute(x))-x).abs()<1e-9);
-    }
-    r.sync(2);proptest::prop_assert_eq!(r.absolute(x),x);
-    }
+        #[test]
+        fn entire_clip_remains_addressable(width in 1i32..8192, x in -8192i32..16384) {
+            let mut view = View::default();
+            view.hits.push((R(16, 10, width, 22), Seek));
+            view.mouse = (16 + x, 20);
+            let u = view.fraction(Seek);
+            proptest::prop_assert!((u * width as f64 - x.clamp(0, width) as f64).abs() < 1e-9);
+        }
     }
 }

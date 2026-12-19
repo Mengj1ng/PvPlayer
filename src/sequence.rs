@@ -7,7 +7,10 @@ use std::{
     fs,
     io::{BufWriter, Read, Write},
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
 };
 pub struct IndexJob {
     target: Option<PathBuf>,
@@ -421,6 +424,7 @@ rates! {
     "59.94" => 60000. / 1001., "60" => 60., "120" => 120.,
     "12" => 12., "15" => 15., "47.952" => 48000. / 1001., "119.88" => 120000. / 1001.,
 }
+pub const DEFAULT_RATE: usize = 8; // 60 fps, distinct from 60000/1001.
 // Columns from OCIO 2.6 cg-config-v4.0.0_aces-v2.0_ocio-v2.5.
 // Scene-linear to linear Rec.709, including the D60 to D65 adaptation.
 // No display rendering transform or clamp is involved at this stage.
@@ -528,6 +532,18 @@ impl Drop for Sequence {
 fn build(file: PathBuf, c: prefs::Prefs) -> Result<Sequence, String> {
     build_mode(file, c, 0)
 }
+
+fn index_path(timestamp: u128, rate: usize, ext: &str) -> PathBuf {
+    // Several workers can start in one Windows clock tick. Keep rate and
+    // extension last, since the preview decoder reads them from the suffix.
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    std::env::temp_dir().join(format!(
+        "PvSeq-{}-{timestamp}-{}-{rate}-{ext}.pvframes",
+        std::process::id(),
+        SERIAL.fetch_add(1, Ordering::Relaxed),
+    ))
+}
+
 fn build_mode(file: PathBuf, c: prefs::Prefs, mode: u8) -> Result<Sequence, String> {
     let forced = mode >= 2;
     let file = std::path::absolute(file).map_err(|e| e.to_string())?;
@@ -619,16 +635,14 @@ fn build_mode(file: PathBuf, c: prefs::Prefs, mode: u8) -> Result<Sequence, Stri
     } else {
         [96, 256, 512, 1024][c[prefs::img_cache]]
     };
-    let tmp = std::env::temp_dir().join(format!(
-        "PvSeq-{}-{}-{}-{}.pvframes",
-        std::process::id(),
+    let tmp = index_path(
         std::time::UNIX_EPOCH
             .elapsed()
             .unwrap_or_default()
             .as_nanos(),
         c[prefs::img_rate],
-        ext
-    ));
+        &ext,
+    );
     let layers::ExrSource {
         layers,
         gray_float,
@@ -1144,6 +1158,19 @@ impl Session {
 mod tests {
     use super::*;
     #[test]
+    fn simultaneous_sequence_indexes_do_not_share_preview_files() {
+        let paths: std::collections::HashSet<_> = (0..64)
+            .map(|_| index_path(1234, DEFAULT_RATE, "exr"))
+            .collect();
+        assert_eq!(paths.len(), 64);
+        assert!(
+            paths
+                .iter()
+                .all(|path| path.to_string_lossy().ends_with("-8-exr.pvframes"))
+        );
+    }
+
+    #[test]
     fn explicit_sequence_frame_survives_rate_changes_and_new_renders() {
         let dir = std::env::temp_dir().join(format!("pv-resume-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -1163,9 +1190,10 @@ mod tests {
         assert!(seq.explicit_frame);
         let seconds = 1. / seq.fps;
         drop(seq);
-        cfg[prefs::img_rate] = RATES.iter().position(|fps| *fps == 48.).unwrap();
+        // At 24 fps the previous 60 fps timestamp rounds back to frame 0.
+        cfg[prefs::img_rate] = RATES.iter().position(|fps| *fps == 24.).unwrap();
         let mut seq = build(files[0].clone(), cfg).unwrap();
-        assert_ne!(seq.index(seconds), 1);
+        assert_eq!(seq.index(seconds), 0);
         assert_eq!(seq.restore_frame(r, None), 1);
         assert_eq!(seq.restore_frame(r, Some(&files[0])), 0);
         r.frame = usize::MAX;
@@ -1282,7 +1310,9 @@ mod tests {
         let path = seq.path.clone();
         assert_eq!(seq.files, [first.clone(), first.clone(), last.clone()]);
         assert_eq!(seq.gaps, 1);
-        assert_eq!(seq.source(1. / 24.), first);
+        assert_eq!(seq.fps, 60.);
+        assert_eq!(seq.source(1. / seq.fps), first);
+        assert_eq!(seq.source(2. / seq.fps), last);
         drop(seq);
         assert!(!path.exists());
         cfg[prefs::img_gap] = 1;

@@ -190,7 +190,6 @@ pub struct View {
     pub hide_ink: bool,
     pub topbar: bool,
     pub bottom: bool,
-    pub timeline: crate::timeline::Range,
     pub suppress_thumb: bool,
     pub deck: i32,
     pub still: bool,
@@ -417,14 +416,6 @@ impl View {
             .map_or(Blank, |p| p.1)
     }
     pub fn fraction(&self, a: Action) -> f64 {
-        let u = self.pointer_fraction(a);
-        if a == Seek {
-            self.timeline.absolute(u)
-        } else {
-            u
-        }
-    }
-    pub fn pointer_fraction(&self, a: Action) -> f64 {
         self.hits
             .iter()
             .find(|(_, op)| *op == a)
@@ -1451,7 +1442,7 @@ impl View {
             t.time()
         };
         let pct = if t.dur > 0. {
-            self.timeline.relative(time / t.dur).clamp(0., 1.)
+            (time / t.dur).clamp(0., 1.)
         } else {
             0.
         };
@@ -1468,24 +1459,14 @@ impl View {
             let width = s.strip.colors.len() as i32;
             c.pill(R(pad, y - 17, len, 9), c.p.track);
             if width > 0 {
-                let lo = (self.timeline.absolute(0.) * width as f64).floor() as usize;
-                let hi = ((self.timeline.absolute(1.) * width as f64).ceil() as usize)
-                    .min(width as usize);
-                c.clipped_bitmap(
-                    R(pad, y - 17, len, 9),
-                    (hi - lo) as i32,
-                    &s.strip.raster[lo * 4..hi * 4],
-                );
+                c.clipped_bitmap(R(pad, y - 17, len, 9), width, &s.strip.raster);
                 if s.strip.busy() {
                     c.rect(
                         R(
                             pad,
                             y - 19,
-                            (len as f64
-                                * self
-                                    .timeline
-                                    .relative(s.strip.done as f64 / width as f64)
-                                    .clamp(0., 1.)) as i32,
+                            (len as f64 * (s.strip.done as f64 / width as f64).clamp(0., 1.))
+                                as i32,
                             1,
                         ),
                         c.p.mint,
@@ -1500,19 +1481,12 @@ impl View {
                 if tc.seconds(note.frame) > t.dur {
                     continue;
                 }
-                let start = self.timeline.relative(tc.seconds(note.frame) / t.dur);
-                let end = self.timeline.relative(tc.seconds(note.end) / t.dur);
-                if end < 0. || start > 1. {
-                    continue;
-                }
-                let x = pad + (start.max(0.) * len as f64).round() as i32;
+                let x = pad + (tc.seconds(note.frame) / t.dur * len as f64).round() as i32;
                 let color = c.p.mint;
                 if note.end > note.frame {
-                    let end = pad + (end.min(1.) * len as f64).round() as i32;
+                    let end =
+                        pad + ((tc.seconds(note.end) / t.dur).min(1.) * len as f64).round() as i32;
                     c.rect(R(x, y + 10, (end - x).max(1), 2), color);
-                }
-                if start < 0. {
-                    continue;
                 }
                 c.round(R(x - 3, y + 7, 6, 10), 3, color);
                 let r = R(x - 6, y + 5, 12, 15);
@@ -1527,23 +1501,13 @@ impl View {
             let r = 10 + (pulse * 3.).round() as i32;
             c.circle(pad + dx, y, r, blend(c.p.bar, c.p.accent, pulse * 0.18));
         }
-        if self.timeline.zoomed() {
-            let lo = pad + (self.timeline.absolute(0.) * len as f64) as i32;
-            let hi = pad + (self.timeline.absolute(1.) * len as f64) as i32;
-            c.rect(R(lo, y - 21, (hi - lo).max(2), 2), c.p.accent);
-        }
         if seekable && seek_area.hit(self.mouse) {
             c.rect(R(self.mouse.0 - 1, y - 6, 2, 12), c.p.ink);
         }
         for p in [t.a, t.b].into_iter().flatten() {
-            if t.dur > 0. && (0.0..=1.).contains(&self.timeline.relative(p / t.dur)) {
+            if t.dur > 0. && (0.0..=t.dur).contains(&p) {
                 c.rect(
-                    R(
-                        pad + (self.timeline.relative(p / t.dur) * len as f64) as i32,
-                        y - 5,
-                        2,
-                        10,
-                    ),
+                    R(pad + (p / t.dur * len as f64) as i32, y - 5, 2, 10),
                     c.p.mint,
                 )
             }
