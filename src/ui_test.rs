@@ -3441,6 +3441,95 @@ fn resident_releases_sequence_directory() {
 }
 
 #[test]
+#[ignore = "requires Win32, libmpv and MP4/MOV fixtures"]
+fn resident_releases_video_files() {
+    use std::fs;
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = std::env::temp_dir().join(format!("pv-video-move-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let source = root.join("视频素材");
+    fs::create_dir(&source).unwrap();
+    let moved = root.join("移走");
+    let mut clips = vec!["h264-aac.mp4", "alpha-4444.mov", "h264.mov"];
+    if std::env::var_os("PV_MOVE_4K").is_some() {
+        clips.extend(["scrub60.mp4", "4k-base.mov", "4k-alpha-base.mov"]);
+    }
+    for (i, clip) in clips.iter().enumerate() {
+        let samples = if i < 3 { "samples" } else { "samples/stress" };
+        fs::copy(PathBuf::from(samples).join(clip), source.join(clip)).unwrap();
+    }
+    let release = |clip: &str, action: &str| {
+        let start = Instant::now();
+        let file = source.join(clip);
+        let dest = root.join(clip);
+        loop {
+            let result = fs::File::options()
+                .read(true)
+                .share_mode(0)
+                .open(&file)
+                .map(drop)
+                .and_then(|_| fs::rename(&file, &dest));
+            match result {
+                Ok(()) => break,
+                Err(e) if start.elapsed() >= Duration::from_secs(1) => {
+                    panic!("{clip} still locked after {action}: {e}");
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        eprintln!("{clip} {action}: moved after {:?}", start.elapsed());
+        fs::rename(&dest, file).unwrap();
+    };
+    hidden_control_probe(|app| {
+        let mut cfg = prefs::Prefs::default();
+        cfg[prefs::warm] = 2;
+        cfg[prefs::pause] = 1;
+        cfg[prefs::strip] = 1;
+        app.apply_prefs(cfg, false);
+        app.session.volume(0.);
+        let play = |app: &mut App, clip: &str| {
+            app.session.open(vec![source.join(clip)]);
+            wait_for(app, |a| {
+                a.session.ready && a.session.settled() && a.session.st.pause && a.session.st.w > 0
+            });
+            app.session.toggle();
+            wait_for(app, |a| !a.session.st.pause && a.session.st.pos >= 0.15);
+        };
+        for &clip in &clips {
+            for pause in [false, true] {
+                app.wake_window();
+                play(app, clip);
+                if pause {
+                    app.session.toggle();
+                    wait_for(app, |a| a.session.st.pause);
+                }
+                app.close_window();
+                assert!(app.life.idle.is_some());
+                release(
+                    clip,
+                    if pause {
+                        "paused close"
+                    } else {
+                        "playing close"
+                    },
+                );
+                fs::rename(&source, &moved).unwrap();
+                fs::rename(&moved, &source).unwrap();
+            }
+        }
+        app.wake_window();
+        play(app, clips[0]);
+        for i in 0..clips.len() {
+            play(app, clips[(i + 1) % clips.len()]);
+            release(clips[i], "switch");
+        }
+        app.close_window();
+        release(clips[0], "final close");
+    });
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 #[ignore = "requires hidden Win32, bundled libmpv and the 60 fps MP4 fixture"]
 fn live_video_rate_follows_play_and_seek() {
     hidden_control_probe(|app| {
