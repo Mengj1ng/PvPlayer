@@ -11,4 +11,6 @@ Windows 会保留进程工作目录的句柄。旧版从素材目录启动时，
 
 在项目根目录运行 `cargo test --bin pvplayer resident_releases_sequence_directory -- --ignored --nocapture`。该项需要 Windows、libmpv 和本地 sequence 样片。在独立进程里使用临时副本，覆盖播放 PNG 后关窗、从托盘唤醒播放 EXR 后关窗，以及索引期间立即关窗。每次均在进程继续运行时检查各帧能否独占打开、整目录能否移走及移回。
 
+视频回归测试覆盖 H.264 MP4、H.264 MOV、4K HEVC MOV 和带透明通道的 ProRes MOV。播放中关窗、暂停后关窗和切换素材后，均能移走原文件。运行 `cargo test --bin pvplayer resident_releases_video_files -- --ignored --nocapture` 可复测。准备好压力测试样片后，将环境变量 `PV_MOVE_4K` 设为 `1` 即可加入 1080p 和 4K 样片。
+
 </details>
