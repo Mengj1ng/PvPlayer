@@ -12,9 +12,36 @@ use std::{
         mpsc,
     },
 };
+// Dropping a receiver alone discards only the result. Stop enumerating as
+// soon as the request is retired, even in a very large render directory.
+pub(crate) struct DirectoryScan<T> {
+    result: mpsc::Receiver<T>,
+    cancel: Arc<AtomicBool>,
+}
+impl<T: Send + 'static> DirectoryScan<T> {
+    pub(crate) fn start(work: impl FnOnce(&AtomicBool) -> T + Send + 'static) -> Self {
+        let (tx, result) = mpsc::sync_channel(1);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = cancel.clone();
+        std::thread::spawn(move || {
+            if !stop.load(Ordering::Acquire) {
+                let _ = tx.send(work(&stop));
+            }
+        });
+        Self { result, cancel }
+    }
+    pub(crate) fn try_recv(&self) -> Result<T, mpsc::TryRecvError> {
+        self.result.try_recv()
+    }
+}
+impl<T> Drop for DirectoryScan<T> {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+}
 pub struct IndexJob {
     target: Option<PathBuf>,
-    result: mpsc::Receiver<Result<Sequence, String>>,
+    result: DirectoryScan<Result<Sequence, String>>,
     resume: Option<Resume>,
 }
 #[derive(Clone, Copy)]
@@ -27,12 +54,15 @@ pub fn image(path: &Path) -> bool {
     pvplayer::app::media_ext::is_sequence_image(path)
 }
 
-pub fn snapshot(file: &Path, mode: u8) -> Option<u64> {
+pub fn snapshot(file: &Path, mode: u8, stop: &AtomicBool) -> Option<u64> {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut h = DefaultHasher::new();
     let mut paths = Vec::new();
     if let Some((key, n)) = split_mode(file, mode >= 2) {
         for entry in fs::read_dir(&key.dir).ok()?.flatten() {
+            if stop.load(Ordering::Acquire) {
+                return None;
+            }
             let path = entry.path();
             if let Some((k, i)) = split_mode(&path, mode >= 2)
                 && key == k
@@ -69,7 +99,7 @@ pub fn snapshot(file: &Path, mode: u8) -> Option<u64> {
 // A folder snapshot belongs to a single browsing session. Keep it separate
 // from the playlist so opening one photo doesn't enqueue a whole image cache.
 pub struct PhotoFolder {
-    scan: mpsc::Receiver<std::io::Result<PlayQueue>>,
+    scan: DirectoryScan<std::io::Result<PlayQueue>>,
     files: Option<PlayQueue>,
     delta: isize,
     last: isize,
@@ -77,13 +107,15 @@ pub struct PhotoFolder {
     created: Instant,
 }
 impl PhotoFolder {
-    fn index(file: &Path) -> std::io::Result<PlayQueue> {
+    fn index(file: &Path, stop: &AtomicBool) -> std::io::Result<PlayQueue> {
         let dir = file.parent().ok_or(std::io::ErrorKind::NotFound)?;
-        let paths = fs::read_dir(dir)?.filter_map(|e| {
-            let entry = e.ok()?;
-            let path = entry.path();
-            (image(&path) && entry.file_type().ok()?.is_file()).then_some(path)
-        });
+        let paths = fs::read_dir(dir)?
+            .take_while(|_| !stop.load(Ordering::Acquire))
+            .filter_map(|e| {
+                let entry = e.ok()?;
+                let path = entry.path();
+                (image(&path) && entry.file_type().ok()?.is_file()).then_some(path)
+            });
         let mut q = PlayQueue::from_paths(paths);
         let i = q
             .items()
@@ -94,10 +126,7 @@ impl PhotoFolder {
         Ok(q)
     }
     pub fn new(file: PathBuf) -> Self {
-        let (tx, scan) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(Self::index(&file));
-        });
+        let scan = DirectoryScan::start(move |stop| Self::index(&file, stop));
         Self {
             scan,
             files: None,
@@ -544,7 +573,16 @@ fn index_path(timestamp: u128, rate: usize, ext: &str) -> PathBuf {
     ))
 }
 
+#[cfg(test)]
 fn build_mode(file: PathBuf, c: prefs::Prefs, mode: u8) -> Result<Sequence, String> {
+    build_index(file, c, mode, &AtomicBool::new(false))
+}
+fn build_index(
+    file: PathBuf,
+    c: prefs::Prefs,
+    mode: u8,
+    stop: &AtomicBool,
+) -> Result<Sequence, String> {
     let forced = mode >= 2;
     let file = std::path::absolute(file).map_err(|e| e.to_string())?;
     let ext = file
@@ -561,6 +599,9 @@ fn build_mode(file: PathBuf, c: prefs::Prefs, mode: u8) -> Result<Sequence, Stri
         // A single numbered picture must remain viewable even without permission
         // to enumerate the directory. Avoid scanning for common cache names.
         for e in fs::read_dir(&key.dir).into_iter().flatten().flatten() {
+            if stop.load(Ordering::Acquire) {
+                return Err("已取消序列索引".into());
+            }
             let p = e.path();
             if let Some((k, i)) = split_mode(&p, forced)
                 && k == key
@@ -573,6 +614,9 @@ fn build_mode(file: PathBuf, c: prefs::Prefs, mode: u8) -> Result<Sequence, Stri
             }
         }
         let sorted: Vec<_> = entries.keys().map(|&i| (i, 0)).collect();
+        if stop.load(Ordering::Acquire) {
+            return Err("已取消序列索引".into());
+        }
         let mut range = n..=n;
         key.runs(&sorted, |run| {
             let candidate = run[0].0..=run.last().unwrap().0;
@@ -643,6 +687,9 @@ fn build_mode(file: PathBuf, c: prefs::Prefs, mode: u8) -> Result<Sequence, Stri
         c[prefs::img_rate],
         &ext,
     );
+    if stop.load(Ordering::Acquire) {
+        return Err("已取消序列索引".into());
+    }
     let layers::ExrSource {
         layers,
         gray_float,
@@ -700,6 +747,9 @@ fn build_mode(file: PathBuf, c: prefs::Prefs, mode: u8) -> Result<Sequence, Stri
     }
     let mut out = BufWriter::new(handle);
     for p in &seq.files {
+        if stop.load(Ordering::Acquire) {
+            return Err("已取消序列索引".into());
+        }
         let name = p.to_str().ok_or("序列路径无法转换为 UTF-8")?;
         if name.len() > 510 || name.contains(['\r', '\n']) {
             return Err("序列单帧路径过长或含换行".into());
@@ -710,12 +760,8 @@ fn build_mode(file: PathBuf, c: prefs::Prefs, mode: u8) -> Result<Sequence, Stri
     Ok(seq)
 }
 pub fn scan(file: PathBuf, c: prefs::Prefs, mode: u8) -> IndexJob {
-    let (tx, rx) = mpsc::sync_channel(1);
-    std::thread::spawn(move || {
-        let _ = tx.send(build_mode(file, c, mode));
-    });
     IndexJob {
-        result: rx,
+        result: DirectoryScan::start(move |stop| build_index(file, c, mode, stop)),
         resume: None,
         target: None,
     }
@@ -1168,6 +1214,22 @@ mod tests {
                 .iter()
                 .all(|path| path.to_string_lossy().ends_with("-8-exr.pvframes"))
         );
+    }
+
+    #[test]
+    fn retiring_a_directory_scan_cancels_in_flight_work() {
+        let (started, ready) = mpsc::channel();
+        let (resume, wait) = mpsc::channel();
+        let (done, finished) = mpsc::channel();
+        let job = DirectoryScan::start(move |stop| {
+            started.send(()).unwrap();
+            wait.recv().unwrap();
+            done.send(stop.load(Ordering::Acquire)).unwrap();
+        });
+        ready.recv_timeout(Duration::from_secs(2)).unwrap();
+        drop(job);
+        resume.send(()).unwrap();
+        assert!(finished.recv_timeout(Duration::from_secs(2)).unwrap());
     }
 
     #[test]

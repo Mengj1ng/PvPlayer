@@ -3342,6 +3342,105 @@ fn hidden_control_probe<T>(probe: impl FnOnce(&mut App) -> T) -> T {
 }
 
 #[test]
+#[ignore = "requires Win32, libmpv and the PNG/EXR fixtures"]
+fn resident_releases_sequence_directory() {
+    use std::fs;
+    use std::os::windows::fs::OpenOptionsExt;
+    // Use a separate process so changing the working directory cannot race
+    // other tests. Only move disposable copies in our own temporary folder.
+    if let Some(root) = std::env::var_os("PV_TRAY_SEQUENCE_TEST") {
+        let root = PathBuf::from(root);
+        let dir = root.join("序列素材");
+        assert_eq!(std::env::current_dir().unwrap(), dir);
+        let frame = "shot.1001.png";
+        let startup = launch_files(std::iter::once(frame.into()));
+        assert_eq!(startup, [dir.join(frame)]);
+        hidden_control_probe(|app| {
+            let mut cfg = prefs::Prefs::default();
+            cfg[prefs::warm] = 2;
+            cfg[prefs::pause] = 1;
+            cfg[prefs::strip] = 0;
+            cfg[prefs::img_detect] = 1;
+            app.apply_prefs(cfg, false);
+            let moved = root.join("已移动");
+            for (n, ext) in ["png", "exr", "png"].into_iter().enumerate() {
+                if n == 0 {
+                    app.session.open(startup.clone());
+                } else {
+                    app.wake_window();
+                    app.session.open(vec![dir.join(format!("shot.1001.{ext}"))]);
+                }
+                if n == 2 {
+                    assert!(app.session.scan.is_some());
+                } else {
+                    wait_for(app, |a| {
+                        a.session.ready && a.session.settled() && a.session.st.w > 0
+                    });
+                    assert_eq!(app.session.seq.as_ref().unwrap().files.len(), 12);
+                    app.session.toggle();
+                    wait_for(app, |a| a.session.st.pos > 0.);
+                }
+                app.close_window();
+                assert!(app.life.idle.is_some());
+                assert!(!app.session.ready && app.session.seq.is_none());
+                assert!(app.session.scan.is_none() && app.creator.scan.is_none());
+                let start = Instant::now();
+                loop {
+                    let result = (1001..=1012)
+                        .try_for_each(|i| {
+                            fs::File::options()
+                                .read(true)
+                                .share_mode(0)
+                                .open(dir.join(format!("shot.{i}.{ext}")))
+                                .map(drop)
+                        })
+                        .map_err(|e| format!("exclusive frame open: {e}"))
+                        .and_then(|_| {
+                            fs::rename(&dir, &moved).map_err(|e| format!("folder move: {e}"))
+                        });
+                    match result {
+                        Ok(()) => break,
+                        Err(e) if start.elapsed() >= Duration::from_secs(1) => {
+                            panic!("tray still locks {ext} after {:?}: {e}", start.elapsed());
+                        }
+                        Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                    }
+                }
+                eprintln!("{ext} movable after {:?} in tray", start.elapsed());
+                fs::rename(&moved, &dir).unwrap();
+            }
+        });
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("pv-tray-test-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let dir = root.join("序列素材");
+    fs::create_dir(&dir).unwrap();
+    for (kind, ext) in [("png16", "png"), ("half", "exr")] {
+        for i in 1001..=1012 {
+            fs::copy(
+                format!("samples/sequence/渲染, shot.{kind}.{i}.{ext}"),
+                dir.join(format!("shot.{i}.{ext}")),
+            )
+            .unwrap();
+        }
+    }
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "ui_test::resident_releases_sequence_directory",
+            "--ignored",
+            "--nocapture",
+        ])
+        .current_dir(&dir)
+        .env("PV_TRAY_SEQUENCE_TEST", &root)
+        .status()
+        .unwrap();
+    fs::remove_dir_all(root).unwrap();
+    assert!(status.success());
+}
+
+#[test]
 #[ignore = "requires hidden Win32, bundled libmpv and the 60 fps MP4 fixture"]
 fn live_video_rate_follows_play_and_seek() {
     hidden_control_probe(|app| {

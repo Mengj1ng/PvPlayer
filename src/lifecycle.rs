@@ -218,6 +218,7 @@ impl App {
             self.session.m.set("force-window", &Value::Str("no".into()));
         }
         self.session.stop();
+        self.creator.scan = None;
         self.session.delta = None;
         self.session.delta_at = None;
         self.session.monitor.probe = None;

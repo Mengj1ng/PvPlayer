@@ -3104,6 +3104,21 @@ fn app_icon(instance: HINSTANCE, metric: i32) -> HICON {
         )
     }
 }
+fn launch_files(args: impl Iterator<Item = OsString>) -> Vec<PathBuf> {
+    // Explorer can start us in the sequence folder. Windows holds that
+    // directory open even after mpv stops, including while we live in the tray.
+    // Resolve all relative arguments first, before starting any workers.
+    let files = args
+        .map(PathBuf::from)
+        .filter_map(|p| std::path::absolute(p).ok())
+        .collect();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let _ = std::env::set_current_dir(dir);
+    }
+    files
+}
 fn run(verify_startup: bool) -> Result<(), String> {
     unsafe {
         let mut args = std::env::args_os().skip(1).peekable();
@@ -3119,10 +3134,7 @@ fn run(verify_startup: bool) -> Result<(), String> {
         // Test and portable launches can opt out of an older tray instance.
         let preview = !background && args.next_if(|v| v == "--preview").is_some();
         let independent = preview || !background && args.next_if(|v| v == "--new-window").is_some();
-        let files: Vec<_> = args
-            .map(PathBuf::from)
-            .filter_map(|p| std::path::absolute(p).ok())
-            .collect();
+        let files = launch_files(args);
         if !verify_startup
             && !background
             && !independent

@@ -53,7 +53,7 @@ pub struct Workspace {
     pub peek: Option<Mode>,
     pub diff: u8,
     last: Option<Instant>,
-    scan: Option<mpsc::Receiver<Option<u64>>>,
+    pub(crate) scan: Option<sequence::DirectoryScan<Option<u64>>>,
     seen: Option<u64>,
     candidate: Option<u64>,
     pub refs: Vec<Entry>,
@@ -350,6 +350,7 @@ impl App {
             || s.notes.dirty()
             || unsafe { IsIconic(self.win) != 0 }
         {
+            w.scan = None;
             return false;
         }
         if let Some(rx) = w.scan.take() {
@@ -370,13 +371,11 @@ impl App {
             && let Some(path) = s.queue.current()
         {
             let file = path.to_owned();
-            let (tx, rx) = mpsc::channel();
-            w.scan = Some(rx);
             w.last = Some(Instant::now());
             let mode = s.image_mode;
-            std::thread::spawn(move || {
-                let _ = tx.send(sequence::snapshot(&file, mode));
-            });
+            w.scan = Some(sequence::DirectoryScan::start(move |stop| {
+                sequence::snapshot(&file, mode, stop)
+            }));
         }
         false
     }
