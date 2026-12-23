@@ -200,6 +200,9 @@ impl App {
         self.qc = Default::default();
         self.search = Default::default();
         self.v.query.clear();
+        self.v.review.job = None;
+        self.v.review.drag = None;
+        self.v.review.only = false;
         self.v.matches = vec![];
         self.v.marquee = None;
         self.pan = Default::default();
@@ -267,6 +270,7 @@ impl App {
         if self.life.idle.is_none()
             || !self.life.cooled
             || self.v.report.is_some()
+            || self.v.review.job.is_some()
             || Arc::strong_count(&self.jobs.0) != 1
         {
             return false;

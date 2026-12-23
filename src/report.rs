@@ -437,12 +437,10 @@ impl Report {
         let title = escape(&self.title);
         write!(
             out,
-            r##"<!doctype html><html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"><title>{title} · PvPlayer</title><style>{}</style></head><body>
-<header><div><svg viewBox="0 0 32 32"><rect width="32" height="32" rx="10" fill="#113e76"/><path d="M12 8L24 16L12 24Z" fill="white" stroke="white" stroke-linejoin="round" stroke-width="2"/></svg><b>PvPlayer</b><small>{}</small></div>
-<h1>{title}</h1><div class="meta"><span>{:.3} fps</span><span>{} {total}</span></div></header>
+            r##"<!doctype html><html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"><title>{title}</title><style>{}</style></head><body>
+<header><h1>{title}</h1><div class="meta"><span>{:.3} fps</span><span>{} {total}</span></div></header>
 <nav><label><input id="raw" type="checkbox">{}</label><span>{}</span><span>Ctrl + P &nbsp;·&nbsp; {}</span></nav><main>"##,
             include_str!("review.css"),
-            tr("审片报告"),
             self.fps,
             tr("批注"),
             tr("隐藏标记"),
@@ -516,7 +514,7 @@ impl Report {
         }
         write!(
             out,
-            "</main><footer><b>PvPlayer</b><small>{}</small></footer></body></html>",
+            "</main><footer><small>{}</small></footer></body></html>",
             tr("区间显示起始帧 · 截图仅供定位")
         )?;
         Ok(missing)

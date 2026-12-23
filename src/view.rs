@@ -80,7 +80,8 @@ pub enum Action {
     AddNote,
     NoteAt(u64),
     DeleteNotes,
-    SaveNotes,
+    ReviewOp(crate::review::Op),
+    Lane,
     SaveReport,
     ColorStrip,
     ClearCache,
@@ -186,6 +187,7 @@ impl Marquee {
 }
 #[derive(Default)]
 pub struct View {
+    pub review: crate::review::State,
     pub edit_note: Option<u64>,
     pub search_active: bool,
     pub(crate) marquee: Option<Marquee>,
@@ -353,7 +355,7 @@ impl View {
         if self.still && self.input.is_none() {
             56
         } else {
-            84 + self.deck
+            84 + self.deck + self.review.height
         }
     }
     fn offset(&self) -> i32 {
@@ -1094,6 +1096,7 @@ impl View {
             || self.still
             || self.panel != Panel::None
             || self.deck != 0
+            || self.review.height != 0
             || self.full
             || self.frameless
             || self.hidden
@@ -1174,7 +1177,7 @@ impl View {
             return;
         }
         if self.deck > 0 {
-            s.studio.paint(self, c, s, h - 84);
+            s.studio.paint(self, c, s, h - 84 - self.review.height);
         }
         c.rect(R(0, h - 84, w, 84), c.p.bar);
         if let Some((label, in_picture)) = &self.input {
@@ -1228,25 +1231,11 @@ impl View {
                 }
             }
         }
-        if t.dur > 0.
-            && let Some(tc) = t.timeline()
-        {
-            for note in &s.notes.items {
-                if tc.seconds(note.frame) > t.dur {
-                    continue;
-                }
-                let x = pad + (tc.seconds(note.frame) / t.dur * len as f64).round() as i32;
-                let color = c.p.mint;
-                if note.end > note.frame {
-                    let end =
-                        pad + ((tc.seconds(note.end) / t.dur).min(1.) * len as f64).round() as i32;
-                    c.rect(R(x, y + 10, (end - x).max(1), 2), color);
-                }
-                c.round(R(x - 3, y + 7, 6, 10), 3, color);
-                let r = R(x - 6, y + 5, 12, 15);
-                self.hits.push((r, Marker(note.frame)));
-            }
-        }
+        self.paint_markers(
+            c,
+            s,
+            R(pad, h - 84 - self.review.height, len, self.review.height),
+        );
         let half = 2 + (self.seek_hover * 2.).round() as i32;
         c.pill(R(pad, y - half, len, 2 * half), c.p.track);
         c.pill(R(pad, y - half, dx, 2 * half), c.p.accent);
@@ -1523,6 +1512,13 @@ impl View {
             return None;
         }
         let tip = match self.hit() {
+            Pen(tool) => tool.title(),
+            AddNote => "帧批注  N",
+            NoteRange => "标记区间  Shift+N",
+            StepNote(false) => "上一条批注",
+            StepNote(true) => "下一条批注",
+            ShowInk if self.hide_ink => "显示标注",
+            ShowInk => "隐藏标注",
             History(false) => "撤销上一次批注操作  Ctrl+Z",
             History(true) => "恢复刚撤销的操作  Ctrl+Shift+Z",
             WriteNotes => "保存当前批注  Ctrl+S",
@@ -1670,12 +1666,38 @@ impl View {
     }
     pub fn editor_box(&self, s: &Session) -> Option<R> {
         let grid = self.review_grid();
-        let index = self.editing_row(s)?;
-        let count = s.notes.items.len()
-            + usize::from(s.notes.items.get(index).map(|n| n.frame) != self.edit_note);
-        let offset = grid.reveal(self.note_offset.min(count.saturating_sub(grid.rows)), index);
-        let R(x, y, w, _) = grid.row(index.saturating_sub(offset));
-        Some(R(x + 12, y + 31, w - 24, 24))
+        self.editing_row(s)?;
+        let R(x, y, w, _) = grid.row(0);
+        let offset = self.review.edit_top.max(0);
+        let max = (grid.end() - y - offset - 40).clamp(24, grid.edit_height());
+        Some(R(
+            x + 12,
+            y + offset + 31,
+            w - 24,
+            (self.review.edit_lines * 22 + 2).clamp(24, max),
+        ))
+    }
+    pub fn anchor_editor(&mut self, frame: u64) {
+        let grid = self.review_grid();
+        self.review.edit_top = self
+            .hits
+            .iter()
+            .find(|(_, a)| *a == NoteRow(frame))
+            .map_or(0, |(r, _)| (r.1 - grid.row(0).1).max(0));
+    }
+    pub fn fit_editor(&mut self, lines: i32) -> bool {
+        let grid = self.review_grid();
+        let old = (self.review.edit_lines, self.review.edit_top);
+        self.review.edit_lines = lines.clamp(1, 4);
+        if grid.row(0).1
+            + self.review.edit_top
+            + (lines * 22 + 2).clamp(24, grid.edit_height())
+            + 40
+            > grid.end()
+        {
+            self.review.edit_top = 0;
+        }
+        old != (self.review.edit_lines, self.review.edit_top)
     }
     fn review_panel(&mut self, c: &Canvas, s: &Session, R(x, y, w, h): R) {
         let book = &s.notes;
@@ -1695,65 +1717,133 @@ impl View {
                 (AddNote, "帧批注", false),
                 (NoteRange, &span, book.start.is_some()),
             ];
-            let bw = (w - 20) / 2;
+            let bw = (w - 22) / 2;
             for (i, (action, title, active)) in cells.into_iter().enumerate() {
-                let r = R(x + 8 + i as i32 * (bw + 4), y, bw, 28);
-                c.round(r, 5, c.p.layer);
-                let col = if timeline.is_some() {
+                let r = R(
+                    x + 8 + i as i32 * (bw + 6),
+                    y,
+                    bw,
+                    if grid.header >= 156 { 32 } else { 28 },
+                );
+                c.round(r, 6, c.p.layer);
+                let fg = if timeline.is_some() {
                     self.button(c, r, action, active)
                 } else {
                     c.p.faint
                 };
-                c.text(r, title, 12, col, true);
+                let text = crate::locale::tr(title);
+                let len = c.text_width(&text, 13, false);
+                let space = if len + 36 <= bw { 22 } else { 0 };
+                let (cx, cy) = r.mid();
+                if space > 0 {
+                    let cx = cx - (len + space) / 2 + 7;
+                    if i == 0 {
+                        c.stroke(&[(cx - 5, cy), (cx + 5, cy)], 1.9, fg);
+                        c.stroke(&[(cx, cy - 5), (cx, cy + 5)], 1.9, fg);
+                    } else {
+                        c.stroke(&[(cx - 6, cy - 5), (cx - 6, cy + 5)], 1.9, fg);
+                        c.stroke(&[(cx + 6, cy - 5), (cx + 6, cy + 5)], 1.9, fg);
+                        c.stroke(&[(cx - 3, cy), (cx + 3, cy)], 1.9, fg);
+                    }
+                }
+                c.raw_text(R(r.0 + space, r.1, r.2 - space, r.3), &text, 13, fg, true);
             }
         }
         if grid.header >= 64 {
-            let y = if grid.header >= 132 {
-                let col = (w - 16) / 6;
-                for (i, (tool, label)) in crate::ink::Tool::ALL.into_iter().enumerate() {
-                    let r = R(x + 8 + col * i as i32, y + 35, col - 1, 28);
-                    let active = self.pen == tool;
+            if grid.header >= 132 {
+                let roomy = grid.header >= 156;
+                let tools = R(
+                    x + 8,
+                    y + if roomy { 40 } else { 33 },
+                    w - 16,
+                    if roomy { 38 } else { 32 },
+                );
+                c.round(tools, 7, c.p.layer);
+                let span = tools.2 - 6;
+                for (i, (tool, _)) in crate::ink::Tool::ALL.into_iter().enumerate() {
+                    let i = i as i32;
+                    let l = span * i / 6;
+                    let r = R(
+                        tools.0 + 3 + l,
+                        tools.1 + 3,
+                        span * (i + 1) / 6 - l - 1,
+                        tools.3 - 6,
+                    );
                     let fg = if timeline.is_some() {
-                        self.button(c, r, Pen(tool), active)
+                        self.button(c, r, Pen(tool), self.pen == tool)
                     } else {
                         c.p.faint
                     };
-                    c.text(r, label, if col < 54 { 11 } else { 12 }, fg, true);
+                    c.note_icon(tool, r, fg);
                 }
-                let step = ((w - 160) / 5).clamp(16, 35);
+                let cy = tools.1 + tools.3 + if roomy { 22 } else { 17 };
+                let step = ((w - 108) / 5).clamp(23, 40);
                 for (i, &color) in crate::ink::COLORS.iter().enumerate() {
-                    let r = R(x + 9 + step * i as i32, y + 68, step, 24);
+                    let r = R(x + 8 + i as i32 * step, cy - 15, step, 30);
                     let (cx, cy) = r.mid();
-                    if timeline.is_some() {
-                        self.button(c, r, PenColor(i), false);
+                    let selected = i == self.ink;
+                    let on = timeline.is_some();
+                    if on {
+                        self.hits.push((r, PenColor(i)))
                     }
-                    c.circle(cx, cy, 8, if i == self.ink { c.p.ink } else { c.p.track });
-                    c.circle(cx, cy, 7, c.p.floor);
-                    let tint = if timeline.is_some() {
+                    let ink = if on {
                         color
                     } else {
                         blend(color, c.p.floor, 0.55)
                     };
-                    c.circle(cx, cy, if i == self.ink { 5 } else { 6 }, tint);
+                    let radius = if step >= 30 { 10 } else { 8 };
+                    if selected || on && r.hit(self.mouse) {
+                        c.circle(
+                            cx,
+                            cy,
+                            radius + 3,
+                            if selected { c.p.accent } else { c.p.faint },
+                        );
+                        c.circle(cx, cy, radius + 2, c.p.floor);
+                    } else if !c.p.dark && i == 4 {
+                        c.circle(cx, cy, radius + 1, c.p.track)
+                    }
+                    c.circle(cx, cy, radius, ink);
+                    if selected {
+                        c.glyph(
+                            icons::CHECK,
+                            cx,
+                            cy,
+                            13,
+                            if i == 3 && !c.p.dark {
+                                0xffffff
+                            } else {
+                                0x10151f
+                            },
+                        )
+                    }
                 }
-                for (i, label) in ["撤销", "恢复上一步"].into_iter().enumerate() {
-                    let r = if i == 0 {
-                        R(x + w - 152, y + 67, 60, 25)
+                let edge = x + w - 8;
+                c.rect(R(edge - 78, cy - 7, 1, 14), c.p.track);
+                for (i, redo) in [false, true].into_iter().enumerate() {
+                    let r = R(edge - 68 + i as i32 * 36, cy - 15, 32, 30);
+                    let fg = if book.can(redo) {
+                        self.button(c, r, History(redo), false)
                     } else {
-                        R(x + w - 88, y + 67, 80, 25)
+                        blend(c.p.faint, c.p.floor, 0.35)
                     };
-                    let fg = if book.can(i == 1) {
-                        self.button(c, r, History(i == 1), false)
-                    } else {
-                        c.p.faint
-                    };
-                    c.text(r, label, 12, fg, true);
+                    c.history_icon(redo, r, fg);
                 }
-                y + 68
-            } else {
-                y
-            };
-            let eye = R(x + w - 153, y + 34, 76, 24);
+            }
+            let cy = y + grid.header - if grid.header == 64 { 16 } else { 18 };
+            let label = crate::locale::tr("批注");
+            let len = c.text_width(&label, 13, false).min((w - 210).max(34));
+            c.raw_text(R(x + 12, cy - 12, len + 4, 24), &label, 13, c.p.ink, false);
+            let number = count.to_string();
+            let badge = R(
+                x + len + 20,
+                cy - 9,
+                (c.text_width(&number, 11, false) + 12).max(22),
+                18,
+            );
+            c.round(badge, 5, c.p.layer);
+            c.raw_text(badge, &number, 11, c.p.dim, true);
+            let eye = R(x + w - 164, cy - 13, 86, 26);
             let fg = self.button(c, eye, ShowInk, self.hide_ink);
             c.text(
                 eye,
@@ -1766,22 +1856,29 @@ impl View {
                 fg,
                 true,
             );
-            let stats = format!("{}   {count}", crate::locale::tr("批注"));
-            c.raw_text(R(x + 12, y + 34, w - 169, 24), &stats, 12, c.p.dim, false);
             for (i, next) in [false, true].into_iter().enumerate() {
-                let r = R(x + w - 74 + i as i32 * 34, y + 34, 30, 24);
-                let col = if count > 0 {
+                let r = R(x + w - 72 + i as i32 * 34, cy - 13, 30, 26);
+                let fg = if count > 0 {
                     self.button(c, r, StepNote(next), false)
                 } else {
                     c.p.faint
                 };
-                c.text(r, if next { "↓" } else { "↑" }, 14, col, true);
+                let (cx, cy) = r.mid();
+                let d = if next { 1 } else { -1 };
+                c.stroke(
+                    &[(cx - 4, cy - d * 2), (cx, cy + d * 2), (cx + 4, cy - d * 2)],
+                    1.8,
+                    fg,
+                );
             }
         }
         let rows = grid.rows;
-        self.note_offset = self.note_offset.min(len.saturating_sub(rows));
-        if let Some(index) = editing {
-            self.note_offset = grid.reveal(self.note_offset, index);
+        self.note_offset = self.note_offset.min(len.saturating_sub(1));
+        if let Some(index) = editing
+            && self.review.edit_top == 0
+        {
+            self.note_offset = index;
+            self.review.line = 0;
         }
         let Some(tc) = timeline else {
             let message = if s.ready {
@@ -1795,7 +1892,7 @@ impl View {
         let frame = tc.frame(s.st.time());
         if len == 0 && rows > 0 {
             c.text(
-                grid.row(0),
+                R(x + 8, grid.row(0).1, w - 16, grid.end() - grid.row(0).1),
                 "按 N 批注 · Ctrl 拖框标记",
                 TEXT,
                 c.p.dim,
@@ -1803,10 +1900,21 @@ impl View {
             );
         }
         let stamp = |f| tc.relative().format(tc.seconds(f));
-        for i in self.note_offset..(self.note_offset + rows).min(len) {
-            let r = grid.row(i - self.note_offset);
+        let mut top = grid.row(0).1;
+        let limit = grid.end();
+        self.review.more = false;
+        for i in self.note_offset..(self.note_offset + rows + 1).min(len) {
+            if top + 64 > limit {
+                break;
+            }
+            let mut r = grid.row(0);
+            r.1 = top;
             let active = editing == Some(i);
             if active {
+                let field = self.editor_box(s).unwrap();
+                r.1 = field.1 - 31;
+                r.3 = field.3 + 40;
+                top += r.3 + XS;
                 c.round(r, 6, c.p.active);
                 let f = self.edit_note.unwrap();
                 let hint = format!("#{}    {}", f, crate::locale::tr("Enter 保存 · Esc 取消"));
@@ -1817,12 +1925,30 @@ impl View {
                     c.p.accent,
                     false,
                 );
-                c.round(R(r.0 + SM, r.1 + 28, r.2 - LG, 30), 4, c.p.layer);
+                c.round(R(r.0 + SM, r.1 + 28, r.2 - LG, field.3 + 6), 4, c.p.layer);
                 continue;
             }
             let index = i - usize::from(extra && editing.is_some_and(|a| i > a));
             let n = &book.items[index];
             let current = (n.frame..=n.end).contains(&frame);
+            let width = r.2 - 44 - MD - SM;
+            let cap = ((limit - top - 40) / 22).max(1) as usize;
+            let first = i == self.note_offset;
+            let skip = if first { self.review.line } else { 0 };
+            let lines = wrap(n.summary(), width, skip + cap + 1, |t| {
+                c.text_width(t, TEXT, false)
+            });
+            if !first && lines.len() > cap {
+                break;
+            }
+            let start = skip.min(lines.len().saturating_sub(cap));
+            if first {
+                self.review.line = start;
+                self.review.more = lines.len() > start + cap;
+            }
+            let lines = &lines[start..(start + cap).min(lines.len())];
+            r.3 = (40 + 22 * lines.len() as i32).max(64);
+            top += r.3 + XS;
             let left = R(r.0, r.1, r.2 - 44, r.3);
             let over = left.hit(self.mouse);
             c.round(
@@ -1861,13 +1987,31 @@ impl View {
                 if current { c.p.accent } else { c.p.dim },
                 false,
             );
-            c.raw_text(
-                R(r.0 + MD, r.1 + 29, left.2 - LG, 26),
-                n.summary(),
-                TEXT,
-                c.p.ink,
-                false,
-            );
+            for (j, line) in lines.iter().enumerate() {
+                c.raw_text(
+                    R(r.0 + MD, r.1 + 30 + j as i32 * 22, width, 22),
+                    line,
+                    TEXT,
+                    c.p.ink,
+                    false,
+                );
+            }
+            if first && self.review.more {
+                c.text(
+                    R(right - 40, r.1 + r.3 - 25, 32, 20),
+                    "↓",
+                    12,
+                    c.p.dim,
+                    true,
+                );
+            }
+            if n.color > 0 {
+                c.round(
+                    R(r.0 + 3, r.1 + 9, 3, r.3 - 18),
+                    1,
+                    crate::ink::COLORS[n.color - 1],
+                );
+            }
             let edit = R(right - 44, r.1 + 3, 40, 28);
             let fg = self.button(c, edit, EditNote(n.frame), false);
             c.glyph(icons::EDIT, edit.mid().0, edit.mid().1, TEXT, fg);
@@ -1891,7 +2035,11 @@ impl View {
             if range {
                 let button = R(right - 96, r.1 + 3, 50, 28);
                 let looping = s.st.a.zip(s.st.b).is_some_and(|(a, b)| {
-                    tc.frame(a) == n.frame && tc.frame(b) == n.end.saturating_add(1)
+                    tc.frame(a) == n.frame.saturating_sub(self.review.padding(s.st.fps))
+                        && tc.frame(b)
+                            == n.end
+                                .saturating_add(1 + self.review.padding(s.st.fps))
+                                .min((s.st.dur * s.st.fps).ceil() as u64)
                 });
                 let col = self.button(c, button, LoopNote(n.frame), looping);
                 c.text(button, if looping { "停止" } else { "循环" }, 12, col, true);
@@ -1899,20 +2047,21 @@ impl View {
         }
         if grid.footer {
             let available = w - 28;
-            // Reserve more space for the localized report label than for CSV.
+            // Reserve extra space for the running export.
             let corners = [
                 0,
-                available * 18 / 100,
-                available * 56 / 100,
-                available * 76 / 100,
+                available * 27 / 100,
+                available * 58 / 100,
+                available * 80 / 100,
                 available,
             ];
+            let status = self.review.export_label().to_string();
             let export = self.report.as_ref().map_or_else(
                 || "图文报告".to_owned(),
                 |j| format!("{}/{} 取消", j.count, j.total),
             );
             for (i, (a, t)) in [
-                (SaveNotes, "CSV"),
+                (ReviewOp(crate::review::Op::Menu), status.as_str()),
                 (SaveReport, export.as_str()),
                 (WriteNotes, "保存"),
                 (DeleteNotes, "清空…"),
@@ -1926,12 +2075,15 @@ impl View {
                     corners[i + 1] - corners[i],
                     28,
                 );
-                c.round(r, 5, c.p.layer);
+                if a != DeleteNotes {
+                    c.round(r, 6, c.p.layer);
+                }
                 let ink = if count > 0
                     || a == WriteNotes && (s.ready || book.dirty())
                     || a == SaveReport && self.report.is_some()
+                    || matches!(a, ReviewOp(_)) && self.review.job.is_some()
                 {
-                    let col = self.button(c, r, a, a == WriteNotes);
+                    let col = self.button(c, r, a, matches!(a, ReviewOp(_)));
                     if a == DeleteNotes && r.hit(self.mouse) {
                         c.p.danger
                     } else {
@@ -1941,6 +2093,19 @@ impl View {
                     c.p.faint
                 };
                 c.text(r, t, 12, ink, true);
+                if matches!(a, ReviewOp(_))
+                    && let Some(j) = &self.review.job
+                {
+                    c.rect(
+                        R(
+                            r.0 + 3,
+                            r.1 + r.3 - 2,
+                            (r.2 - 6) * i32::from(j.percent) / 100,
+                            2,
+                        ),
+                        c.p.accent,
+                    );
+                }
             }
         }
     }
@@ -1958,7 +2123,9 @@ impl ReviewGrid {
     fn new(area: R) -> Self {
         let footer = area.3 >= Self::STEP + 40;
         let usable = area.3 - if footer { 40 } else { 0 };
-        let header = if usable >= Self::STEP + 132 {
+        let header = if usable >= Self::STEP + 156 {
+            156
+        } else if usable >= Self::STEP + 132 {
             132
         } else if usable >= Self::STEP + 64 {
             64
@@ -1983,8 +2150,53 @@ impl ReviewGrid {
             Self::STEP - XS,
         )
     }
-    fn reveal(&self, offset: usize, i: usize) -> usize {
-        offset.min(i).max((i + 1).saturating_sub(self.rows))
+    fn end(&self) -> i32 {
+        self.area.1 + self.area.3 - if self.footer { 40 } else { 0 }
+    }
+    fn edit_height(&self) -> i32 {
+        (self.end() - self.row(0).1 - 40).clamp(24, 76)
+    }
+}
+// Bound layout by the visible lines. Split on character boundaries even for
+// long unspaced filenames and CJK, preferring a word boundary where useful.
+fn wrap(
+    mut text: &str,
+    width: i32,
+    limit: usize,
+    mut measure: impl FnMut(&str) -> i32,
+) -> Vec<&str> {
+    let mut lines = Vec::new();
+    while !text.is_empty() && lines.len() < limit {
+        let mut cuts: Vec<_> = text.char_indices().take(128).map(|x| x.0).collect();
+        cuts.push(text.char_indices().nth(128).map_or(text.len(), |x| x.0));
+        let mut i = cuts
+            .partition_point(|&x| measure(&text[..x]) <= width)
+            .saturating_sub(1)
+            .max(1);
+        if cuts[i] < text.len()
+            && let Some(j) = (i / 2 + 1..=i)
+                .rev()
+                .find(|&j| text[..cuts[j]].ends_with(' '))
+        {
+            i = j;
+        }
+        let (line, rest) = text.split_at(cuts[i]);
+        lines.push(line);
+        text = rest;
+    }
+    lines
+}
+#[test]
+fn wraps_long_notes_without_losing_unicode() {
+    for s in [
+        "这里需要吧描边家中等里需要吧描边家中等",
+        "ABC123456789",
+        "调整 文字 🔍 再看",
+    ] {
+        let rows = wrap(s, 5, 100, |line| line.chars().count() as i32);
+        assert_eq!(rows.concat(), s);
+        assert!(rows.len() > 1);
+        assert!(rows.iter().all(|v| v.chars().count() <= 5));
     }
 }
 
@@ -2074,11 +2286,10 @@ mod interaction_tests {
             proptest::prop_assert!(r.0>=0 && r.0+r.2<=w && r.1+r.3<=v.viewport().1+v.viewport().3-SM);
         }
         #[test]
-        fn note_editor_stays_in_grid(h in 64i32..1400,item in 0usize..500,scroll in 0usize..500) {
+        fn note_editor_stays_in_grid(h in 64i32..1400) {
             let grid=ReviewGrid::new(R(0,0,320,h));
-            let offset=grid.reveal(scroll,item);
-            let r=grid.row(item-offset);
-            proptest::prop_assert!(offset<=item && item-offset<grid.rows);
+            let mut r=grid.row(0);
+            r.3=grid.edit_height()+40;
             let limit=h-if grid.footer{40}else{0};proptest::prop_assert!(r.1>=grid.header && r.1+r.3<=limit);
         }
     }

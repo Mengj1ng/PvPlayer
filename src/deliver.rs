@@ -65,7 +65,7 @@ fn still_options(kind: Kind, c: &mut Command) {
     }
     c.args(["-frames:v", "1", "-an", "-f", "image2", "-update", "1"]);
 }
-fn publish(path: &Path, write: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+pub(crate) fn publish(path: &Path, write: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
     if path.exists() {
         return Err(io::Error::other("文件已存在，请使用新文件名"));
     }

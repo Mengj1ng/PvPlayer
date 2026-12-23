@@ -37,18 +37,50 @@ impl Drop for Input {
         }
     }
 }
-pub fn choose(win: HWND, export: bool) -> Option<PathBuf> {
-    if export {
-        file_dialog(win, true, "UTF-8 CSV\0*.csv\0", "csv")
-    } else {
-        file_dialog(win, false, "Adobe CUBE LUT\0*.cube\0", "cube")
-    }
-}
 pub fn file_dialog(win: HWND, export: bool, spec: &str, suffix: &str) -> Option<PathBuf> {
+    dialog(win, export, spec, suffix, None)
+}
+fn feedback_name(src: &std::path::Path, day: &str, suffix: &str) -> PathBuf {
+    let base = src.file_stem().unwrap_or_default().to_string_lossy();
+    let mut stem = String::new();
+    for ch in base.chars() {
+        if stem.encode_utf16().count() >= 218 {
+            break;
+        }
+        stem.push(ch)
+    }
+    for v in 1..=9999 {
+        let dest = src.with_file_name(format!("{stem}_{day}_反馈V{v}.{suffix}"));
+        if !dest.exists() || v == 9999 {
+            return dest;
+        }
+    }
+    unreachable!()
+}
+pub fn feedback(win: HWND, s: &Session, spec: &str, suffix: &str) -> Option<PathBuf> {
+    let mut now = SYSTEMTIME::default();
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut now) };
+    let day = format!("{:04}{:02}{:02}", now.wYear, now.wMonth, now.wDay);
+    let path = feedback_name(s.queue.current()?, &day, suffix);
+    dialog(win, true, spec, suffix, Some(path))
+}
+fn dialog(
+    win: HWND,
+    export: bool,
+    spec: &str,
+    suffix: &str,
+    initial: Option<PathBuf>,
+) -> Option<PathBuf> {
     unsafe {
         let filter = wide(spec);
         let ext = wide(suffix);
         let mut buf = vec![0u16; 32768];
+        if let Some(path) = initial {
+            let name = wide(path.as_os_str());
+            if name.len() < buf.len() {
+                buf[..name.len()].copy_from_slice(&name);
+            }
+        }
         let mut ofn = OPENFILENAMEW {
             lStructSize: size_of::<OPENFILENAMEW>() as u32,
             hwndOwner: win,
@@ -82,7 +114,7 @@ pub fn file_dialog(win: HWND, export: bool, spec: &str, suffix: &str) -> Option<
 fn annotation_result(result: std::io::Result<()>, remember: bool) -> String {
     match result {
         Ok(()) if remember => "批注已保存".into(),
-        Ok(()) => "本次审片已标记 · 可导出 CSV".into(),
+        Ok(()) => "已添加批注".into(),
         Err(e) => format!("批注仅保留在内存 · {e}"),
     }
 }
@@ -146,7 +178,12 @@ impl App {
                 0,
                 wide("EDIT").as_ptr(),
                 null(),
-                WS_CHILD | ES_AUTOHSCROLL as u32,
+                WS_CHILD
+                    | if note.is_some() {
+                        (ES_MULTILINE | ES_AUTOVSCROLL) as u32
+                    } else {
+                        ES_AUTOHSCROLL as u32
+                    },
                 0,
                 0,
                 1,
@@ -194,6 +231,10 @@ impl App {
                 SendMessageW(ctrl, windows_sys::Win32::UI::Controls::EM_LIMITTEXT, 120, 0);
             }
             self.v.edit_note = note;
+            if let Some(f) = note {
+                self.v.anchor_editor(f);
+                self.v.fit_editor(1);
+            }
             self.v.search_active = search;
             self.v.input =
                 (note.is_none() && !search).then_some((caption, matches!(field, Field::Label(..))));
@@ -209,6 +250,7 @@ impl App {
             self.layout_input();
             // Initialise the edit buffer at its real width, not in a 1x1 control.
             SetWindowTextW(ctrl, wide(&text).as_ptr());
+            self.fit_note_input();
             ShowWindow(ctrl, SW_SHOW);
             SetFocus(ctrl);
             let end = GetWindowTextLengthW(ctrl) as usize;
@@ -222,6 +264,25 @@ impl App {
             InvalidateRect(ctrl, null(), 0);
         }
         self.refresh();
+    }
+    pub fn fit_note_input(&mut self) -> bool {
+        if self.v.edit_note.is_some()
+            && let Some(input) = &self.input
+        {
+            let lines = unsafe {
+                SendMessageW(
+                    input.hwnd,
+                    windows_sys::Win32::UI::Controls::EM_GETLINECOUNT,
+                    0,
+                    0,
+                )
+            } as i32;
+            if self.v.fit_editor(lines) {
+                self.layout_input();
+                return true;
+            }
+        }
+        false
     }
     pub fn live_filter(&mut self) -> bool {
         let Some(input) = self
@@ -289,8 +350,8 @@ impl App {
                     f(w),
                     f(if self.v.search_active {
                         20
-                    } else if self.v.edit_note.is_some() {
-                        24
+                    } else if let Some(r) = self.v.editor_box(&self.session) {
+                        r.3
                     } else {
                         28
                     }),
@@ -386,9 +447,7 @@ impl App {
                     };
                     match result {
                         Err(e) => format!("批注仅保留在内存 · {e}"),
-                        Ok(()) if !self.session.notes.remember => {
-                            "本次审片已标记 · 可导出 CSV".into()
-                        }
+                        Ok(()) if !self.session.notes.remember => "已添加批注".into(),
                         Ok(()) => "批注已保存".into(),
                     }
                 }
@@ -464,4 +523,24 @@ pub unsafe fn colors(dc: HDC) -> isize {
         SetDCBrushColor(dc, rgb(p.layer));
         GetStockObject(DC_BRUSH) as isize
     }
+}
+
+#[test]
+fn feedback_names_do_not_collide() {
+    let dir = std::env::temp_dir().join(format!("pv-name-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("项目.定稿.mp4");
+    let first = feedback_name(&source, "20261217", "html");
+    assert_eq!(first, dir.join("项目.定稿_20261217_反馈V1.html"));
+    std::fs::File::create_new(&first).unwrap();
+    assert_eq!(
+        feedback_name(&source, "20261217", "html"),
+        dir.join("项目.定稿_20261217_反馈V2.html")
+    );
+    assert_eq!(
+        feedback_name(&source, "20261217", "mp4"),
+        dir.join("项目.定稿_20261217_反馈V1.mp4")
+    );
+    std::fs::remove_file(first).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }

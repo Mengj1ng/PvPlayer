@@ -1,3 +1,4 @@
+#[cfg(test)]
 use super::session::Status;
 use crate::ink::{Mark, clean};
 use std::{
@@ -25,15 +26,12 @@ impl Region {
         let [l, t, r, b] = self.0;
         format!("{l},{t},{r},{b}")
     }
-    fn label(self) -> String {
-        let [l, t, r, b] = self.0.map(|v| v as f32 / 100.);
-        format!("{l:.2}% {t:.2}% – {r:.2}% {b:.2}%")
-    }
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Note {
     pub frame: u64,
     pub end: u64,
+    pub color: usize,
     pub text: String,
     // Round-trip the fourth legacy field without exposing task states.
     legacy_done: bool,
@@ -45,6 +43,7 @@ impl Note {
         Self {
             frame,
             end: frame,
+            color: 0,
             text: String::new(),
             legacy_done: false,
             marks: vec![],
@@ -79,7 +78,9 @@ impl Note {
         note.legacy_done = fields.next() == Some("1");
         let legacy = fields.next().and_then(Region::decode);
         for f in fields {
-            if let Some(reply) = f.strip_prefix("R:") {
+            if let Some(v) = f.strip_prefix("C:") {
+                note.color = v.parse::<usize>().ok()?.min(crate::ink::COLORS.len());
+            } else if let Some(reply) = f.strip_prefix("R:") {
                 let reply = clean(reply);
                 if !reply.is_empty() {
                     note.replies.push(reply)
@@ -104,6 +105,9 @@ impl Note {
             u8::from(self.legacy_done),
             self.region().map(Region::code).unwrap_or_default()
         );
+        if self.color > 0 {
+            row.push_str(&format!("\tC:{}", self.color));
+        }
         for m in &self.marks {
             row.push('\t');
             row.push_str(&m.encode());
@@ -380,6 +384,24 @@ impl Notebook {
         }
         &mut self.items[i]
     }
+    pub fn retime(&mut self, from: u64, a: u64, b: u64, color: Option<usize>) -> io::Result<()> {
+        let f = a.min(b);
+        if from != f && self.items.iter().any(|n| n.frame == f) {
+            return Err(io::Error::other("起点已有批注，请移至相邻帧"));
+        }
+        let mut next = self.items.clone();
+        let n = next
+            .iter_mut()
+            .find(|n| n.frame == from)
+            .ok_or(io::ErrorKind::NotFound)?;
+        n.frame = f;
+        n.end = a.max(b);
+        if let Some(c) = color {
+            n.color = c.min(crate::ink::COLORS.len())
+        }
+        next.sort_by_key(|n| n.frame);
+        self.merge(next)
+    }
     pub fn update(&mut self, frame: u64, text: &str) -> io::Result<()> {
         let end = self
             .items
@@ -550,6 +572,18 @@ impl Notebook {
         }
         atomic_file(path, |f| f.write_all(&next))
     }
+    pub fn merge(&mut self, next: Vec<Note>) -> io::Result<()> {
+        if self.items != next {
+            self.redo.clear();
+            if self.undo.len() >= 64 {
+                self.undo.remove(0);
+            }
+            self.undo
+                .push(Change::All(std::mem::replace(&mut self.items, next)));
+            self.save()?
+        }
+        Ok(())
+    }
     fn swap_all(&mut self, next: Vec<Note>) -> io::Result<()> {
         let old = std::mem::replace(&mut self.items, next);
         if let Err(e) = self.manual() {
@@ -589,52 +623,6 @@ impl Notebook {
     #[cfg(test)]
     pub fn report(&self, name: &str, s: &Status) -> Option<String> {
         crate::report::Report::text_only(name, s, &self.items)
-    }
-    pub fn csv(&self, name: &str, s: &Status) -> String {
-        use std::fmt::Write;
-        fn quote(s: &str) -> String {
-            let guard = if s.trim_start().starts_with(['=', '+', '-', '@']) {
-                "'"
-            } else {
-                ""
-            };
-            format!("\"{guard}{}\"", s.replace('"', "\"\""))
-        }
-        let mut out =
-            "\u{feff}文件名,源时码,片内时码,零基帧号,帧率,批注,结束帧,结束时码,区域百分比,画面标注,跟进记录\r\n"
-                .to_string();
-        if let Some(tc) = s.timeline() {
-            for n in &self.items {
-                let t = tc.seconds(n.frame);
-                let source = if tc.sourced {
-                    tc.format(t)
-                } else {
-                    String::new()
-                };
-                let _ = write!(
-                    out,
-                    "{},{},{},{},{:.6},{},{},{},{},{},{}\r\n",
-                    quote(name),
-                    source,
-                    tc.relative().format(t),
-                    n.frame,
-                    s.fps,
-                    quote(&n.text),
-                    n.end,
-                    tc.relative().format(tc.seconds(n.end)),
-                    n.region().map(Region::label).unwrap_or_default(),
-                    quote(
-                        &n.marks
-                            .iter()
-                            .map(|m| format!("{} {}", m.tool.title(), m.text))
-                            .collect::<Vec<_>>()
-                            .join(" / ")
-                    ),
-                    quote(&n.replies.join(" / "))
-                );
-            }
-        }
-        out
     }
 }
 #[test]
@@ -711,7 +699,7 @@ fn sequence_rebind_retries_failed_autosaves_without_losing_changes() {
 }
 
 #[test]
-fn moved_media_and_csv() {
+fn moved_media_and_html() {
     let root = std::env::temp_dir().join(format!("PvPlayerTest-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
     let file = root.join("clip.mov");
@@ -745,13 +733,6 @@ fn moved_media_and_csv() {
             && !html.contains("已解决")
     );
     b.update(1824, "").unwrap();
-    let data = b.csv("视频.mov", &st);
-    assert!(
-        !data.contains("处理状态")
-            && data.contains("00:01:00;02")
-            && data.contains("'=a, ")
-            && data.contains("\u{22}\u{22}复核\u{22}\u{22}")
-    );
     b.clear(&other).unwrap();
     fs::remove_file(other).unwrap();
 }
@@ -833,7 +814,6 @@ mod properties {
             prop_assert_eq!(&n.replies, &["复查"]);
             prop_assert_eq!(Note::parse(&n.row()),Some(n.clone()));
             let status=Status{fps:60.,..Default::default()};
-            prop_assert!(b.csv("=file",&status).contains("\"'+"));
             prop_assert!(!b.report("x",&status).unwrap().contains("</script>"));
         }
     }
@@ -1048,4 +1028,23 @@ fn deleting_one_mark_does_not_remove_its_siblings_or_caption() {
     assert!(b.items.is_empty());
     b.history(12, false).unwrap();
     assert_eq!(b.items[0].marks.len(), 2);
+}
+
+#[test]
+fn moving_preserves_marks_color_and_one_undo() {
+    let mut book = Notebook::default();
+    book.range(10, 50, "片头").unwrap();
+    book.mark(10, Region([0, 0, 3000, 3000]), "片头").unwrap();
+    book.update(80, "后续").unwrap();
+    let original = book.items.clone();
+    book.retime(10, 70, 30, Some(2)).unwrap();
+    let n = &book.items[0];
+    assert_eq!((n.frame, n.end, n.color), (30, 70, 2));
+    assert_eq!(n.marks, original[0].marks);
+    assert_eq!(Note::parse(&n.row()).unwrap(), *n);
+    assert!(book.retime(30, 80, 90, None).is_err());
+    book.history(0, false).unwrap();
+    assert_eq!(book.items, original);
+    book.history(0, true).unwrap();
+    assert_eq!(book.items[0].frame, 30);
 }

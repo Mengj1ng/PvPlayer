@@ -257,7 +257,8 @@ fn review_tools(app: &mut App, dir: &std::path::Path) {
     wait_for(app, |a| a.v.report.is_none());
     let html = std::fs::read_to_string(&output).unwrap();
     assert!(
-        html.contains("data:image/jpeg;base64,")
+        !html.contains("PvPlayer")
+            && html.contains("data:image/jpeg;base64,")
             && html.contains("检查高光")
             && html.contains("<polyline")
     );
@@ -1897,6 +1898,120 @@ fn run_hidden(reference: Option<PathBuf>) {
         )
         .unwrap();
         eprintln!("create_us={}", create.elapsed().as_micros());
+        if let Some(dir) = std::env::var_os("PV_REVIEW_TEST") {
+            let dir = PathBuf::from(dir);
+            app.session.pause_on_start = true;
+            app.session.open(vec![
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("samples/stress/scrub60.mp4"),
+            ]);
+            wait_for(&mut app, |a| {
+                a.session.ready
+                    && a.session.st.pause
+                    && a.session.settled()
+                    && a.session.st.fps > 1.
+            });
+            app.session.notes.remember = false;
+            app.session.notes.items.clear();
+            let text = "这里需要把描边加粗，右侧标题往左移动一点，避免转场时遮住后面的文字。检查边缘的透明度和文字对齐。";
+            app.session
+                .notes
+                .mark(120, notes::Region([2000, 2000, 5000, 6000]), text)
+                .unwrap();
+            app.session.notes.range(180, 360, "检查节奏及文字").unwrap();
+            app.session
+                .notes
+                .range(240, 400, "MotionDesignLongNameWithoutSpacesWith0123456789")
+                .unwrap();
+            app.action(Tab(Panel::Notes));
+            app.layout();
+            for (panel_width, scale, light) in [
+                (288, 1.0, false),
+                (320, 1.25, true),
+                (384, 1.5, false),
+                (384, 2.0, true),
+            ] {
+                let mut v = View {
+                    w: 1024,
+                    h: 720,
+                    scale,
+                    panel_width,
+                    panel: Panel::Notes,
+                    tips: true,
+                    pen: ink::Tool::Arrow,
+                    ink: 2,
+                    ..Default::default()
+                };
+                v.review.height = 34;
+                let dc = GetDC(hwnd);
+                let size = ((v.w as f32 * scale) as i32, (v.h as f32 * scale) as i32);
+                let mut c = Canvas::new(dc, size, scale);
+                c.p = if light { skin::LIGHT } else { skin::DARK };
+                v.paint(&c, &app.session, &app.displays, &mut app.qc);
+                for (tool, name) in ink::Tool::ALL {
+                    let hit = v.hits.iter().find(|p| p.1 == Pen(tool)).unwrap().0;
+                    v.mouse = hit.mid();
+                    v.hover = Some(Instant::now() - Duration::from_millis(400));
+                    assert_eq!(v.hit(), Pen(tool));
+                    assert_eq!(v.hint().map(|v| v.1), Some(name));
+                }
+                for j in 0..5 {
+                    let b = v.hits.iter().find(|p| p.1 == PenColor(j)).unwrap().0;
+                    v.mouse = b.mid();
+                    assert!(b.2 >= 30 && b.3 >= 30);
+                    assert_eq!(v.hit(), PenColor(j));
+                }
+                c.save_frame(dir.join(format!("tools-{}x{}.bgr", size.0, size.1)));
+                drop(c);
+                ReleaseDC(hwnd, dc);
+            }
+            render(&mut app, "feedback");
+            let row = app.v.hits.iter().find(|e| e.1 == NoteRow(120)).unwrap().0;
+            assert!(row.3 > 64);
+            let point = app.v.hits.iter().find(|e| e.1 == Marker(120)).unwrap().0;
+            app.v.mouse = point.mid();
+            assert!(app.start_marker(Marker(120), true));
+            app.v.mouse.0 += 100;
+            app.move_marker(false);
+            let drag = app.v.review.drag.take().unwrap();
+            app.end_marker(drag);
+            assert!(app.session.notes.items[0].end > 120);
+            app.session.notes.history(0, false).unwrap();
+            assert_eq!(app.session.notes.items[0].end, 120);
+            app.action(EditNote(120));
+            assert!(app.v.editor_box(&app.session).unwrap().3 > 24);
+            app.end_input(true);
+            assert_eq!(app.session.notes.items[0].text, text);
+            let html = dir.join("review.html");
+            app.v.report = Some(
+                report::Report::new(&app.session)
+                    .unwrap()
+                    .start(html.clone())
+                    .unwrap(),
+            );
+            wait_for(&mut app, |a| a.v.report.is_none());
+            let html = std::fs::read_to_string(html).unwrap();
+            assert!(
+                !html.contains("PvPlayer")
+                    && html.contains(text)
+                    && html.contains("data:image/jpeg;base64,")
+            );
+            for (ae, name) in [(true, "timeline.jsx"), (false, "timeline.xml")] {
+                movie::exchange(&app.session, &dir.join(name), ae).unwrap();
+            }
+            let now = Instant::now();
+            app.v.review.job = Some(
+                movie::start(&app.session, dir.join("1080p.mp4"), [0; 4], [false; 5]).unwrap(),
+            );
+            wait_for(&mut app, |a| a.v.review.job.is_none());
+            eprintln!("1080p export {:?} {:?}", now.elapsed(), app.session.notice);
+            assert!(dir.join("1080p.mp4").is_file());
+            app.session.notes.reset();
+            app.shutdown();
+            drop(app);
+            DestroyWindow(hwnd);
+            GdiplusShutdown(token);
+            return;
+        }
         if let Some(file) = std::env::var_os("PV_DOC_CLIP") {
             SetWindowPos(
                 hwnd,

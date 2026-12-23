@@ -436,7 +436,6 @@ BT.2020 · HLG 阶梯	BT.2020 · HLG steps	BT.2020 · HLG 階調	BT.2020 · HLG 
 结束对比	End comparison	比較を終了	비교 종료
 添加或编辑当前帧	Edit current frame note	現在の注釈を編集	현재 프레임 메모 편집
 导出原片帧 · 时码与批注 PNG	Export frame with notes	注釈付きフレームを書き出す	메모 포함 프레임 내보내기
-导出 CSV	Export CSV	CSV 出力	CSV 내보내기
 清除该片批注	Clear clip notes	注釈を消去	메모 지우기
 独立监看窗口	Float scopes	スコープを分離	스코프 분리
 双片对比	Compare clips	映像比較	영상 비교
@@ -1121,7 +1120,6 @@ Alpha 16 位 PNG…	16-bit alpha PNG…	16 ビットアルファ PNG…	16비트
 设置 B 偏移帧数…	Set B frame offset…	B のフレームずれを設定…	B 프레임 오프셋 설정…
 选择对比视频 B…	Select reference B…	比較映像 B を選択…	비교 영상 B 선택…
 导出原片帧 · 时码与批注 PNG…	Export PNG with timecode and notes…	タイムコードと注釈付きの PNG を出力…	타임코드와 주석이 있는 PNG 내보내기…
-导出 CSV…	Export CSV…	CSV を出力…	CSV 내보내기…
 载入 3D LUT…	Load 3D LUT…	3D LUT を読み込む…	3D LUT 불러오기…
 请先保存当前批注	Save current notes first	先に注釈を保存してください	현재 주석을 먼저 저장하세요
 原始像素 1:1	Actual pixels 1:1	ピクセル等倍 1:1	실제 픽셀 1:1
@@ -1144,8 +1142,6 @@ Alpha 16 位 PNG…	16-bit alpha PNG…	16 ビットアルファ PNG…	16비트
 最小化	Minimize	最小化	최소화
 已加载监看 LUT	Monitoring LUT loaded	モニター LUT を読み込みました	모니터 LUT 적용됨
 请先载入 .cube 文件	Load a .cube file first	先に .cube を読み込んでください	.cube 파일을 먼저 불러오세요
-已导出 UTF-8 CSV	UTF-8 CSV exported	UTF-8 CSV を出力しました	UTF-8 CSV 내보내기 완료
-请使用 .csv 后缀	Use the .csv extension	拡張子は .csv を指定	.csv 확장자를 사용하세요
 已暂停 · 再按 X 取样	Paused · Press X again to sample	一時停止中 · X でサンプリング	일시 정지 · X 키로 샘플링
 测试片 · 请核对色彩目标并旁路监看 LUT	Test chart · Check output and bypass LUT	テスト映像 · 出力を確認し LUT をバイパス	테스트 영상 · 출력 확인 후 LUT 우회
 请等待波形生成，在画面事件附近再次测量	Wait for the waveform and measure near a visual cue	波形生成後、映像の変化点で再測定	파형 생성 후 영상 변화 지점에서 다시 측정하세요
@@ -1156,3 +1152,42 @@ Alpha 16 位 PNG…	16-bit alpha PNG…	16 ビットアルファ PNG…	16비트
 继续将放弃当前批注修改。点取消后可按 Ctrl+S 保存。	Continue to discard edits. To save, cancel and press Ctrl+S.	続行すると変更が失われます。保存するにはキャンセル後 Ctrl+S。	계속하면 변경 내용이 사라집니다. 저장하려면 취소 후 Ctrl+S를 누르세요.
 无法读取对比帧	Could not read comparison frame	比較フレームを読めません	비교 프레임을 읽을 수 없습니다
 对比帧合成失败	Could not combine frames	比較画像を合成できません	비교 프레임을 합칠 수 없습니다
+导出 ▾	Export ▾	出力 ▾	출력 ▾
+导出报告	Report	レポート	보고서
+已添加批注	Note added	注釈を追加	주석 추가됨
+导出反馈	Export feedback	フィードバック出力	피드백 내보내기
+导出批注视频…	Export annotated video…	注釈付き動画を出力…	주석 영상 내보내기…
+取消视频导出	Cancel video export	動画出力を中止	영상 내보내기 취소
+只播批注区间	Play notes only	注釈区間のみ再生	주석 구간만 재생
+复制批注到新版	Copy notes for another version	別バージョン用に注釈をコピー	다른 버전용 주석 복사
+粘贴旧版批注	Paste notes	注釈を貼り付け	주석 붙여넣기
+按帧号粘贴	Match frame numbers	フレーム番号で配置	프레임 번호 기준
+按时间粘贴	Match timestamps	時間で配置	시간 기준
+循环此处	Loop this note	この注釈をループ	이 주석 반복
+标记颜色	Marker color	マーカーの色	마커 색상
+画质	Quality	画質	화질
+范围	Range	範囲	범위
+全片	Full clip	全編	전체 영상
+仅批注 · 前后 1 秒	Notes with 1s handles	注釈の前後 1 秒	주석 앞뒤 1초
+A/B 区间	A/B range	A/B 区間	A/B 구간
+单帧	Point notes	単一フレーム	단일 프레임
+定格 2 秒	Freeze for 2s	2 秒停止	2초 정지
+连续显示 2 秒	Show for 2s	2 秒表示	2초 표시
+仅原帧	One frame	1 フレームのみ	한 프레임만
+烧录内容	Include	出力内容	포함 항목
+图形	Shapes	図形	도형
+编号	Numbers	番号	번호
+保留原声	Source audio	元の音声	원본 오디오
+图文报告…	Visual report…	画像レポート…	이미지 보고서…
+复制带标注画面	Copy annotated frame	注釈付きフレームをコピー	주석 프레임 복사
+可编辑备份…	Editable backup…	編集用バックアップ…	편집용 백업…
+时间线标记	Timeline markers	タイムラインマーカー	타임라인 마커
+回放留边	Playback handles	再生の余白	재생 여유 구간
+原尺寸 MP4	Source size MP4	元サイズ MP4	원본 크기 MP4
+原尺寸 ProRes 422	Source size ProRes 422	元サイズ ProRes 422	원본 크기 ProRes 422
+720p 快速	720p fast	720p 高速	720p 고속
+Alt + 拖动创建区间    ·    Shift 吸附	Alt + drag for a range    ·    Shift to snap	Alt + ドラッグで区間    ·    Shift でスナップ	Alt + 드래그로 구간 지정    ·    Shift 스냅
+帧批注  N	Add note  N	注釈を追加  N	주석 추가  N
+标记区间  Shift+N	Mark range  Shift+N	区間をマーク  Shift+N	구간 표시  Shift+N
+上一条批注	Previous note	前の注釈	이전 주석
+下一条批注	Next note	次の注釈	다음 주석

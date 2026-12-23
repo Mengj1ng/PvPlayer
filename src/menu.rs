@@ -326,11 +326,24 @@ pub fn review(app: &App) -> Vec<Item> {
         cmd("添加或编辑当前帧…\tN", AddNote),
         cmd("导出原片帧 · 时码与批注 PNG…", ExportFrame),
     ];
+    if app.v.review.transfer.is_some() {
+        let mut paste = vec![
+            cmd("按帧号粘贴", ReviewOp(review::Op::Apply(0))),
+            cmd("按时间粘贴", ReviewOp(review::Op::Apply(i32::MIN))),
+        ];
+        for d in [-24, -12, -1, 1, 12, 24] {
+            paste.push(cmd(
+                format!("偏移 {d:+} 帧粘贴"),
+                ReviewOp(review::Op::Apply(d)),
+            ))
+        }
+        notes.push(group("粘贴旧版批注", paste));
+    }
     if !s.notes.items.is_empty() {
         notes.extend([
-            cmd("导出 CSV…", SaveNotes),
-            cmd("导出图文审片报告…", SaveReport),
-            cmd("备份可编辑批注…", ReviewFile(true)),
+            group("导出反馈", exports(app)),
+            cmd("只播批注区间", ReviewOp(review::Op::Only)).mark(app.v.review.only),
+            cmd("复制批注到新版", ReviewOp(review::Op::Transfer)),
             cmd("清除该片批注…", DeleteNotes),
             sep(),
         ]);
@@ -1319,4 +1332,91 @@ pub fn test_tree(app: &App, dc: HDC, folder: Option<&std::ffi::OsStr>) {
         }
         c.save_frame(PathBuf::from(path).join("menus.bgr"));
     }
+}
+
+pub fn marker(app: &App, f: u64) -> Vec<Item> {
+    let current = app
+        .session
+        .notes
+        .items
+        .iter()
+        .find(|n| n.frame == f)
+        .map_or(0, |n| n.color);
+    vec![
+        cmd("编辑批注", EditNote(f)),
+        cmd("循环此处", LoopNote(f)),
+        group(
+            "标记颜色",
+            [
+                "默认",
+                "红 · 修改",
+                "黄 · 节奏",
+                "绿 · 画面",
+                "蓝 · 声音",
+                "白 · 其他",
+            ]
+            .iter()
+            .enumerate()
+            .map(|(i, t)| cmd(*t, ReviewOp(review::Op::Color(f, i))).mark(i == current))
+            .collect(),
+        ),
+        cmd("删除批注\tDelete", DeleteNote(f)),
+    ]
+}
+pub fn exports(app: &App) -> Vec<Item> {
+    use review::Op as O;
+    let v = &app.v.review;
+    let choose = |i: usize, label: &str, values: &[&str]| {
+        group(
+            &format!("{}  ·  {}", locale::tr(label), locale::tr(values[v.opt[i]])),
+            values
+                .iter()
+                .enumerate()
+                .map(|(k, t)| cmd(*t, ReviewOp(O::Choose(i, k))).mark(v.opt[i] == k))
+                .collect(),
+        )
+    };
+    let mut list = if let Some(j) = &v.job {
+        vec![
+            cmd(&j.detail, Blank),
+            cmd("取消视频导出", ReviewOp(O::Cancel)),
+        ]
+    } else {
+        vec![
+            cmd("导出批注视频…", ReviewOp(O::Video)),
+            choose(
+                0,
+                "画质",
+                &["1080p MP4", "720p 快速", "原尺寸 MP4", "原尺寸 ProRes 422"],
+            ),
+            choose(1, "范围", &["全片", "仅批注 · 前后 1 秒", "A/B 区间"]),
+            choose(2, "单帧", &["定格 2 秒", "连续显示 2 秒", "仅原帧"]),
+            group(
+                "烧录内容",
+                ["文字", "图形", "时码", "编号", "保留原声"]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| cmd(*t, ReviewOp(O::Flag(i))).mark(!v.off[i]))
+                    .collect(),
+            ),
+        ]
+    };
+    list.extend([
+        sep(),
+        cmd("图文报告…", SaveReport),
+        cmd("复制带标注画面", ReviewOp(O::Copy)),
+        cmd("时码批注 PNG…", ExportFrame),
+        cmd("可编辑备份…", ReviewFile(true)),
+        group(
+            "时间线标记",
+            vec![
+                cmd("After Effects · JSX…", ReviewOp(O::Exchange(true))),
+                cmd("Premiere / Resolve · XML…", ReviewOp(O::Exchange(false))),
+            ],
+        ),
+        sep(),
+        choose(3, "回放留边", &["无", "12 帧", "24 帧", "1 秒"]),
+        cmd("只播批注区间", ReviewOp(O::Only)).mark(v.only),
+    ]);
+    list
 }

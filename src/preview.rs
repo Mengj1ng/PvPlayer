@@ -408,12 +408,111 @@ fn read_image(m: &mut Mpv) -> Option<Image> {
     })
 }
 
+// Keep the native demuxer/decoder and its lifetime outside the playback process.
+// Binary, one request in flight. No shell, command strings, or media in logs.
+pub fn strip_child(path: &Path) -> std::io::Result<()> {
+    use std::io::{Read, Write};
+    let mut decoder = make_scaled(path, true).ok_or(std::io::ErrorKind::InvalidData)?;
+    let mut input = std::io::stdin().lock();
+    let mut out = std::io::stdout().lock();
+    let mut bytes = [0; 8];
+    while input.read_exact(&mut bytes).is_ok() {
+        let time = f64::from_le_bytes(bytes);
+        if !time.is_finite() || time < 0. {
+            break;
+        }
+        let color = get_frame(&mut decoder, time, true)
+            .map(stripe)
+            .unwrap_or(u32::MAX);
+        out.write_all(&color.to_le_bytes())?;
+        out.flush()?;
+    }
+    Ok(())
+}
+struct StripWorker(std::process::Child, Receiver<u32>);
+impl Drop for StripWorker {
+    fn drop(&mut self) {
+        self.0.stdin.take();
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+impl StripWorker {
+    fn open(exe: &Path, path: &Path) -> std::io::Result<Self> {
+        use std::{
+            io::Read,
+            os::windows::process::CommandExt,
+            process::{Command, Stdio},
+        };
+        let mut p = Command::new(exe)
+            .arg("--pv-strip-child")
+            .arg(path)
+            .creation_flags(0x08004000)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut output = p.stdout.take().unwrap();
+        let (tx, rx) = mpsc::sync_channel(1);
+        let worker = Self(p, rx);
+        std::thread::Builder::new()
+            .name("strip-read".into())
+            .spawn(move || {
+                let mut data = [0; 4];
+                while output.read_exact(&mut data).is_ok() {
+                    if tx.send(u32::from_le_bytes(data)).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(worker)
+    }
+    fn sample(&mut self, t: f64, gate: &std::sync::atomic::AtomicU8) -> Option<u32> {
+        use std::io::Write;
+        self.0.stdin.as_mut()?.write_all(&t.to_le_bytes()).ok()?;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5)
+            && gate.load(std::sync::atomic::Ordering::Acquire) != 255
+        {
+            match self.1.recv_timeout(Duration::from_millis(50)) {
+                Ok(c) => return (c <= 0xffffff).then_some(c),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                _ => {}
+            }
+        }
+        None
+    }
+}
+#[derive(PartialEq)]
+struct Stamp(PathBuf, u64, std::time::SystemTime, usize, u64, u64);
+type StripCache = VecDeque<(Stamp, Vec<u32>)>;
+static STRIPS: Mutex<StripCache> = Mutex::new(VecDeque::new());
+pub fn clear_strips() {
+    if let Ok(mut cache) = STRIPS.lock() {
+        cache.clear()
+    }
+}
+fn stamp(file: &Path, n: usize, dur: f64, fps: f64) -> Option<Stamp> {
+    if file.extension()?.eq_ignore_ascii_case("pvframes") {
+        return None;
+    }
+    let m = file.metadata().ok()?;
+    Some(Stamp(
+        file.to_owned(),
+        m.len(),
+        m.modified().ok()?,
+        n,
+        dur.to_bits(),
+        fps.to_bits(),
+    ))
+}
 // Build a sparse whole-clip overview first, then refine at frame-centre
 // timestamps. A bounded channel decouples decoder throughput from WM_TIMER.
 #[derive(Default)]
 pub struct Strip {
     pub colors: Vec<Option<u32>>,
     pub raster: Vec<u8>,
+    pub failed: bool,
     generation: u64,
     receiver: Option<Receiver<(usize, Option<u32>)>>,
     throttle: Arc<std::sync::atomic::AtomicU8>,
@@ -491,43 +590,101 @@ impl Strip {
             self.receiver = Some(rx);
             let gate = self.throttle.clone();
             let file = path.to_owned();
-            std::thread::spawn(move || {
-                let mut decoder = None;
-                for j in order(n) {
-                    loop {
-                        let pause = gate.load(Ordering::Acquire);
-                        if pause == 255 {
-                            return;
-                        }
-                        if pause != 254 {
-                            if pause > 0 {
-                                std::thread::sleep(Duration::from_millis(pause as u64));
+            let _ = std::thread::Builder::new()
+                .name("strip-controller".into())
+                .spawn(move || {
+                    let key = stamp(&file, n, dur, fps);
+                    if let Some(ref k) = key
+                        && let Some(colors) = STRIPS
+                            .lock()
+                            .ok()
+                            .and_then(|cache| cache.iter().find(|e| e.0 == *k).map(|e| e.1.clone()))
+                    {
+                        for (i, c) in colors.into_iter().enumerate() {
+                            if tx.send((i, Some(c))).is_err() {
+                                break;
                             }
-                            break;
                         }
-                        std::thread::sleep(Duration::from_millis(32));
-                    }
-                    let t = (j as f64 + 0.5) * dur / n as f64;
-                    let at = if fps >= 1. {
-                        (t * fps).floor().min((dur * fps).round() - 1.).max(0.) / fps
-                    } else {
-                        t
-                    };
-                    if decoder.is_none() {
-                        decoder = make_scaled(&file, true);
-                    }
-                    let color = decoder
-                        .as_mut()
-                        .and_then(|m| get_frame(m, at, true))
-                        .map(stripe);
-                    if color.is_none() {
-                        decoder = None;
-                    }
-                    if tx.send((j, color)).is_err() {
                         return;
                     }
-                }
-            });
+                    let mut decoder = None;
+                    let mut worker: Option<StripWorker> = None;
+                    let mut complete = vec![0; n];
+                    let mut errors = 0;
+                    for j in order(n) {
+                        loop {
+                            let pause = gate.load(Ordering::Acquire);
+                            if pause == 255 {
+                                return;
+                            }
+                            if pause != 254 {
+                                if pause > 0 {
+                                    std::thread::sleep(Duration::from_millis(pause as u64));
+                                }
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(32));
+                        }
+                        let t = (j as f64 + 0.5) * dur / n as f64;
+                        let at = if fps >= 1. {
+                            (t * fps).floor().min((dur * fps).round() - 1.).max(0.) / fps
+                        } else {
+                            t
+                        };
+                        let color = loop {
+                            let sample = if cfg!(test) {
+                                if decoder.is_none() {
+                                    decoder = make_scaled(&file, true)
+                                }
+                                decoder
+                                    .as_mut()
+                                    .and_then(|m| get_frame(m, at, true))
+                                    .map(stripe)
+                            } else {
+                                if worker.is_none() {
+                                    worker = std::env::current_exe()
+                                        .ok()
+                                        .and_then(|exe| StripWorker::open(&exe, &file).ok())
+                                }
+                                worker.as_mut().and_then(|p| p.sample(at, &gate))
+                            };
+                            if let Some(c) = sample {
+                                break c;
+                            }
+                            if gate.load(Ordering::Acquire) == 255 {
+                                return;
+                            }
+                            if !cfg!(test) {
+                                let why = match worker.as_mut() {
+                                    None => "启动失败".to_string(),
+                                    Some(p) => match p.0.try_wait() {
+                                        Ok(Some(status)) => format!("解码器退出 {status}"),
+                                        _ => "超时或无图像".to_string(),
+                                    },
+                                };
+                                strip_diagnostic(&why, j, n, errors);
+                            }
+                            worker = None;
+                            decoder = None;
+                            errors += 1;
+                            if errors >= 2 {
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(200));
+                        };
+                        complete[j] = color;
+                        if tx.send((j, Some(color))).is_err() {
+                            return;
+                        }
+                    }
+                    if let Some(k) = key
+                        && stamp(&file, n, dur, fps).as_ref() == Some(&k)
+                        && let Ok(mut cache) = STRIPS.lock()
+                    {
+                        cache.push_front((k, complete));
+                        cache.truncate(12);
+                    }
+                });
         }
         let before = self.done;
         if let Some(rx) = &self.receiver {
@@ -539,6 +696,7 @@ impl Strip {
                     }
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => {
+                        self.failed = self.done < self.colors.len();
                         self.receiver = None;
                         break;
                     }
@@ -606,7 +764,7 @@ mod tests {
         #[test]
         fn strip_resumes_and_fills_nearest_column(n in 2usize..160,a in 0usize..500,b in 0usize..500) {
             let (tx,rx)=mpsc::sync_channel(2);
-            let mut strip=Strip{generation:1,resolution:n,colors:vec![None;n],receiver:Some(rx),raster:Vec::new(),throttle:Default::default(),done:0};
+            let mut strip=Strip{failed:false,generation:1,resolution:n,colors:vec![None;n],receiver:Some(rx),raster:Vec::new(),throttle:Default::default(),done:0};
             let (left,right)=(a%(n/2),n/2+b%(n-n/2));
             strip.tick(1,None,1.,24.,n,254);
             tx.send((left,Some(11))).unwrap();
@@ -675,4 +833,51 @@ mod tests {
             assert!(p.image().is_none());
         }
     }
+}
+
+fn strip_diagnostic(why: &str, sample: usize, total: usize, retries: u8) {
+    use std::io::Write;
+    let Some(dir) = std::env::var_os("LOCALAPPDATA") else {
+        return;
+    };
+    let dir = PathBuf::from(dir).join("PvPlayer");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let file = dir.join("strip.log");
+    if file.metadata().is_ok_and(|m| m.len() >= 64 * 1024) {
+        return;
+    }
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    if let Ok(mut log) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+    {
+        let _ = writeln!(
+            log,
+            "{ts} v{} sample={sample}/{total} retries={retries} {why}",
+            env!("CARGO_PKG_VERSION")
+        );
+    }
+}
+#[test]
+#[ignore = "packaged worker executable"]
+fn strip_process_recovers_from_decoder_exit() {
+    let Some(exe) = std::env::var_os("PV_TEST_PLAYER") else {
+        return;
+    };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/h264-aac.mp4");
+    let gate = std::sync::atomic::AtomicU8::new(0);
+    let mut w = StripWorker::open(Path::new(&exe), &path).unwrap();
+    let first = w.sample(0.5, &gate).unwrap();
+    w.0.kill().unwrap();
+    w.0.wait().unwrap();
+    assert!(w.sample(0.7, &gate).is_none());
+    drop(w);
+    let mut w = StripWorker::open(Path::new(&exe), &path).unwrap();
+    assert_eq!(w.sample(0.5, &gate), Some(first));
 }

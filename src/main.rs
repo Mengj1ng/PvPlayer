@@ -29,9 +29,11 @@ mod layers;
 mod library;
 mod lifecycle;
 mod locale;
+mod movie;
 mod preview;
 mod report;
 mod reveal;
+mod review;
 mod review_tools;
 mod sequence;
 mod session;
@@ -415,6 +417,18 @@ impl App {
             self.v.w = (rect.right as f32 / s).ceil() as i32;
             self.v.h = (rect.bottom as f32 / s).ceil() as i32;
             self.v.maximized = IsZoomed(self.win) != 0;
+            self.v.review.height = if self.session.ready
+                && !self.v.still
+                && (self.v.panel == Panel::Notes || !self.session.notes.items.is_empty())
+            {
+                if self.v.h >= 500 {
+                    (self.session.notes.items.len().clamp(1, 3) as i32) * 16 + 2
+                } else {
+                    18
+                }
+            } else {
+                0
+            };
             let R(_, y, w, h) = self.v.viewport();
             let px = |x| (x as f32 * s).round() as i32;
             let r = R(
@@ -739,6 +753,7 @@ impl App {
         let hint = if self.popup.is_none()
             && self.input.is_none()
             && self.v.drag == Blank
+            && self.v.review.drag.is_none()
             && unsafe { GetForegroundWindow() == self.win && IsIconic(self.win) == 0 }
         {
             if let Marker(f) = self.v.hit() {
@@ -888,6 +903,8 @@ impl App {
         dirty |= self.creator_tick();
         dirty |= self.qc_tick();
         dirty |= self.report_tick();
+        dirty |= self.review_tick();
+        dirty |= self.fit_note_input();
         dirty |= self.live_filter();
         dirty |= self.search_tick();
         if let Ok(msg) = self.jobs.1.try_recv() {
@@ -1008,6 +1025,10 @@ impl App {
             4
         };
         let resolution = [384, 768, 1536][self.prefs[prefs::density]];
+        if !s.strip_enabled && !s.strip.colors.is_empty() {
+            s.strip = Default::default();
+        }
+        let failed = s.strip.failed;
         dirty |= s.strip.tick(
             s.generation,
             s.seq
@@ -1019,6 +1040,10 @@ impl App {
             resolution,
             pace,
         );
+        if !failed && s.strip.failed {
+            s.notice = Some("色带采样失败或超时 · 关闭后重开可重试".into());
+            dirty = true;
+        }
         self.v.opening(
             self.session.generation,
             self.session.loading,
@@ -1140,9 +1165,10 @@ impl App {
             || self.preview.active
             || self.v.hit() == Seek
             || self.v.drag != Blank
+            || self.v.review.only && playing
         {
             16
-        } else if self.v.search_active {
+        } else if self.v.search_active || self.v.edit_note.is_some() {
             48
         } else if self.displays.scopes.open {
             if self.session.st.pause { 48 } else { 16 }
@@ -1385,6 +1411,7 @@ impl App {
     }
     fn delete_note(&mut self, frame: u64, mark: Option<usize>) {
         self.pan.deselect();
+        self.v.review.selected = None;
         let s = &mut self.session;
         let looping =
             s.st.timeline()
@@ -1392,9 +1419,11 @@ impl App {
                 .is_some_and(|(tc, (a, b))| {
                     s.notes.items.iter().any(|n| {
                         n.frame == frame
-                            && n.end > frame
-                            && tc.frame(a) == frame
-                            && tc.frame(b) == n.end.saturating_add(1)
+                            && tc.frame(a) == frame.saturating_sub(self.v.review.padding(s.st.fps))
+                            && tc.frame(b)
+                                == n.end
+                                    .saturating_add(1 + self.v.review.padding(s.st.fps))
+                                    .min((s.st.dur * s.st.fps).ceil() as u64)
                     })
                 });
         s.notice = Some(match s.notes.remove(frame, mark) {
@@ -1546,7 +1575,9 @@ impl App {
                 }
             }
             LutOpen => {
-                if let Some(path) = input::choose(self.win, false) {
+                if let Some(path) =
+                    input::file_dialog(self.win, false, "Adobe CUBE LUT\0*.cube\0", "cube")
+                {
                     s.notice = Some(match s.load_lut(path) {
                         Ok(()) => "已加载监看 LUT".into(),
                         Err(e) => e,
@@ -1673,7 +1704,10 @@ impl App {
                     self.session.notice = Some("请等待波形生成，在画面事件附近再次测量".into());
                 }
             }
-            CopyFrame => s.m.command(612, &["screenshot-raw", "video", "rgba"]),
+            CopyFrame => {
+                self.v.review.copy = None;
+                s.m.command(612, &["screenshot-raw", "video", "rgba"]);
+            }
             TsRetry => s.retry_ts(),
             Program(index) => s.m.set("edition", &Value::Int(index as i64)),
             FilterQueue => {
@@ -1722,6 +1756,7 @@ impl App {
             }
             PenColor(i) => self.recolor(i),
             History(redo) => {
+                self.v.review.selected = None;
                 self.pan.deselect();
                 if let Some(tc) = s.st.timeline() {
                     let frame = tc.frame(s.st.clamp(s.st.time()));
@@ -1787,15 +1822,22 @@ impl App {
                 if let Some(tc) = s.st.timeline()
                     && let Some((i, frame)) = s.notes.step(tc.frame(s.st.time()), next)
                 {
-                    self.v.note_offset = i.saturating_sub(1);
+                    self.v.note_offset = i;
+                    self.v.review.line = 0;
                     self.action(NoteAt(frame));
                 }
             }
             LoopNote(f) => {
+                self.v.review.only = false;
                 if let Some(tc) = s.st.timeline()
                     && let Some(n) = s.notes.items.iter().find(|n| n.frame == f)
                 {
-                    let end = n.end.saturating_add(1);
+                    let pad = self.v.review.padding(s.st.fps);
+                    let f = f.saturating_sub(pad);
+                    let end = n
+                        .end
+                        .saturating_add(1 + pad)
+                        .min((s.st.dur * s.st.fps).ceil() as u64);
                     if s.st
                         .a
                         .zip(s.st.b)
@@ -1843,7 +1885,7 @@ impl App {
                     job.cancel();
                 } else if s.ready
                     && !s.notes.items.is_empty()
-                    && let Some(path) = input::file_dialog(self.win, true, "HTML\0*.html\0", "html")
+                    && let Some(path) = input::feedback(self.win, s, "HTML\0*.html\0", "html")
                     && let Some(report) = report::Report::new(s)
                 {
                     match report.start(path) {
@@ -1855,25 +1897,8 @@ impl App {
                     }
                 }
             }
-            SaveNotes => {
-                if !s.notes.items.is_empty()
-                    && let Some(path) = input::choose(self.win, true)
-                {
-                    s.notice = Some(
-                        if !path
-                            .extension()
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
-                        {
-                            "请使用 .csv 后缀".into()
-                        } else {
-                            match std::fs::write(path, s.notes.csv(&s.title, &s.st)) {
-                                Ok(()) => "已导出 UTF-8 CSV".into(),
-                                Err(e) => e.to_string(),
-                            }
-                        },
-                    );
-                }
-            }
+            Lane => {}
+            ReviewOp(op) => self.review_action(op),
             ColorStrip => {
                 s.strip_enabled = !s.strip_enabled;
                 self.prefs[prefs::strip] = s.strip_enabled as usize;
@@ -1887,6 +1912,7 @@ impl App {
                 );
             }
             ClearCache => {
+                preview::clear_strips();
                 self.preview = Default::default();
                 s.strip = Default::default();
                 s.quick = Default::default();
@@ -2294,7 +2320,14 @@ impl App {
             69 if ctrl && alt => Capture(true),
             _ if alt => return,
             83 if ctrl && !shift => WriteNotes,
-            90 if ctrl && self.v.panel == Panel::Notes => History(shift),
+            46 if !repeat && self.v.review.selected.is_some() => {
+                DeleteNote(self.v.review.selected.take().unwrap())
+            }
+            90 | 89
+                if ctrl && (self.v.panel == Panel::Notes || self.v.review.selected.is_some()) =>
+            {
+                History(shift || key == 89)
+            }
             27 if self.v.full => Full,
             27 if self.prefs[prefs::esc_behavior] == 0 => Close,
             78 if ctrl => NotesPanel,
@@ -2633,7 +2666,7 @@ impl App {
                     return Some(0);
                 }
             }
-            if self.pan_event(msg, w, pos) {
+            if self.v.review.drag.is_none() && self.pan_event(msg, w, pos) {
                 return Some(0);
             }
             if msg == WM_COPYDATA {
@@ -2753,10 +2786,11 @@ impl App {
                     return Some(1);
                 }
                 WM_SYSKEYDOWN
-                    if matches!(
-                        w,
-                        49..=52 | 13 | 72 | 75 | 65 | 76 | 86 | 79 | 69 | 37 | 39 | 219 | 221
-                    ) =>
+                    if self.v.review.drag.is_none()
+                        && matches!(
+                            w,
+                            49..=52 | 13 | 72 | 75 | 65 | 76 | 86 | 79 | 69 | 37 | 39 | 219 | 221
+                        ) =>
                 {
                     self.key(w, l & (1 << 30) != 0)
                 }
@@ -2771,6 +2805,13 @@ impl App {
                     self.tick();
                     self.refresh();
                 }
+                WM_KEYDOWN | WM_SYSKEYDOWN if self.v.review.drag.is_some() => {
+                    if w == 27 {
+                        self.v.review.drag = None;
+                        ReleaseCapture();
+                        self.refresh();
+                    }
+                }
                 WM_KEYDOWN => self.key(w, l & (1 << 30) != 0),
                 WM_DROPFILES => {
                     self.v.entry = None;
@@ -2782,9 +2823,21 @@ impl App {
                     self.receive(paths, client, pt);
                     self.refresh();
                 }
+                WM_RBUTTONUP if matches!(self.v.hit(), Marker(_)) => {
+                    if let Marker(f) = self.v.hit() {
+                        self.v.review.selected = Some(f);
+                        self.show_menu(menu::marker(self, f));
+                    }
+                }
                 WM_RBUTTONUP if self.leave_annotation_tool() => (),
                 WM_RBUTTONUP | WM_NCRBUTTONUP => self.action(Menu),
                 WM_MOUSEMOVE => {
+                    if self.v.review.drag.is_some() {
+                        self.mouse(l, w, false);
+                        self.move_marker(w & 4 != 0);
+                        self.refresh();
+                        return Some(0);
+                    }
                     if let Some((i, (a, b))) = self.creator.pick {
                         let (x, y) = xy(l);
                         if w & 1 == 0
@@ -2836,7 +2889,7 @@ impl App {
                 }
                 WM_LBUTTONDBLCLK => {
                     self.mouse(l, w, false);
-                    if let NoteRow(frame) = self.v.hit() {
+                    if let NoteRow(frame) | Marker(frame) = self.v.hit() {
                         self.action(EditNote(frame));
                     } else if self.v.hit() == Screen && self.prefs.flag(prefs::double) {
                         if let Some(pause) = self.before_click.take() {
@@ -2876,6 +2929,14 @@ impl App {
                     SetFocus(self.win);
                     self.mouse(l, w, false);
                     let a = self.v.hit();
+                    if matches!(a, Marker(_) | Lane) || a == Seek && GetKeyState(18) < 0 {
+                        if self.start_marker(a, GetKeyState(18) < 0) {
+                            self.hide_preview();
+                            SetCapture(self.win);
+                        }
+                        return Some(0);
+                    }
+                    self.v.review.selected = None;
                     if let Pick(i) = a {
                         self.creator.pick = Some((i, xy(l)));
                         SetCapture(self.win);
@@ -2917,6 +2978,15 @@ impl App {
                     }
                 }
                 WM_LBUTTONUP => {
+                    if self.v.review.drag.is_some() {
+                        self.mouse(l, w, false);
+                        self.move_marker(w & 4 != 0);
+                        let d = self.v.review.drag.take().unwrap();
+                        ReleaseCapture();
+                        self.end_marker(d);
+                        self.refresh();
+                        return Some(0);
+                    }
                     if let Some((i, _)) = self.creator.pick.take() {
                         ReleaseCapture();
                         self.mouse(l, w, false);
@@ -2941,6 +3011,9 @@ impl App {
                     }
                 }
                 WM_CAPTURECHANGED | WM_CANCELMODE | WM_KILLFOCUS => {
+                    if self.v.review.drag.take().is_some() {
+                        self.refresh();
+                    }
                     self.creator.pick = None;
                     if msg != WM_CAPTURECHANGED {
                         self.end_peek();
@@ -2969,10 +3042,17 @@ impl App {
                             (self.v.info_scroll as i32 - d.signum() * 2).max(0) as usize;
                         self.refresh()
                     } else if self.v.panel == Panel::Notes && over_sidebar {
-                        self.v.note_offset = self
-                            .v
-                            .note_offset
-                            .saturating_add_signed(-2 * d.signum() as isize);
+                        if d < 0 && self.v.review.more {
+                            self.v.review.line += 2;
+                        } else if d > 0 && self.v.review.line > 0 {
+                            self.v.review.line = self.v.review.line.saturating_sub(2)
+                        } else {
+                            self.v.note_offset = self
+                                .v
+                                .note_offset
+                                .saturating_add_signed(-d.signum() as isize);
+                            self.v.review.line = 0;
+                        }
                         self.refresh()
                     } else if self.v.panel == Panel::Quality && over_sidebar {
                         self.qc.scroll(d > 0);
@@ -3241,6 +3321,18 @@ fn run(verify_startup: bool) -> Result<(), String> {
     }
 }
 fn main() -> std::process::ExitCode {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == "--pv-strip-child")
+    {
+        return if let Some(file) = std::env::args_os().nth(2)
+            && preview::strip_child(std::path::Path::new(&file)).is_ok()
+        {
+            std::process::ExitCode::SUCCESS
+        } else {
+            std::process::ExitCode::FAILURE
+        };
+    }
     let verify = std::env::args_os().len() == 2
         && std::env::args_os()
             .nth(1)

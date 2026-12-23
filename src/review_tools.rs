@@ -181,34 +181,25 @@ impl Quality {
         (self.completed as f64 + self.fraction.unwrap_or(0.)) / self.files.len().max(1) as f64
     }
     fn report(&self) -> String {
-        let mut csv = String::from("\u{feff}文件,状态,候选数,秒,类型,复核\r\n");
+        let mut report = String::from("\u{feff}素材质检报告\r\n");
         let mut issues = self.findings.iter().peekable();
         for (i, f) in self.files.iter().enumerate() {
-            let path = f.path.to_string_lossy().replace('"', "\"\"");
-            let head = format!(
-                "\"{}{}\",{},{}",
-                if path.trim_start().starts_with(['=', '+', '-', '@']) {
-                    "'"
-                } else {
-                    ""
-                },
-                path,
+            report.push_str(&format!(
+                "\r\n{}\r\n{} · {} 处\r\n",
+                f.path.display(),
                 f.status,
                 f.count
-            );
-            if issues.peek().is_none_or(|v| v.file != i) {
-                csv.push_str(&format!("{head},,,\r\n"))
-            }
+            ));
             while let Some(v) = issues.next_if(|v| v.file == i) {
-                csv.push_str(&format!(
-                    "{head},{:.6},{},{}\r\n",
+                report.push_str(&format!(
+                    "  {:.6} 秒 · {} · {}\r\n",
                     v.issue.0,
                     v.issue.1,
                     if v.checked { "已复核" } else { "待复核" }
                 ));
             }
         }
-        csv
+        report
     }
 }
 struct Gate {
@@ -388,13 +379,13 @@ impl Quality {
             [
                 (PauseQc, if paused { "继续" } else { "暂停" }),
                 (CancelQc, "取消"),
-                (ExportQc, "导出 CSV"),
+                (ExportQc, "导出报告"),
             ]
         } else {
             [
                 (ScanQc, "当前素材"),
                 (BatchQc, "扫描列表"),
-                (ExportQc, "导出 CSV"),
+                (ExportQc, "导出报告"),
             ]
         };
         let bw = (w - 24) / 3;
@@ -627,13 +618,13 @@ impl App {
                 }
             }
             ExportQc => {
-                if let Some(path) = input::choose(self.win, true) {
+                if let Some(path) = input::file_dialog(self.win, true, "TXT\0*.txt\0", "txt") {
                     if self.qc.files.iter().any(|f| f.path == path)
                         || !path
                             .extension()
-                            .is_some_and(|e| e.eq_ignore_ascii_case("csv"))
+                            .is_some_and(|e| e.eq_ignore_ascii_case("txt"))
                     {
-                        s.notice = Some("请另存为 CSV 文件".into());
+                        s.notice = Some("请另存为 TXT 文件".into());
                     } else {
                         s.notice = Some(
                             if std::fs::write(path, self.qc.report()).is_ok() {
@@ -676,7 +667,16 @@ impl App {
         let s = &mut self.session;
         if let Some(img) = s.st.clipboard.take() {
             s.notice = Some(
-                if copy(self.win, img) {
+                if copy(
+                    self.win,
+                    img,
+                    self.v
+                        .review
+                        .copy
+                        .take()
+                        .filter(|(id, _)| *id == s.generation)
+                        .map(|(_, m)| m),
+                ) {
                     "当前帧已复制"
                 } else {
                     "剪贴板正忙，复制失败"
@@ -1160,7 +1160,7 @@ impl App {
         true
     }
 }
-fn copy(win: HWND, img: inspect::Pixels) -> bool {
+fn copy(win: HWND, img: inspect::Pixels, overlay: Option<(Vec<ink::Mark>, String)>) -> bool {
     use windows_sys::Win32::System::{DataExchange::*, Memory::*};
     unsafe {
         let n = img.w * img.h * 4;
@@ -1186,6 +1186,26 @@ fn copy(win: HWND, img: inspect::Pixels) -> bool {
         for (i, p) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let [r, g, b, _] = img.at(i % img.w, i / img.w);
             p.copy_from_slice(&[b, g, r, 255]);
+        }
+        if let Some((marks, label)) = overlay {
+            let area = R(0, 0, img.w as i32, img.h as i32);
+            let dc = GetDC(win);
+            let canvas = Canvas::new(dc, (area.2, area.3), 1.);
+            ReleaseDC(win, dc);
+            canvas.bitmap(area, area.2, area.3, pixels);
+            for mark in marks {
+                mark.paint(&canvas, area, ink::weight(area))
+            }
+            let size = (area.3 / 32).clamp(12, 120);
+            let w = (canvas.text_width(&label, size, false) + size).min(area.2);
+            let box_ = R((area.2 - w) / 2, area.3 - size * 3, w, size * 2);
+            canvas.round(box_, size / 5, ink::LABEL);
+            canvas.raw_text(box_, &label, size, ink::LABEL_TEXT, true);
+            if !canvas.read_bgra(pixels) {
+                GlobalUnlock(mem);
+                GlobalFree(mem);
+                return false;
+            }
         }
         GlobalUnlock(mem);
         if OpenClipboard(win) != 0 {
@@ -1235,7 +1255,7 @@ mod tests {
         assert!(!q.running());
         assert!(
             q.report()
-                .contains("\"'=1,2.mp4\",已完成,1,0.100000,黑帧开始")
+                .contains("=1,2.mp4\r\n已完成 · 1 处\r\n  0.100000 秒 · 黑帧开始")
         );
         assert!(q.report().contains("已取消"));
     }

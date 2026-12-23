@@ -724,6 +724,65 @@ impl Canvas {
             GdipDeletePath(path);
         });
     }
+    // Closed paths on a 48-unit grid. Hollow tools use even/odd cutouts
+    // so selected and hovered backgrounds remain visible through the icon.
+    #[rustfmt::skip]
+    pub fn note_icon(&self,tool:crate::ink::Tool,r:R,fg:u32){
+        use crate::ink::Tool::*;
+        let (x,y)=r.mid();
+        let paths:&[&[i16]]=match tool{
+            Cursor=>&[&[
+                8,6, 8,3,10,2,13,4, 13,4,40,22,40,22, 43,24,42,27,39,27,
+                39,27,28,28,28,28, 28,28,34,39,34,39, 36,43,29,47,27,43,
+                27,43,21,31,21,31, 21,31,12,39,12,39, 10,41,8,40,8,37, 8,37,8,6,8,6
+            ]],
+            Arrow=>&[&[
+                7,36, 7,36,25,18,25,18, 25,18,18,14,18,14, 16,13,16,10,19,10,
+                19,10,40,5,40,5, 42,5,43,6,43,8, 43,8,38,29,38,29, 38,32,35,32,34,30,
+                34,30,30,23,30,23, 30,23,12,41,12,41, 8,45,3,40,7,36
+            ]],
+            Box=>&[&[
+                11,7, 11,7,37,7,37,7, 42,7,44,9,44,14, 44,14,44,34,44,34, 44,39,42,41,37,41,
+                37,41,11,41,11,41, 6,41,4,39,4,34, 4,34,4,14,4,14, 4,9,6,7,11,7
+            ],&[
+                12,12, 12,12,36,12,36,12, 38,12,39,13,39,15, 39,15,39,33,39,33, 39,35,38,36,36,36,
+                36,36,12,36,12,36, 10,36,9,35,9,33, 9,33,9,15,9,15, 9,13,10,12,12,12
+            ]],
+            Oval=>&[&[
+                24,6, 36,6,45,14,45,24, 45,34,36,42,24,42, 12,42,3,34,3,24, 3,14,12,6,24,6
+            ],&[
+                24,11, 33,11,40,17,40,24, 40,31,33,37,24,37, 15,37,8,31,8,24, 8,17,15,11,24,11
+            ]],
+            Pen=>return self.glyph(icons::EDIT,x,y,21,fg),
+            Text=>&[&[
+                9,6, 9,6,39,6,39,6, 41,6,42,7,42,9, 42,9,42,15,42,15, 42,18,37,18,37,15,
+                37,15,37,12,37,12, 37,12,27,12,27,12, 27,12,27,37,27,37, 27,37,31,37,31,37,
+                35,37,35,42,31,42, 31,42,17,42,17,42, 13,42,13,37,17,37, 17,37,21,37,21,37,
+                21,37,21,12,21,12, 21,12,11,12,11,12, 11,12,11,15,11,15, 11,18,6,18,6,15,
+                6,15,6,9,6,9, 6,7,7,6,9,6
+            ]],
+        };
+        self.curves((x as f32-10.,y as f32-10.),20./48.,paths,fg)
+    }
+    pub fn history_icon(&self, redo: bool, r: R, fg: u32) {
+        let (x, y) = r.mid();
+        let pos = |dx: i32, dy| (x + if redo { -dx } else { dx }, y + dy);
+        self.stroke(&[pos(-2, -7), pos(-7, -2), pos(-2, 3)], 2., fg);
+        self.stroke(
+            &[
+                pos(-6, -2),
+                pos(3, -2),
+                pos(5, -1),
+                pos(7, 1),
+                pos(7, 3),
+                pos(6, 5),
+                pos(4, 6),
+                pos(0, 6),
+            ],
+            2.,
+            fg,
+        );
+    }
     pub fn logo(&self, x: i32, y: i32, width: i32) {
         let scale = width as f32 / 1000.;
         let origin = (x as f32 - width as f32 * 0.5, y as f32 - width as f32 * 0.5);
@@ -880,9 +939,23 @@ impl Drop for Canvas {
         }
     }
 }
-#[cfg(test)]
 impl Canvas {
+    #[cfg(test)]
     pub fn save_frame(&self, path: std::path::PathBuf) {
+        let mut b = vec![0u8; (self.size.0 * self.size.1 * 4) as usize];
+        assert!(self.read_bgra(&mut b));
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, b).unwrap()
+    }
+    pub fn read_bgra(&self, b: &mut [u8]) -> bool {
+        if self.size.0 <= 0
+            || self.size.1 <= 0
+            || self.size.0 as usize * self.size.1 as usize * 4 != b.len()
+        {
+            return false;
+        }
         unsafe {
             GdipFlush(self.g, FlushIntentionSync);
             let (w, h) = self.size;
@@ -897,7 +970,6 @@ impl Canvas {
                 },
                 ..Default::default()
             };
-            let mut b = vec![0u8; (w * h * 4) as usize];
             SelectObject(self.dc, self.old);
             let rows = GetDIBits(
                 self.dc,
@@ -909,11 +981,7 @@ impl Canvas {
                 DIB_RGB_COLORS,
             );
             SelectObject(self.dc, self.bmp);
-            assert_eq!(rows, h);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).unwrap();
-            }
-            std::fs::write(path, b).unwrap()
+            rows == h
         }
     }
 }
