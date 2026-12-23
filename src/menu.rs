@@ -1401,6 +1401,16 @@ pub fn exports(app: &App) -> Vec<Item> {
             ),
         ]
     };
+    if v.job.is_none()
+        && let Some(outcome) = &v.last_export
+    {
+        let item = match outcome {
+            Ok(_) => cmd("定位上次导出的视频", ReviewOp(O::Locate)),
+            Err(e) => cmd(e, Blank),
+        };
+        list.insert(0, sep());
+        list.insert(0, item);
+    }
     list.extend([
         sep(),
         cmd("图文报告…", SaveReport),

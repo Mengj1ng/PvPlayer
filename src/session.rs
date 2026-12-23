@@ -143,12 +143,16 @@ impl Status {
     pub fn time(&self) -> f64 {
         self.pos
     }
+    pub fn frame_rate(&self) -> f64 {
+        Timeline::new(self.fps, "").map_or(self.fps, Timeline::rate)
+    }
     pub fn clamp(&self, t: f64) -> f64 {
         if !t.is_finite() {
             return 0.;
         }
         if self.dur > 0. && self.fps >= 1. && self.fps.is_finite() {
-            let last = ((self.dur * self.fps).round() - 1.).max(0.) / self.fps;
+            let rate = self.frame_rate();
+            let last = ((self.dur * rate).round() - 1.).max(0.) / rate;
             return t.clamp(0., last.min(self.dur));
         }
         t.max(0.)
@@ -158,7 +162,8 @@ impl Status {
             return 0.;
         }
         if self.fps >= 1. && self.fps.is_finite() {
-            self.clamp((t * self.fps).round() / self.fps)
+            let rate = self.frame_rate();
+            self.clamp((t * rate).round() / rate)
         } else {
             t.clamp(0., self.dur.max(0.))
         }

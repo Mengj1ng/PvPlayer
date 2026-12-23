@@ -1,18 +1,18 @@
 *{box-sizing:border-box}
 :root{--brand:#113e76;--fg:#171b22;--dim:#566982;--paper:#fff;--line:#dde5f0;--wash:#f4f7fb;--tint:#e7f0fc}
 html{color-scheme:light;background:var(--wash);color:var(--fg);font:15px/1.5 "Segoe UI","Microsoft YaHei UI",sans-serif}
-body{margin:auto;max-width:1080px;padding:36px clamp(16px,4vw,48px)}
+body{margin:auto;max-width:1080px;padding:28px clamp(16px,4vw,48px)}
 header>div,nav,.stamp,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 small,nav,.meta,footer,p span{font-size:13px;color:var(--dim)}
 footer small,nav span:last-child{margin-left:auto}
 h1,h2,p{overflow-wrap:anywhere}
-h1{font-size:clamp(20px,2.4vw,28px);margin:0 0 6px;line-height:1.35;letter-spacing:-.02em}
+h1{font-size:clamp(16px,1.6vw,18px);font-weight:600;margin:0 0 6px;line-height:1.35;letter-spacing:-.02em}
 .meta span+span{border-left:1px solid var(--line);padding-left:12px}
-nav{margin:22px 0 10px;gap:8px 20px}
+nav{margin:14px 0 10px;gap:8px 20px}
 label{display:flex;align-items:center;gap:8px;cursor:pointer;color:var(--brand);padding:5px 0}
 input{margin:0;width:16px;height:16px;accent-color:var(--brand)}
 main{background:var(--paper);border-radius:12px;padding:0 20px}
-article{display:grid;grid-template-columns:31% minmax(0,1fr);gap:clamp(16px,2.5vw,28px);align-items:center;padding:20px 0}
+article{display:grid;grid-template-columns:27% minmax(0,1fr);gap:clamp(16px,2.5vw,28px);align-items:center;padding:16px 0}
 article+article{border-top:1px solid var(--line)}
 figure{margin:0;min-width:0}
 button{display:block;border:none;background:none;padding:0;margin:0;width:100%;font:inherit}
@@ -25,10 +25,17 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--brand);outline-
 [popover] svg{width:94vw;height:84vh;display:block}
 [popover] span{display:block;margin:8px auto 0;font-size:14px}
 .missing{border-radius:7px;padding:24px 12px;color:var(--dim);font-size:13px;text-align:center;background:var(--wash)}
-.stamp{gap:6px 12px;font:600 14px/1.4 Consolas,monospace;color:var(--brand)}
-.stamp b{padding:3px 7px;background:var(--tint);border-radius:5px;font-size:13px}
-.stamp small{font-weight:400}
-h2{font-size:18px;line-height:1.4;margin:10px 0 3px}
+article>section{display:grid;grid-template-columns:auto minmax(0,1fr);gap:clamp(12px,2vw,26px);align-items:start}
+.stamp{gap:10px;align-items:start;flex-wrap:nowrap;font:14px/1.65 Consolas,"Microsoft YaHei UI",monospace;font-variant-numeric:tabular-nums;color:var(--dim)}
+.stamp b{font-weight:600;min-width:2ch;text-align:right;color:var(--brand)}
+article>section>div:last-child{min-width:0}
+article>section>div:last-child>small{display:inline-block;margin-top:3px;font-size:12px}
+article>section .stamp>div{min-width:9ch}
+article>section h2{font-size:16px;font-weight:500;line-height:1.6}
+
+.stamp time{white-space:nowrap}
+.stamp small{display:block;margin-top:4px;font-size:11px}
+h2{font-size:15px;font-weight:400;line-height:1.6;margin:0 0 4px;white-space:pre-wrap}
 p{margin:10px 0 0;font-size:14px}
 p span{color:var(--brand);font-weight:600;margin-right:12px;white-space:nowrap}
 footer{margin:16px 0}
@@ -38,17 +45,18 @@ footer{margin:16px 0}
 }
 @media screen and (max-width:680px){
  body{padding:18px 12px}main{padding:0 14px}article{grid-template-columns:1fr;gap:14px;padding:16px 0}
- nav span:last-child{margin-left:0}h2{font-size:16px}footer small{margin-left:0}
+ nav span:last-child{margin-left:0}h2{font-size:15px}footer small{margin-left:0}
 }
+@media screen and (max-width:440px){article>section{grid-template-columns:1fr;gap:8px}.stamp small{margin-top:0}}
 @page{size:A4 portrait;margin:13mm}
 @media print{
  *{print-color-adjust:exact;-webkit-print-color-adjust:exact}
  html{background:white;font-size:10pt}body,main{padding:0;max-width:none}nav,[popover]{display:none!important}button:focus-visible{outline:none}
  header{break-after:avoid;padding-bottom:4mm;border-bottom:1px solid var(--line)}
- h1{font-size:16pt;margin:3mm 0 1mm}
- article{grid-template-columns:65mm minmax(0,1fr);gap:6mm;padding:4mm 0;break-inside:avoid}
- .thumb svg{max-height:49mm}.thumb{border-radius:1.6mm}
- h2{font-size:12pt;margin:2mm 0 1mm;break-after:avoid}
+ h1{font-size:12pt;margin:3mm 0 1mm}
+ article{grid-template-columns:49mm minmax(0,1fr);gap:5mm;padding:3mm 0;break-inside:avoid}
+ .thumb svg{max-height:33mm}.thumb{border-radius:1.6mm}
+ article>section{gap:4mm}.stamp small{font-size:8pt}article>section h2{font-size:10pt;margin:0 0 1mm;break-after:avoid}
  p{font-size:10pt;margin-top:1.6mm;orphans:2;widows:2}
  .stamp{font-size:10pt}.meta,small,footer,p span,.stamp b{font-size:9pt}
  footer{border-top:1px solid var(--line);padding-top:3mm;margin:0}

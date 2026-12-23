@@ -7,6 +7,7 @@ pub enum Op {
     Flag(usize),
     Video,
     Cancel,
+    Locate,
     Exchange(bool),
     Color(u64, usize),
     Only,
@@ -27,13 +28,26 @@ pub struct State {
     pub opt: [usize; 4],
     pub off: [bool; 5],
     pub job: Option<movie::Job>,
+    pub last_export: Option<movie::Outcome>,
     pub only: bool,
     pub transfer: Option<(Vec<notes::Note>, f64)>,
     generation: u64,
 }
 impl State {
+    pub fn drag_hint(&self) -> Option<String> {
+        let (a, b) = self.drag.as_ref().filter(|d| d.moved)?.span;
+        Some(format!("#{a} – #{b}   ·   {} 帧", b - a + 1))
+    }
     pub fn export_label(&self) -> &str {
-        self.job.as_ref().map_or("导出 ▾", |j| j.label.as_str())
+        if let Some(j) = &self.job {
+            return j.label.as_str();
+        }
+        match &self.last_export {
+            None => "导出 ▾",
+            Some(Ok(_)) => "已导出 ▾",
+            Some(Err(e)) if e == "视频导出已取消" => "已取消 ▾",
+            Some(Err(_)) => "失败 ▾",
+        }
     }
     pub fn padding(&self, fps: f64) -> u64 {
         [0, 12, 24, fps.round() as u64][self.opt[3]]
@@ -78,10 +92,12 @@ impl View {
         if h == 0 || w <= 0 || s.st.dur <= 0. {
             return;
         }
-        c.rect(R(0, y, self.w, h), c.p.bar);
+        c.rect(r, c.p.bar);
         let Some(tc) = s.st.timeline() else { return };
         self.hits.push((r, Lane));
-        let pos = |f| (x + (tc.seconds(f) / s.st.dur * w as f64).round() as i32).clamp(x, x + w);
+        let ruler = self.ruler;
+        let pos =
+            |f| x + (ruler.local(tc.seconds(f) / s.st.dur).clamp(0., 1.) * w as f64).round() as i32;
         let mut edges = [i32::MIN; 3];
         let rows = (h as usize / 16).clamp(1, 3);
         let drag = self.review.drag.as_ref().filter(|d| d.moved);
@@ -95,7 +111,10 @@ impl View {
             );
         }
         for n in &s.notes.items {
-            if tc.seconds(n.frame) >= s.st.dur || drag.is_some_and(|d| d.original == Some(n.frame))
+            if tc.seconds(n.frame) >= s.st.dur
+                || tc.seconds(n.end) < ruler.at(0.) * s.st.dur
+                || tc.seconds(n.frame) > ruler.at(1.) * s.st.dur
+                || drag.is_some_and(|d| d.original == Some(n.frame))
             {
                 continue;
             }
@@ -123,8 +142,10 @@ impl View {
                     view::blend(c.p.bar, color, 0.43)
                 },
             );
-            for f in [l, end] {
-                c.round(R(f - 2, top, 4, 14), 2, color)
+            for (index, f) in [(n.frame, l), (n.end, end)] {
+                if ruler.contains(tc.seconds(index) / s.st.dur) {
+                    c.round(R(f - 2, top, 4, 14), 2, color);
+                }
             }
             if b.2 > 40 {
                 c.raw_text(
@@ -146,16 +167,6 @@ impl View {
                 2,
                 view::blend(c.p.bar, c.p.accent, 0.6),
             );
-            let text = format!("#{a} – #{b}   ·   {} 帧", b - a + 1);
-            let tw = (c.text_width(&text, 12, false) + 16).min(w);
-            let label = R(
-                (l + (end - l - tw) / 2).clamp(x, x + w - tw),
-                y + (h - 18) / 2,
-                tw,
-                18,
-            );
-            c.round(label, 3, c.p.layer);
-            c.raw_text(label, &text, 12, c.p.ink, true);
         }
     }
 }
@@ -170,7 +181,7 @@ impl App {
         )
     }
     fn last_frame(&self) -> u64 {
-        ((self.session.st.dur * self.session.st.fps).round() as u64).saturating_sub(1)
+        ((self.session.st.dur * self.session.st.frame_rate()).round() as u64).saturating_sub(1)
     }
     pub fn start_marker(&mut self, a: Action, alt: bool) -> bool {
         let Some(anchor) = self.cursor_frame(false) else {
@@ -184,13 +195,20 @@ impl App {
             let Some((r, _)) = self.v.hits.iter().rev().find(|p| p.1 == a) else {
                 return false;
             };
+            let visible = |frame| {
+                self.session.st.timeline().is_some_and(|tc| {
+                    self.v
+                        .ruler
+                        .contains(tc.seconds(frame) / self.session.st.dur)
+                })
+            };
             let handle = if alt {
                 Handle::End
             } else if f == n.end {
                 Handle::Move
-            } else if x < r.0 + 7.min(r.2 / 3) {
+            } else if x < r.0 + 7.min(r.2 / 3) && visible(f) {
                 Handle::Start
-            } else if x >= r.0 + r.2 - 7.min(r.2 / 3) {
+            } else if x >= r.0 + r.2 - 7.min(r.2 / 3) && visible(n.end) {
                 Handle::End
             } else {
                 Handle::Move
@@ -305,7 +323,11 @@ impl App {
         if let Some(job) = &mut v.job {
             if let Some(result) = job.poll() {
                 v.job = None;
-                s.notice = Some(result);
+                s.notice = Some(match &result {
+                    Ok(_) => "视频已导出 · 点击「已导出」定位文件".into(),
+                    Err(e) => e.clone(),
+                });
+                v.last_export = Some(result);
                 return true;
             }
             return std::mem::take(&mut job.changed);
@@ -344,6 +366,15 @@ impl App {
                 v.off[i] = !v.off[i];
                 self.show_menu(menu::exports(self))
             }
+            Op::Locate => {
+                if let Some(Ok(path)) = &v.last_export {
+                    if !path.is_file() {
+                        s.notice = Some("导出文件已移动或删除".into());
+                    } else if !creator::reveal(path) {
+                        s.notice = Some("无法打开文件夹".into());
+                    }
+                }
+            }
             Op::Cancel => {
                 if let Some(j) = &v.job {
                     j.cancel()
@@ -381,7 +412,7 @@ impl App {
                         1.
                     };
                     let shift = if offset == i32::MIN { 0 } else { offset };
-                    let last = ((s.st.dur * s.st.fps).round() as u64).saturating_sub(1);
+                    let last = ((s.st.dur * s.st.frame_rate()).round() as u64).saturating_sub(1);
                     let mut next = s.notes.items.clone();
                     for n in items {
                         let mut note = n.clone();

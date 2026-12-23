@@ -28,6 +28,9 @@ fn opening_animates_once_per_file_and_honors_reduced_motion() {
 
 #[track_caller]
 fn wait_for(app: &mut App, done: impl Fn(&App) -> bool) {
+    wait_until(app, 6, done)
+}
+fn wait_until(app: &mut App, seconds: u64, done: impl Fn(&App) -> bool) {
     let start = Instant::now();
     let interval = if std::env::var_os("PV_MOTION_BENCH").is_some() {
         1
@@ -47,7 +50,7 @@ fn wait_for(app: &mut App, done: impl Fn(&App) -> bool) {
             break;
         }
         assert!(
-            start.elapsed().as_secs() < 6,
+            start.elapsed().as_secs() < seconds,
             "timeout: {} {} ready {} pause {} time {} eof {} alpha {} hz {} edition {} seeking {} settled {}",
             app.session.title,
             app.session.error,
@@ -543,7 +546,9 @@ fn capture_documentation(app: &mut App, path: PathBuf) {
     let mut prefs = app.prefs;
     prefs[prefs::appearance] = 2;
     prefs[prefs::pause] = 1;
-    prefs[prefs::strip] = 0;
+    prefs[prefs::strip] = 1;
+    prefs[prefs::waveform] = 1;
+    prefs[prefs::time_ruler] = 1;
     prefs[prefs::remember] = 0;
     app.apply_prefs(prefs, false);
     app.session.open(vec![path]);
@@ -578,6 +583,24 @@ fn capture_documentation(app: &mut App, path: PathBuf) {
         render(app, name);
         app.action(Scopes);
     }
+    app.session.notes.remember = false;
+    app.session.notes.items.clear();
+    for (a, b, text) in [
+        (2620, 2705, "核对入场节奏，动作起点对齐鼓点"),
+        (2780, 2870, "检查高光层次，保留发丝细节"),
+        (2900, 2990, "转场提前两帧，对比动效衔接"),
+    ] {
+        app.session.notes.range(a, b, text).unwrap();
+    }
+    app.action(Tab(Panel::Notes));
+    for _ in 0..3 {
+        app.action(TimeScale(timeline::Scale::In));
+    }
+    let since = Instant::now();
+    wait_for(app, |_| since.elapsed() > Duration::from_millis(550));
+    app.v.mouse = (-1, -1);
+    render(app, "designer");
+    app.session.notes.reset();
 }
 fn render(app: &mut App, name: &str) {
     unsafe {
@@ -587,7 +610,10 @@ fn render(app: &mut App, name: &str) {
         if name.starts_with("live-") {
             app.session.scopes.paint_test(&c, app.v.viewport());
         }
-        let photo = matches!(name, "single-photo" | "next-photo");
+        let photo = matches!(
+            name,
+            "single-photo" | "next-photo" | "monitor" | "false-color" | "designer"
+        );
         let frame;
         let shot = if photo {
             let s = &mut app.session;
@@ -1898,6 +1924,50 @@ fn run_hidden(reference: Option<PathBuf>) {
         )
         .unwrap();
         eprintln!("create_us={}", create.elapsed().as_micros());
+        if let Some(path) = std::env::var_os("PV_REAL_CLIP") {
+            let dir = PathBuf::from(std::env::var_os("PV_REAL_DIR").unwrap());
+            app.session.pause_on_start = true;
+            app.session.open(vec![PathBuf::from(path)]);
+            wait_for(&mut app, |a| {
+                a.session.ready
+                    && a.session.st.pause
+                    && a.session.settled()
+                    && a.session.st.fps > 1.
+            });
+            app.session.notes.remember = false;
+            app.session.notes.items =
+                std::fs::read_to_string(std::env::var_os("PV_REAL_ROWS").unwrap())
+                    .unwrap()
+                    .lines()
+                    .map(|l| notes::Note::parse(l).unwrap())
+                    .collect();
+            let now = Instant::now();
+            app.v.review.job = Some(
+                movie::start(&app.session, dir.join("feedback.mp4"), [0; 4], [false; 5]).unwrap(),
+            );
+            app.v.report = Some(
+                report::Report::new(&app.session)
+                    .unwrap()
+                    .start(dir.join("feedback.html"))
+                    .unwrap(),
+            );
+            wait_until(&mut app, 180, |a| {
+                a.v.review.job.is_none() && a.v.report.is_none()
+            });
+            eprintln!("{:?} result={:?}", now.elapsed(), app.v.review.last_export);
+            assert_eq!(app.v.review.last_export, Some(Ok(dir.join("feedback.mp4"))));
+            let html = std::fs::read_to_string(dir.join("feedback.html")).unwrap();
+            assert_eq!(
+                html.matches("<figure>").count(),
+                app.session.notes.items.len()
+            );
+            app.session.notes.reset();
+            app.shutdown();
+            drop(app);
+            DestroyWindow(hwnd);
+            GdiplusShutdown(token);
+            return;
+        }
         if let Some(dir) = std::env::var_os("PV_REVIEW_TEST") {
             let dir = PathBuf::from(dir);
             app.session.pause_on_start = true;
@@ -1947,6 +2017,10 @@ fn run_hidden(reference: Option<PathBuf>) {
                 let mut c = Canvas::new(dc, size, scale);
                 c.p = if light { skin::LIGHT } else { skin::DARK };
                 v.paint(&c, &app.session, &app.displays, &mut app.qc);
+                let seek = v.hits.iter().find(|e| e.1 == Seek).unwrap().0;
+                let lane = v.hits.iter().find(|e| e.1 == Lane).unwrap().0;
+                let play = v.hits.iter().find(|e| e.1 == Play).unwrap().0;
+                assert!(seek.1 + seek.3 <= lane.1 && lane.1 + lane.3 <= play.1);
                 for (tool, name) in ink::Tool::ALL {
                     let hit = v.hits.iter().find(|p| p.1 == Pen(tool)).unwrap().0;
                     v.mouse = hit.mid();
@@ -1972,6 +2046,7 @@ fn run_hidden(reference: Option<PathBuf>) {
             assert!(app.start_marker(Marker(120), true));
             app.v.mouse.0 += 100;
             app.move_marker(false);
+            assert!(app.v.review.drag_hint().is_some());
             let drag = app.v.review.drag.take().unwrap();
             app.end_marker(drag);
             assert!(app.session.notes.items[0].end > 120);
@@ -2004,6 +2079,14 @@ fn run_hidden(reference: Option<PathBuf>) {
             );
             wait_for(&mut app, |a| a.v.review.job.is_none());
             eprintln!("1080p export {:?} {:?}", now.elapsed(), app.session.notice);
+            assert!(dir.join("1080p.mp4").is_file());
+            assert_eq!(app.v.review.last_export, Some(Ok(dir.join("1080p.mp4"))));
+            assert_eq!(app.v.review.export_label(), "已导出 ▾");
+            app.v.review.job = Some(
+                movie::start(&app.session, dir.join("1080p.mp4"), [0; 4], [false; 5]).unwrap(),
+            );
+            wait_for(&mut app, |a| a.v.review.job.is_none());
+            assert_eq!(app.v.review.export_label(), "失败 ▾");
             assert!(dir.join("1080p.mp4").is_file());
             app.session.notes.reset();
             app.shutdown();

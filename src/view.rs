@@ -58,6 +58,7 @@ pub enum Action {
     NoteRange,
     EditNote(u64),
     LoopNote(u64),
+    TimeScale(crate::timeline::Scale),
     StepNote(bool),
     WriteNotes,
     ShowInk,
@@ -188,6 +189,8 @@ impl Marquee {
 #[derive(Default)]
 pub struct View {
     pub review: crate::review::State,
+    pub ruler: crate::timeline::Ruler,
+    pub(crate) zoom_strip: Vec<u8>,
     pub edit_note: Option<u64>,
     pub search_active: bool,
     pub(crate) marquee: Option<Marquee>,
@@ -355,7 +358,7 @@ impl View {
         if self.still && self.input.is_none() {
             56
         } else {
-            84 + self.deck + self.review.height
+            84 + self.deck + self.review.height + self.ruler.height()
         }
     }
     fn offset(&self) -> i32 {
@@ -427,7 +430,8 @@ impl View {
             .map(|(r, _)| {
                 // The volume hit area includes both end pixels of the track.
                 let width = (r.2 - i32::from(a == Volume)).max(1);
-                ((self.mouse.0 - r.0) as f64 / width as f64).clamp(0., 1.)
+                let u = ((self.mouse.0 - r.0) as f64 / width as f64).clamp(0., 1.);
+                if a == Seek { self.ruler.at(u) } else { u }
             })
             .unwrap_or_default()
     }
@@ -561,11 +565,6 @@ impl View {
         let dirty = launching
             || self.load_progress() < 1.
             || self.entry_progress() < 1.
-            || (self.motion
-                && self
-                    .toast
-                    .as_ref()
-                    .is_some_and(|(_, at)| at.elapsed().as_millis() > 1400))
             || self.seek_hover != seek
             || fading
             || self.reveal != reveal
@@ -1108,7 +1107,10 @@ impl View {
             return None;
         }
         let offset = self.hits.iter().position(|(_, a)| *a == Seek)?;
-        Some((((self.h - 84) as f32 * self.scale).floor() as i32, offset))
+        Some((
+            ((self.h - self.bottom_height()) as f32 * self.scale).floor() as i32,
+            offset,
+        ))
     }
 
     fn paint_photo(&mut self, c: &Canvas, s: &Session, w: i32, h: i32) {
@@ -1177,11 +1179,17 @@ impl View {
             return;
         }
         if self.deck > 0 {
-            s.studio.paint(self, c, s, h - 84 - self.review.height);
+            s.studio.paint(
+                self,
+                c,
+                s,
+                h - 84 - self.review.height - self.ruler.height(),
+            );
         }
-        c.rect(R(0, h - 84, w, 84), c.p.bar);
+        let top = h - 84 - self.review.height - self.ruler.height();
+        c.rect(R(0, top, w, h - top), c.p.bar);
         if let Some((label, in_picture)) = &self.input {
-            self.hits.retain(|(r, _)| r.1 < h - 84);
+            self.hits.retain(|(r, _)| r.1 < top);
             if *in_picture {
                 c.text(R(32, h - 63, w - 64, 30), label, 13, c.p.dim, false);
                 return;
@@ -1190,8 +1198,7 @@ impl View {
             c.round(R(18, h - 55, w - 36, 42), 13, c.p.layer);
             return;
         }
-        let y = h - 63;
-        let mid = w / 2;
+        let y = top + self.ruler.height() + 21;
         let t = &s.st;
         let time = if self.drag == Seek {
             self.seek
@@ -1199,31 +1206,57 @@ impl View {
             t.time()
         };
         let pct = if t.dur > 0. {
-            (time / t.dur).clamp(0., 1.)
+            self.ruler.local(time / t.dur).clamp(0., 1.)
         } else {
             0.
         };
         let show_tc = (self.tc_mode != 0 || self.drag == Seek) && t.timeline().is_some();
         let pad = LG;
         let len = w - 2 * pad;
-        let dx = (pct * len as f64) as i32;
-        let seek_area = R(pad, y - LG, len, XXL);
+        let dx = (pct * len as f64).round() as i32;
+        let on_screen = t.dur > 0. && self.ruler.contains(time / t.dur);
+        let lane_top = y + 12;
+        let seek_area = R(
+            pad,
+            y - LG,
+            len,
+            if self.review.height > 0 {
+                lane_top - (y - LG)
+            } else {
+                XXL
+            },
+        );
         let seekable = (s.ready && t.dur > 0.) || self.drag == Seek;
         if seekable {
             self.hits.push((seek_area, Seek));
+        }
+        if self.ruler.visible {
+            self.hits
+                .push((R(pad, top, len, self.ruler.height()), Seek));
+            self.paint_ruler(c, s, R(pad, top, len, self.ruler.height()));
         }
         if s.strip_enabled {
             let width = s.strip.colors.len() as i32;
             c.pill(R(pad, y - 17, len, 9), c.p.track);
             if width > 0 {
-                c.clipped_bitmap(R(pad, y - 17, len, 9), width, &s.strip.raster);
+                let strip = R(pad, y - 17, len, 9);
+                if self.ruler.zoomed() {
+                    self.ruler
+                        .strip(&s.strip.raster, len.max(0) as usize, &mut self.zoom_strip);
+                    c.clipped_bitmap(strip, len, &self.zoom_strip);
+                } else {
+                    c.clipped_bitmap(strip, width, &s.strip.raster);
+                }
                 if s.strip.busy() {
                     c.rect(
                         R(
                             pad,
                             y - 19,
-                            (len as f64 * (s.strip.done as f64 / width as f64).clamp(0., 1.))
-                                as i32,
+                            (len as f64
+                                * self
+                                    .ruler
+                                    .local(s.strip.done as f64 / width as f64)
+                                    .clamp(0., 1.)) as i32,
                             1,
                         ),
                         c.p.mint,
@@ -1231,16 +1264,12 @@ impl View {
                 }
             }
         }
-        self.paint_markers(
-            c,
-            s,
-            R(pad, h - 84 - self.review.height, len, self.review.height),
-        );
+        self.paint_markers(c, s, R(pad, lane_top, len, self.review.height));
         let half = 2 + (self.seek_hover * 2.).round() as i32;
         c.pill(R(pad, y - half, len, 2 * half), c.p.track);
         c.pill(R(pad, y - half, dx, 2 * half), c.p.accent);
         let pulse = (std::f32::consts::PI * self.entry_progress()).sin().max(0.);
-        if pulse > 0. && self.drag != Seek {
+        if pulse > 0. && self.drag != Seek && on_screen {
             let r = 10 + (pulse * 3.).round() as i32;
             c.circle(pad + dx, y, r, blend(c.p.bar, c.p.accent, pulse * 0.18));
         }
@@ -1248,14 +1277,30 @@ impl View {
             c.rect(R(self.mouse.0 - 1, y - 6, 2, 12), c.p.ink);
         }
         for p in [t.a, t.b].into_iter().flatten() {
-            if t.dur > 0. && (0.0..=t.dur).contains(&p) {
+            if t.dur > 0. && self.ruler.contains(p / t.dur) {
                 c.rect(
-                    R(pad + (p / t.dur * len as f64) as i32, y - 5, 2, 10),
+                    R(
+                        pad + (self.ruler.local(p / t.dur) * len as f64).round() as i32,
+                        y - 5,
+                        2,
+                        10,
+                    ),
                     c.p.mint,
                 )
             }
         }
-        if seekable {
+        if seekable && on_screen {
+            if self.ruler.visible {
+                c.rect(
+                    R(
+                        pad + dx,
+                        top + 23,
+                        1,
+                        y - top - 23 + 12 + self.review.height,
+                    ),
+                    c.p.accent,
+                );
+            }
             c.circle(
                 pad + dx,
                 y,
@@ -1434,70 +1479,21 @@ impl View {
                 _ => {}
             });
         }
-        if let Some(digits) = &self.entry {
-            c.round(R(mid - 206, h - 82, 412, 34), 8, c.p.active);
-            c.text(
-                R(mid - 201, h - 82, 402, 34),
-                &format!(
-                    "{}    {:_<width$}    ·    Enter 跳转    Esc 取消",
-                    if self.tc_mode == 2 || !t.timeline().is_some_and(|tc| tc.sourced) {
-                        "片内帧"
-                    } else {
-                        "源时码"
-                    },
-                    digits,
-                    width = if t.fps >= 100. { 9 } else { 8 }
-                ),
-                13,
-                c.p.mint,
-                true,
-            );
-        } else if let Some(sample) = &self.sample {
-            let width = (w - 36).min(680);
-            c.round(R(mid - width / 2, h - 91, width, 46), 7, c.p.layer);
-            crate::inspect::readout(
-                c,
-                s,
-                self.mouse,
-                self.viewport(),
-                R(mid - width / 2 + 8, h - 91, width - 16, 46),
-                sample,
-            );
-        } else if let Some((s, at)) = &self.toast
-            && self.drag != Seek
-            && !matches!(self.hit(), Seek | Marker(_))
-        {
-            let exit = if self.motion {
-                theme::feedback_exit((at.elapsed().as_secs_f32() - 1.43) / 0.17)
-            } else {
-                0.
-            };
-            c.round(
-                R(mid - 185, h - 82, 370, 34),
-                8,
-                blend(c.p.hot, c.p.bar, exit),
-            );
-            c.text(
-                R(mid - 179, h - 82, 358, 34),
-                s,
-                13,
-                blend(c.p.ink, c.p.bar, exit),
-                true,
-            );
-        }
     }
-    pub fn bubble_bounds(&self, r: R, width: i32, marker: bool) -> R {
+    pub fn popup_top(&self, height: i32) -> i32 {
+        self.h - self.bottom_height() - SM - height
+    }
+    pub fn bubble_bounds(&self, r: R, width: i32, above: bool) -> R {
         let x = (r.mid().0 - width / 2).clamp(SM, (self.w - width - SM).max(SM));
-        let y = if marker {
-            // Float above the entire transport, including its waveform.
-            let view = self.viewport();
-            (view.1 + view.3).min(self.h - self.bottom_height()) - SM - XXL
+        let limit = self.popup_top(XXL);
+        let y = if above {
+            limit
         } else if r.1 < self.h / 2 {
             r.1 + r.3 + SM
         } else {
             r.1 - SM - XXL
         };
-        R(x, y.clamp(SM, (self.h - SM - XXL).max(SM)), width, XXL)
+        R(x, y.min(limit).max(0), width, XXL)
     }
     pub fn queue_count(&self, total: usize) -> usize {
         if self.query.is_empty() {
@@ -1537,6 +1533,14 @@ impl View {
             Stop => "关闭播放  F4",
             Options(_) => "选项  F5",
             Open => "打开文件  F3",
+            TimeScale(op) => match op {
+                crate::timeline::Scale::Earlier => "向前平移时间线",
+                crate::timeline::Scale::Later => "向后平移时间线",
+                crate::timeline::Scale::Fit => "显示完整时间线",
+                crate::timeline::Scale::In => "放大时间线",
+                crate::timeline::Scale::Out => "缩小时间线",
+            },
+            LoopNote(_) => "循环播放或停止此区间",
             Time => "Ctrl+单击复制时码 · 加 Shift 复制帧号",
             Alpha => "透明背景  Shift+G",
             Speed => "播放速度",
@@ -1931,8 +1935,13 @@ impl View {
             let index = i - usize::from(extra && editing.is_some_and(|a| i > a));
             let n = &book.items[index];
             let current = (n.frame..=n.end).contains(&frame);
-            let width = r.2 - 44 - MD - SM;
-            let cap = ((limit - top - 40) / 22).max(1) as usize;
+            let number = format!("{}.", index + 1);
+            let nx = r.0 + SM;
+            let tx = nx + c.text_width(&format!("{}.", len.max(9)), 12, true) + 6;
+            let tw = c.text_width(&stamp(n.frame), 12, true) + 4;
+            let body = tx + tw + SM;
+            let width = (r.0 + r.2 - 44 - body).max(1);
+            let cap = ((limit - top - 18) / 22).max(1) as usize;
             let first = i == self.note_offset;
             let skip = if first { self.review.line } else { 0 };
             let lines = wrap(n.summary(), width, skip + cap + 1, |t| {
@@ -1947,7 +1956,7 @@ impl View {
                 self.review.more = lines.len() > start + cap;
             }
             let lines = &lines[start..(start + cap).min(lines.len())];
-            r.3 = (40 + 22 * lines.len() as i32).max(64);
+            r.3 = (18 + 22 * lines.len() as i32).max(64);
             top += r.3 + XS;
             let left = R(r.0, r.1, r.2 - 44, r.3);
             let over = left.hit(self.mouse);
@@ -1965,31 +1974,27 @@ impl View {
             self.hits.push((left, NoteRow(n.frame)));
             let range = n.frame != n.end;
             let right = r.0 + r.2;
-            let time = if range {
-                let both = format!("{} – {}", stamp(n.frame), stamp(n.end));
-                if c.text_width(&both, 12, true) > left.2 - 70 {
-                    format!("#{} – #{}", n.frame, n.end)
-                } else {
-                    both
+            c.mono(R(nx, r.1 + 9, tx - nx, 22), &number, 12, c.p.dim, false);
+            let mut color = if current { c.p.accent } else { c.p.dim };
+            if range {
+                let button = R(tx - 3, r.1 + 6, tw + 6, 50);
+                let looping = s.st.a.zip(s.st.b).is_some_and(|(a, b)| {
+                    tc.frame(a) == n.frame.saturating_sub(self.review.padding(s.st.fps))
+                        && tc.frame(b)
+                            == n.end
+                                .saturating_add(1 + self.review.padding(s.st.fps))
+                                .min(tc.frame(s.st.dur))
+                });
+                let col = self.button(c, button, LoopNote(n.frame), looping);
+                if looping || button.hit(self.mouse) {
+                    color = col;
                 }
-            } else {
-                format!("{}   #{}", stamp(n.frame), n.frame)
-            };
-            c.mono(
-                R(
-                    r.0 + MD,
-                    r.1 + 6,
-                    (left.2 - if range { 70 } else { 16 }).max(1),
-                    22,
-                ),
-                &time,
-                CAPTION,
-                if current { c.p.accent } else { c.p.dim },
-                false,
-            );
+                c.mono(R(tx, r.1 + 31, tw, 22), &stamp(n.end), 12, color, false);
+            }
+            c.mono(R(tx, r.1 + 9, tw, 22), &stamp(n.frame), 12, color, false);
             for (j, line) in lines.iter().enumerate() {
                 c.raw_text(
-                    R(r.0 + MD, r.1 + 30 + j as i32 * 22, width, 22),
+                    R(body, r.1 + 9 + j as i32 * 22, width, 22),
                     line,
                     TEXT,
                     c.p.ink,
@@ -2032,18 +2037,6 @@ impl View {
                     c.p.dim
                 },
             );
-            if range {
-                let button = R(right - 96, r.1 + 3, 50, 28);
-                let looping = s.st.a.zip(s.st.b).is_some_and(|(a, b)| {
-                    tc.frame(a) == n.frame.saturating_sub(self.review.padding(s.st.fps))
-                        && tc.frame(b)
-                            == n.end
-                                .saturating_add(1 + self.review.padding(s.st.fps))
-                                .min((s.st.dur * s.st.fps).ceil() as u64)
-                });
-                let col = self.button(c, button, LoopNote(n.frame), looping);
-                c.text(button, if looping { "停止" } else { "循环" }, 12, col, true);
-            }
         }
         if grid.footer {
             let available = w - 28;
@@ -2081,7 +2074,8 @@ impl View {
                 let ink = if count > 0
                     || a == WriteNotes && (s.ready || book.dirty())
                     || a == SaveReport && self.report.is_some()
-                    || matches!(a, ReviewOp(_)) && self.review.job.is_some()
+                    || matches!(a, ReviewOp(_))
+                        && (self.review.job.is_some() || self.review.last_export.is_some())
                 {
                     let col = self.button(c, r, a, matches!(a, ReviewOp(_)));
                     if a == DeleteNotes && r.hit(self.mouse) {
@@ -2281,8 +2275,10 @@ mod interaction_tests {
         }
         #[test]
         fn marker_popup_above_transport(w in 640i32..4000,h in 408i32..2161,deck in 0i32..120,x in 0i32..4000,width in 36i32..389) {
-            let v=View{w,h,deck,..Default::default()};
-            let r=v.bubble_bounds(R(x.min(w),h-60,12,15),width,true);
+            let mut v=View{w,h,deck,..Default::default()};
+            v.review.height=[0,18,34,50][x as usize%4];
+            for ht in [32,46,140] {proptest::prop_assert!(v.popup_top(ht)+ht<=h-v.bottom_height()-SM);}
+            let r=v.bubble_bounds(R(x.min(w),h-60,12,15),width,x%2==0);
             proptest::prop_assert!(r.0>=0 && r.0+r.2<=w && r.1+r.3<=v.viewport().1+v.viewport().3-SM);
         }
         #[test]

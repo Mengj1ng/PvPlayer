@@ -239,6 +239,17 @@ fn seek_entry(s: &mut Session, r: &Entry) {
         s.seek(time)
     }
 }
+pub fn reveal(path: &std::path::Path) -> bool {
+    let Some(dir) = std::env::var_os("SystemRoot") else {
+        return false;
+    };
+    let mut arg = OsString::from("/select,");
+    arg.push(path);
+    std::process::Command::new(PathBuf::from(dir).join("explorer.exe"))
+        .arg(arg)
+        .spawn()
+        .is_ok()
+}
 impl App {
     pub fn creator_tick(&mut self) -> bool {
         if self.session.ready
@@ -547,17 +558,9 @@ impl App {
             }
             Reveal => {
                 if let Some(path) = current(s)
-                    && let Some(dir) = std::env::var_os("SystemRoot")
+                    && !reveal(&path)
                 {
-                    let mut arg = OsString::from("/select,");
-                    arg.push(path);
-                    if std::process::Command::new(PathBuf::from(dir).join("explorer.exe"))
-                        .arg(arg)
-                        .spawn()
-                        .is_err()
-                    {
-                        s.notice = Some("无法打开文件夹".into())
-                    }
+                    s.notice = Some("无法打开文件夹".into())
                 }
             }
             Peek => {

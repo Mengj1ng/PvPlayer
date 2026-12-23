@@ -1191,3 +1191,17 @@ Alt + 拖动创建区间    ·    Shift 吸附	Alt + drag for a range    ·    S
 标记区间  Shift+N	Mark range  Shift+N	区間をマーク  Shift+N	구간 표시  Shift+N
 上一条批注	Previous note	前の注釈	이전 주석
 下一条批注	Next note	次の注釈	다음 주석
+时间标尺	Time ruler	時間目盛り	시간 눈금자
+显示自适应刻度，使用 − / + 缩放时间线	Adaptive ticks and − / + zoom controls	目盛りを自動調整し、− / + で拡大縮小	자동 눈금 및 − / + 확대·축소
+放大时间线	Zoom in on timeline	タイムラインを拡大	타임라인 확대
+缩小时间线	Zoom out on timeline	タイムラインを縮小	타임라인 축소
+向前平移时间线	Pan earlier	前へスクロール	이전 구간
+向后平移时间线	Pan later	後ろへスクロール	다음 구간
+显示完整时间线	Fit timeline	全体を表示	전체 타임라인
+循环播放或停止此区间	Toggle range loop	区間のループを切り替え	구간 반복 전환
+定位上次导出的视频	Show last export in Explorer	書き出した動画を表示	내보낸 동영상 위치 열기
+导出文件已移动或删除	Export moved or deleted	ファイルが移動または削除されました	내보낸 파일이 이동 또는 삭제됨
+已导出 ▾	Saved ▾	完了 ▾	완료 ▾
+已取消 ▾	Stopped ▾	中止 ▾	취소됨 ▾
+失败 ▾	Error ▾	失敗 ▾	실패 ▾
+视频已导出 · 点击「已导出」定位文件	Video exported · Click Saved to locate it	書き出し完了 · 「完了」で場所を表示	내보내기 완료 · 완료를 눌러 위치 확인

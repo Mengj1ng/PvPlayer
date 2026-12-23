@@ -417,9 +417,21 @@ impl App {
             self.v.w = (rect.right as f32 / s).ceil() as i32;
             self.v.h = (rect.bottom as f32 / s).ceil() as i32;
             self.v.maximized = IsZoomed(self.win) != 0;
+            let st = &self.session.st;
+            let follow = self.v.review.drag.is_none() && self.v.drag != Seek && st.dur > 0.;
+            self.v.ruler.sync(
+                self.session.generation,
+                self.session.ready
+                    && st.dur > 0.
+                    && !self.v.still
+                    && self.prefs.flag(prefs::time_ruler),
+                follow.then(|| st.time() / st.dur),
+            );
             self.v.review.height = if self.session.ready
                 && !self.v.still
-                && (self.v.panel == Panel::Notes || !self.session.notes.items.is_empty())
+                && (self.v.review.drag.is_some()
+                    || self.v.panel == Panel::Notes
+                    || !self.session.notes.items.is_empty())
             {
                 if self.v.h >= 500 {
                     (self.session.notes.items.len().clamp(1, 3) as i32) * 16 + 2
@@ -656,6 +668,18 @@ impl App {
         }
         if let Some((label, width)) = &self.tooltip {
             let width = *width;
+            if self.v.sample.as_ref() == Some(label) {
+                c.rect(R(0, 0, width, 46), c.p.layer);
+                inspect::readout(
+                    c,
+                    &self.session,
+                    self.v.mouse,
+                    self.v.viewport(),
+                    R(8, 0, width - 16, 46),
+                    label,
+                );
+                return;
+            }
             c.rect(R(0, 0, width, 32), c.p.hot);
             c.raw_text(R(8, 0, width - 16, 32), label, 13, c.p.ink, true);
             return;
@@ -753,10 +777,34 @@ impl App {
         let hint = if self.popup.is_none()
             && self.input.is_none()
             && self.v.drag == Blank
-            && self.v.review.drag.is_none()
             && unsafe { GetForegroundWindow() == self.win && IsIconic(self.win) == 0 }
         {
-            if let Marker(f) = self.v.hit() {
+            let center = R(0, 0, self.v.viewport().2, 0);
+            if self.v.review.drag.is_some() {
+                self.v
+                    .review
+                    .drag_hint()
+                    .map(|text| (R(self.v.mouse.0, 0, 0, 0), text, true))
+            } else if let Some(digits) = &self.v.entry {
+                let t = &self.session.st;
+                let mode = if self.v.tc_mode == 2 || !t.timeline().is_some_and(|tc| tc.sourced) {
+                    "片内帧"
+                } else {
+                    "源时码"
+                };
+                Some((
+                    center,
+                    format!(
+                        "{}    {:_<width$}    ·    Enter 跳转    Esc 取消",
+                        locale::tr(mode),
+                        digits,
+                        width = if t.fps >= 100. { 9 } else { 8 }
+                    ),
+                    true,
+                ))
+            } else if let Some(sample) = &self.v.sample {
+                Some((center, sample.clone(), true))
+            } else if let Marker(f) = self.v.hit() {
                 self.session
                     .notes
                     .items
@@ -776,6 +824,11 @@ impl App {
                 self.v
                     .hint()
                     .map(|(r, label)| (r, locale::tr(label).into_owned(), false))
+                    .or_else(|| {
+                        let (text, _) = self.v.toast.as_ref()?;
+                        (!self.v.still && !matches!(self.v.hit(), Seek | Lane))
+                            .then(|| (center, locale::tr(text).into_owned(), true))
+                    })
             }
         } else {
             None
@@ -783,14 +836,26 @@ impl App {
         if let Some((r, label, marker)) = hint
             && let Some(c) = &self.back_buffer
         {
-            let w = if let Some((prev, w)) = &self.tooltip
+            let sample = self.v.sample.as_ref() == Some(&label);
+            let w = if sample {
+                (self.v.w - 36).clamp(36, 680)
+            } else if let Some((prev, w)) = &self.tooltip
                 && prev == &label
+                && *w <= self.v.w - 16
             {
                 *w
             } else {
                 (c.text_width(&label, 13, false) + 20).clamp(36, (self.v.w - 16).clamp(36, 388))
             };
-            let target = self.v.bubble_bounds(r, w, marker);
+            let mut target = self.v.bubble_bounds(r, w, marker);
+            if sample {
+                target.3 = 46;
+                target.1 = self.v.popup_top(46);
+            }
+            if self.v.popup_top(target.3) < 0 {
+                self.hide_preview();
+                return;
+            }
             if !self
                 .tooltip
                 .as_ref()
@@ -822,6 +887,8 @@ impl App {
             || s.quick.visible()
             || s.scrubbing
             || self.v.drag != Blank
+            || self.v.review.drag.is_some()
+            || self.v.popup_top(height + 38) < 0
             || self.v.suppress_thumb
             || s.limit_preview()
             || !self.prefs.flag(prefs::preview)
@@ -858,7 +925,7 @@ impl App {
         let f = |x| (x as f32 * self.v.scale).round() as i32;
         let mut p = POINT {
             x: f((self.v.mouse.0 - width / 2 - 6).clamp(6, (self.v.w - width - 18).max(6))),
-            y: f((self.v.h - height - 143 - self.v.deck).max(0)),
+            y: f(self.v.popup_top(height + 38)),
         };
         unsafe {
             ClientToScreen(self.win, &mut p);
@@ -1091,7 +1158,7 @@ impl App {
                 && self.last_move.elapsed()
                     >= Duration::from_secs([2, 3, 5, 8][self.prefs[prefs::idle_delay]])
         };
-        let sliding = self.v.controls(hide);
+        let sliding = self.v.controls(hide && self.v.review.drag.is_none());
         dirty |= sliding;
         if self.v.full && self.v.slide > 0. && self.v.slide < 1. {
             self.chrome.request(self.win);
@@ -1423,7 +1490,7 @@ impl App {
                             && tc.frame(b)
                                 == n.end
                                     .saturating_add(1 + self.v.review.padding(s.st.fps))
-                                    .min((s.st.dur * s.st.fps).ceil() as u64)
+                                    .min(tc.frame(s.st.dur))
                     })
                 });
         s.notice = Some(match s.notes.remove(frame, mark) {
@@ -1834,10 +1901,7 @@ impl App {
                 {
                     let pad = self.v.review.padding(s.st.fps);
                     let f = f.saturating_sub(pad);
-                    let end = n
-                        .end
-                        .saturating_add(1 + pad)
-                        .min((s.st.dur * s.st.fps).ceil() as u64);
+                    let end = n.end.saturating_add(1 + pad).min(tc.frame(s.st.dur));
                     if s.st
                         .a
                         .zip(s.st.b)
@@ -1862,6 +1926,7 @@ impl App {
                 }
             }
             NoteAt(frame) | NoteRow(frame) | Marker(frame) => {
+                self.v.ruler.follow();
                 if let Some(tc) = s.st.timeline() {
                     s.m.set("pause", &Value::Flag(true));
                     s.seek(tc.seconds(frame));
@@ -1895,6 +1960,15 @@ impl App {
                         }
                         Err(e) => s.notice = Some(e.to_string()),
                     }
+                }
+            }
+            TimeScale(op) => {
+                if s.st.dur > 0. {
+                    self.v.ruler.change(
+                        op,
+                        (s.st.time() / s.st.dur).clamp(0., 1.),
+                        s.st.dur * s.st.frame_rate().max(1.),
+                    );
                 }
             }
             Lane => {}
@@ -2808,6 +2882,7 @@ impl App {
                 WM_KEYDOWN | WM_SYSKEYDOWN if self.v.review.drag.is_some() => {
                     if w == 27 {
                         self.v.review.drag = None;
+                        self.hide_preview();
                         ReleaseCapture();
                         self.refresh();
                     }
@@ -2835,6 +2910,7 @@ impl App {
                     if self.v.review.drag.is_some() {
                         self.mouse(l, w, false);
                         self.move_marker(w & 4 != 0);
+                        self.update_preview();
                         self.refresh();
                         return Some(0);
                     }
@@ -2982,6 +3058,7 @@ impl App {
                         self.mouse(l, w, false);
                         self.move_marker(w & 4 != 0);
                         let d = self.v.review.drag.take().unwrap();
+                        self.hide_preview();
                         ReleaseCapture();
                         self.end_marker(d);
                         self.refresh();
@@ -3012,6 +3089,7 @@ impl App {
                 }
                 WM_CAPTURECHANGED | WM_CANCELMODE | WM_KILLFOCUS => {
                     if self.v.review.drag.take().is_some() {
+                        self.hide_preview();
                         self.refresh();
                     }
                     self.creator.pick = None;

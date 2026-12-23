@@ -456,7 +456,7 @@ impl Report {
             let range = if n.frame == n.end {
                 String::new()
             } else {
-                format!(" – {}", tc.relative().format(end))
+                format!("<br>{}", tc.relative().format(end))
             };
             let span = if n.frame == n.end {
                 String::new()
@@ -481,7 +481,7 @@ impl Report {
             }
             write!(
                 out,
-                r#"<section><div class="stamp"><b>{:02}</b><time>{}{range}</time><small>#{}{span}</small></div><h2>{}</h2>"#,
+                r#"<section><div class="stamp"><b>{}.</b><div><time>{}{range}</time><small>#{}{span}</small></div></div><div><h2>{}</h2>"#,
                 i + 1,
                 tc.relative().format(at),
                 n.frame,
@@ -509,7 +509,7 @@ impl Report {
                     escape(reply)
                 )?;
             }
-            write!(out, "</section></article>")?;
+            write!(out, "</div></section></article>")?;
             done.store(i + 1, Ordering::Relaxed);
         }
         write!(

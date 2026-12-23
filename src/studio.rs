@@ -487,8 +487,8 @@ impl Studio {
         c.rect(R(0, y, width, v.deck), c.p.bar);
         if (cfg.flag(prefs::waveform) || cfg.flag(prefs::scenes)) && s.st.dur > 0. && w > 0 {
             let cy = bottom - 14;
-            let bars = (100. * s.st.dur) as usize;
-            let pos = |t: f64| (w as f64 * (t / s.st.dur)).round() as i32;
+            let bars = 100. * s.st.dur;
+            let pos = |t: f64| (w as f64 * v.ruler.local(t / s.st.dur)).round() as i32;
             c.rect(R(x, cy, w, 1), c.p.track);
             if cfg.flag(prefs::waveform) {
                 let ms = if v.motion {
@@ -501,7 +501,7 @@ impl Studio {
                 let mut recent = self.arriving.iter().peekable();
                 let mut age = 200.;
                 for i in 0..w as usize {
-                    let bin = |j: usize| (j as f64 / w as f64 * bars as f64) as usize;
+                    let bin = |j: usize| (v.ruler.at(j as f64 / w as f64) * bars + 1e-8) as usize;
                     let lo = bin(i);
                     let hi = bin(i + 1).max(lo + 1).min(self.wave.len());
                     if let Some(amp) = self.wave.get(lo..hi).and_then(|p| p.iter().max()) {

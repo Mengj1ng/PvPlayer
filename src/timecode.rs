@@ -41,6 +41,9 @@ impl Timeline {
     pub fn drop_frame(self) -> bool {
         self.drop > 0
     }
+    pub fn rate(self) -> f64 {
+        self.rate
+    }
     pub fn frame(self, t: f64) -> u64 {
         (t.max(0.) * self.rate).round() as u64
     }

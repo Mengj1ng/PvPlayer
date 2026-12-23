@@ -2,9 +2,9 @@
 
 **简体中文**　|　[English](README.en.md)
 
-**为视频设计师打造的 Windows 播放器。** 快速打开刚导出的成片，逐帧对鼓点，同屏看两版特效。
+**为视频设计师打造的 Windows 播放器。** 快速打开渲染结果，逐帧对鼓点，同屏看两版特效。哪里需要改，直接在画面上画出来。
 
-[**下载安装版**](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.0.6/PvPlayer-v2.0.6-win-x64-Setup.exe)　·　[便携版](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.0.6/PvPlayer-v2.0.6-win-x64.zip)　·　[MSI 与校验值](https://github.com/Mengj1ng/PvPlayer/releases/latest)　·　Windows x64
+[**下载安装版**](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.1.1/PvPlayer-v2.1.1-win-x64-Setup.exe)　·　[便携版](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.1.1/PvPlayer-v2.1.1-win-x64.zip)　·　[MSI 与校验值](https://github.com/Mengj1ng/PvPlayer/releases/latest)　·　Windows x64
 
 <p align="center"><img src="docs/pv-player.png" width="65.4%" alt="《原神》茜特菈莉角色预告第 4986 帧，底部可见音频波形和镜头色带"> <img src="docs/pv-scopes.png" width="32.7%" alt="同一帧的 RGB 波形、CIE 色度图、直方图与矢量图"></p>
 
@@ -41,6 +41,13 @@
 - **一段动作反复看**　设好起止帧循环播放，仔细看角色起手、镜头缓动和特效收尾是否自然。
 - **同屏比较两版特效**　同步播放新旧版本，拖动分界线看前后效果，切到差值模式找细微的位移。
 
+## 把修改意见说清楚
+
+- **找准要改的几帧**　放大时间标尺，按住 Alt 拖出一段动作。点批注正文跳回画面，点起止时间码循环看这一段。
+- **直接发给同事**　圈出位置、画箭头、写说明。导出带标注的视频，或发一份能放大截图的图文报告，对方用浏览器就能看。
+
+![放大到 8 倍的时间线。右侧列出三段批注，画面下方同时显示波形、镜头色带和区间](docs/pv-feedback.png)
+
 ## 剪辑与交付
 
 - **核对音乐卡点**　对着音频波形和镜头色带逐帧看，角色出招、特效炸开、画面切换有没有踩准鼓点。
@@ -54,11 +61,12 @@
 [使用手册](docs/guide.md) · [开发与构建](docs/DEV.md) · [AGPL-3.0-or-later](notices/Argus-AGPL-3.0.txt) · [第三方声明](THIRD_PARTY.md)
 
 <details>
-<summary><strong>v2.0.6 更新详情</strong></summary>
+<summary><strong>v2.1.1 更新详情</strong></summary>
 
-- 关闭播放器窗口后，保留托盘快速启动，也能移动或重命名刚看过的 PNG、EXR 序列文件夹。
-- 关窗或切换素材后，停止扫描旧的序列目录。
+- 时间标尺自动调整刻度，标注轨移到进度条下方。时间标尺可在设置中关闭。
+- 批注支持区间、跨版本复制、视频和图文导出。修复部分素材导出到最后却没有成片的问题。
+- 镜头色带改为独立进程采样。
 
-[完整更新说明](docs/release-2.0.6.md) · [历次更新](CHANGELOG.md)
+[完整更新说明](docs/release-2.1.1.md) · [历次更新](CHANGELOG.md)
 
 </details>

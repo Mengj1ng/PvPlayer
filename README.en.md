@@ -2,9 +2,9 @@
 
 [简体中文](README.md)　|　**English**
 
-**A Windows video player for motion designers and editors.** Open a fresh render, step through a cut to the beat, or compare two versions of a shot side by side.
+**A Windows video player for motion designers and editors.** Open a render, check a cut against the beat, compare two versions and mark changes right on the frame.
 
-[**Download the installer**](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.0.6/PvPlayer-v2.0.6-win-x64-Setup.exe) · [Portable ZIP](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.0.6/PvPlayer-v2.0.6-win-x64.zip) · [MSI and checksums](https://github.com/Mengj1ng/PvPlayer/releases/latest) · Windows x64
+[**Download the installer**](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.1.1/PvPlayer-v2.1.1-win-x64-Setup.exe) · [Portable ZIP](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.1.1/PvPlayer-v2.1.1-win-x64.zip) · [MSI and checksums](https://github.com/Mengj1ng/PvPlayer/releases/latest) · Windows x64
 
 <p align="center"><img src="docs/pv-player.png" width="65.4%" alt="Frame 4986 of the Genshin Impact Citlali teaser with an audio waveform and a strip of shot colors below the video"> <img src="docs/pv-scopes.png" width="32.7%" alt="RGB waveform, CIE chromaticity, histogram and vectorscope for the same frame"></p>
 
@@ -41,6 +41,13 @@
 - **Loop a move.** Set in and out points to fine-tune the anticipation of a pose, the easing of a camera move or the tail of an effect.
 - **Compare two versions in sync.** Drag a wipe across the shot to see what changed. Switch to difference mode to catch small shifts.
 
+## Show exactly what needs to change
+
+- **Pinpoint the frames.** Zoom in on the ruler and Alt-drag over a move. Click the note to jump to it or click the timecodes to loop that range.
+- **Share feedback.** Draw an arrow, circle a detail and add a note. Send a video with annotations burned in or a standalone HTML report with click-to-zoom stills.
+
+![Three timed notes alongside a shot, with the waveform, color strip and range markers at 8× timeline zoom](docs/pv-feedback.png)
+
 ## Editing and delivery
 
 - **Check timing against the beat.** Use the waveform and shot colors to see exactly where a hit, a burst of particles or a cut lands.
@@ -54,11 +61,12 @@
 [User guide (Chinese)](docs/guide.md) · [Build instructions (Chinese)](docs/DEV.md) · [AGPL-3.0-or-later](notices/Argus-AGPL-3.0.txt) · [Third-party notices](THIRD_PARTY.md)
 
 <details>
-<summary><strong>What's new in v2.0.6</strong></summary>
+<summary><strong>What's new in v2.1.1</strong></summary>
 
-- Move or rename PNG and EXR sequence folders after closing the window, even while PvPlayer stays in the system tray for quick startup.
-- Switching files or closing the window now cancels scans of the previous sequence folder.
+- The adaptive time ruler can be disabled in Timeline settings. Range markers now sit below the seek bar.
+- Copy notes between versions and export annotated videos or illustrated reports. Fixed missing exports when audio runs slightly longer than video.
+- Shot colors are sampled in a separate process.
 
-[Full release notes (Chinese)](docs/release-2.0.6.md) · [Changelog (Chinese)](CHANGELOG.md)
+[Full release notes (Chinese)](docs/release-2.1.1.md) · [Changelog (Chinese)](CHANGELOG.md)
 
 </details>

@@ -65,7 +65,7 @@ impl Note {
     pub fn region(&self) -> Option<Region> {
         self.marks.iter().find_map(Mark::region)
     }
-    fn parse(line: &str) -> Option<Self> {
+    pub(crate) fn parse(line: &str) -> Option<Self> {
         let mut fields = line.split('\t');
         let frame = fields.next()?.parse().ok()?;
         let mut note = Self::new(frame);
