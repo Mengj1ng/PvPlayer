@@ -170,13 +170,99 @@ fn child<'a>(data: &'a [u8], tag: &[u8; 4]) -> Option<&'a [u8]> {
         .map(|(_, payload)| payload)
 }
 
+// Only a small prefix is available for decoder selection. A container may
+// extend beyond the prefix, but every field used below must be present.
+fn prefix<'a>(mut data: &'a [u8], tag: &[u8; 4]) -> Option<&'a [u8]> {
+    while !data.is_empty() {
+        let (size, skip) = header(data, u64::MAX)?;
+        let end = usize::try_from(size).ok()?;
+        if data.get(4..8)? == tag {
+            return data.get(skip as usize..end.min(data.len()));
+        }
+        data = data.get(end..)?;
+    }
+    None
+}
+
+fn baseline_gop(data: &[u8]) -> Option<bool> {
+    let mdia = prefix(prefix(data, b"trak")?, b"mdia")?;
+    let mdhd = child(mdia, b"mdhd")?;
+    let scale = u32_at(
+        mdhd,
+        match mdhd.first()? {
+            0 => 12,
+            1 => 20,
+            _ => return None,
+        },
+    )?;
+    let table = prefix(prefix(mdia, b"minf")?, b"stbl")?;
+    let avc = child(child(table, b"stsd")?.get(8..)?, b"avc1")?;
+    let size = u32_at(avc, 24)?;
+    let width = size >> 16;
+    let height = size & 65535;
+    let stts = child(table, b"stts")?;
+    let delta = u32_at(stts, 12)?;
+    let sync = prefix(table, b"stss")?;
+    let gap = u32_at(sync, 12)?.checked_sub(u32_at(sync, 8)?)?;
+    Some(
+        child(avc.get(78..)?, b"avcC")?.get(..2)? == [1, 66]
+            && (2560..=4096).contains(&width)
+            && (720..=2160).contains(&height)
+            && u32_at(stts, 4)? == 1
+            && delta > 0
+            && scale > 0
+            && scale as f64 / delta as f64 <= 30.
+            && gap >= 120
+            && u32_at(sync, 4)? >= 2,
+    )
+}
+
+// Long reference chains in 4K AVC Baseline are expensive to feed one
+// packet at a time through D3D11. Select frame threading before load only.
+pub(super) fn threaded_seek(path: &Path) -> bool {
+    if !path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
+        || !std::thread::available_parallelism().is_ok_and(|n| n.get() >= 16)
+    {
+        return false;
+    }
+    let Some(std::path::Component::Prefix(p)) = path.components().next() else {
+        return false;
+    };
+    let std::path::Prefix::Disk(letter) = p.kind() else {
+        return false;
+    };
+    let root = [letter as u16, 58, 92, 0];
+    if unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) } != 3 {
+        return false;
+    }
+    let probe = || {
+        let mut file = File::open(path).ok()?;
+        let len = file.metadata().ok()?.len();
+        if len < 512 << 20 {
+            return None;
+        }
+        let mut head = [0; 8192];
+        let n = moov(&mut file, len, 6)?.min(head.len());
+        file.read_exact(&mut head[..n]).ok()?;
+        baseline_gop(&head[..n])
+    };
+    probe() == Some(true)
+}
+
 // Skip mdat even for multi-GB ProRes files. Bound allocations and parsing
 // work on untrusted inputs. Unsupported or incomplete tables fall back to mpv.
 fn read_index(path: &Path, stream: usize) -> Option<Index> {
     let mut file = File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
+    let mut data = vec![0; moov(&mut file, len, 256)?];
+    file.read_exact(&mut data).ok()?;
+    parse(&data, stream)
+}
+fn moov(file: &mut File, len: u64, limit: usize) -> Option<usize> {
     let mut offset = 0;
-    for _ in 0..256 {
+    for _ in 0..limit {
         let mut buf = [0; 16];
         file.seek(SeekFrom::Start(offset)).ok()?;
         file.read_exact(&mut buf).ok()?;
@@ -186,9 +272,7 @@ fn read_index(path: &Path, stream: usize) -> Option<Index> {
                 return None;
             }
             file.seek(SeekFrom::Start(offset + skip)).ok()?;
-            let mut data = vec![0; (size - skip) as usize];
-            file.read_exact(&mut data).ok()?;
-            return parse(&data, stream);
+            return Some((size - skip) as usize);
         }
         offset += size;
     }
@@ -353,6 +437,44 @@ fn parse(moov: &[u8], stream: usize) -> Option<Index> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn decode_hint_requires_complete_baseline_timing_and_sync_entries() {
+        fn atom(name: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            [&((body.len() + 8) as u32).to_be_bytes()[..], name, body].concat()
+        }
+        let sample = |profile, key: u32, width: u16| {
+            let mut avc = vec![0; 78];
+            avc[24..26].copy_from_slice(&width.to_be_bytes());
+            avc[26..28].copy_from_slice(&1740u16.to_be_bytes());
+            avc.extend(atom(b"avcC", &[1, profile]));
+            let mut desc = vec![0; 8];
+            desc.extend(atom(b"avc1", &avc));
+            let mut table = atom(b"stsd", &desc);
+            table.extend(atom(
+                b"stts",
+                &[0u32, 1, 90000, 1001].map(u32::to_be_bytes).concat(),
+            ));
+            table.extend(atom(
+                b"stss",
+                &[0u32, 2, 1, key].map(u32::to_be_bytes).concat(),
+            ));
+            let mut media = atom(b"mdhd", &[0u32, 0, 0, 24000].map(u32::to_be_bytes).concat());
+            media.extend(atom(b"minf", &atom(b"stbl", &table)));
+            atom(b"trak", &atom(b"mdia", &media))
+        };
+        let data = sample(66, 251, 3840);
+        assert_eq!(baseline_gop(&data), Some(true));
+        for n in 0..data.len() {
+            assert_ne!(baseline_gop(&data[..n]), Some(true));
+        }
+        for other in [
+            sample(100, 251, 3840),
+            sample(66, 31, 3840),
+            sample(66, 251, 1920),
+        ] {
+            assert_ne!(baseline_gop(&other), Some(true));
+        }
+    }
     #[test]
     fn window_uses_actual_span_and_rewinds() {
         let i = Index {

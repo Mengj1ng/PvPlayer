@@ -2,6 +2,11 @@ use super::*;
 
 const HOLD: Duration = Duration::from_millis(260);
 
+pub(super) struct Coast {
+    start: Instant,
+    generation: u64,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Press {
     key: usize,
@@ -36,6 +41,7 @@ fn direction(s: &Session, backward: bool) {
 impl App {
     pub(super) fn press_arrow(&mut self, key: usize, left: bool) {
         self.release_arrow(false);
+        self.session.quick.prime_keys();
         self.last_move = Instant::now();
         self.arrow = Some(Press {
             key,
@@ -55,6 +61,15 @@ impl App {
     }
 
     pub(super) fn update_arrow(&mut self) -> bool {
+        if let Some(c) = &self.coast {
+            let ms = c.start.elapsed().as_millis();
+            let s = &mut self.session;
+            if ms >= 500 || s.generation != c.generation || s.st.pause || !s.ready {
+                s.m.set("framedrop", &Value::Str("vo".into()));
+                self.coast = None;
+            }
+            return false;
+        }
         let Some(press) = &mut self.arrow else {
             return false;
         };
@@ -104,14 +119,17 @@ impl App {
     }
 
     pub(super) fn release_arrow(&mut self, tap: bool) {
+        if self.coast.take().is_some() {
+            self.session.m.set("framedrop", &Value::Str("vo".into()));
+        }
         let Some(press) = self.arrow.take() else {
             return;
         };
         let s = &mut self.session;
         let same = press.generation == s.generation && s.ready;
-        if let Some((start, base)) = press.rewind {
+        if let Some((_, base)) = press.rewind {
             if same {
-                let t = s.st.snap(base - start.elapsed().as_secs_f64() * 3.);
+                let t = s.shuttle.unwrap_or(base);
                 s.finish_drag(Some(t));
             }
         } else if let Some(old) = press.restore {
@@ -121,11 +139,17 @@ impl App {
             if old.backward {
                 direction(s, old.backward);
             }
-            s.configure_audio(self.prefs, Some(old.rate));
-            if same && !old.paused && !s.st.eof {
-                s.m.set("pause", &Value::Flag(false));
+            if tap && same && !old.paused && !old.backward && !s.st.eof && old.rate < 3. {
+                // Queued audio still spans the old speed. Present the intervening
+                // frames while the clock settles, then restore normal VO drops.
+                s.m.set("framedrop", &Value::Str("no".into()));
+                self.coast = Some(Coast {
+                    start: Instant::now(),
+                    generation: s.generation,
+                });
             }
-        } else if same && tap && !s.scrubbing {
+            s.configure_audio(self.prefs, Some(old.rate));
+        } else if same && tap && !s.scrubbing && press.start.elapsed() < HOLD {
             self.action(Step(if press.left { -1 } else { 1 }));
         }
     }

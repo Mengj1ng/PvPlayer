@@ -4455,6 +4455,175 @@ fn key_jump_latency() {
 
 #[test]
 #[ignore = "requires libmpv and a seekable video over 16 seconds"]
+fn key_hold_release_continuity() {
+    let file =
+        std::env::var_os("PV_KEY_FILE").unwrap_or_else(|| "samples/stress/scrub60.mp4".into());
+    hidden_control_probe(|app| {
+        app.apply_prefs(prefs::Prefs::default(), false);
+        app.session.m.set("mute", &Value::Flag(true));
+        app.session.open(vec![file.into()]);
+        wait_for(app, |a| {
+            a.session.ready && a.session.settled() && !a.session.st.pause
+        });
+        app.session.seek(5.);
+        wait_for(app, |a| a.session.settled() && a.session.st.pos >= 5.1);
+        for key in [102, 37, 39, 100] {
+            let left = matches!(key, 37 | 100);
+            let start_pos = app.session.st.pos;
+            app.event(WM_KEYDOWN, key, 0);
+            for _ in 0..16 {
+                app.event(WM_KEYDOWN, key, 1 << 30);
+                let sample = Instant::now();
+                wait_for(app, |_| sample.elapsed().as_millis() >= 60);
+                assert!(app.arrow.is_some(), "auto-repeat cancelled the hold");
+                if !left {
+                    assert!(!app.session.st.seeking);
+                }
+            }
+            let at = app.session.shuttle.unwrap_or(app.session.st.pos);
+            assert_eq!(app.session.shuttle.is_some(), left);
+            assert!(if left {
+                at < start_pos - 1.
+            } else {
+                at > start_pos + 1.
+            });
+            let seeks = app.session.completed_seeks;
+            app.event(WM_KEYUP, key, 0);
+            let released = Instant::now();
+            let prev = std::cell::Cell::new((at, 0.));
+            let worst = std::cell::Cell::new(0_f64);
+            wait_for(app, |a| {
+                let now = released.elapsed().as_secs_f64();
+                if !left {
+                    let (last, stamp) = prev.replace((a.session.st.pos, now));
+                    worst.set(
+                        worst
+                            .get()
+                            .max((a.session.st.pos - last).abs() - 3. * (now - stamp)),
+                    );
+                }
+                now > 0.55
+                    && a.session.settled()
+                    && !a.session.st.seeking
+                    && !a.session.st.pause
+                    && a.session.st.rate == 1.
+            });
+            let end = app.session.st.pos;
+            eprintln!(
+                "HOLD key={key} start={start_pos:.3} release={at:.3} end={end:.3} excess={:.3}",
+                worst.get()
+            );
+            assert!((at - 0.1..at + 1.4).contains(&end));
+            if !left {
+                assert_eq!(seeks, app.session.completed_seeks);
+                assert!(worst.get() < 0.18);
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires PV_KEY_FILE, a supported 4K AVC long GOP file and FFmpeg"]
+fn key_warm_preview_matches_exact_source() {
+    let Some(file) = std::env::var_os("PV_KEY_FILE") else {
+        return;
+    };
+    hidden_control_probe(|app| {
+        app.apply_prefs(prefs::Prefs::default(), false);
+        app.session.pause_on_start = true;
+        app.session.m.set("mute", &Value::Flag(true));
+        app.session.open(vec![file.into()]);
+        wait_for(app, |a| {
+            a.session.ready && a.session.settled() && a.session.st.pause
+        });
+        if !app.session.seek_threads {
+            return;
+        }
+        let dc = unsafe { GetDC(app.win) };
+        let canvas = Canvas::new(dc, (1920, 1080), 1.);
+        unsafe {
+            ReleaseDC(app.win, dc);
+        }
+        let warm = Instant::now();
+        wait_until(app, 12, |a| a.session.quick.at(15.015).is_some());
+        eprintln!("WARM 15s in {} ms", warm.elapsed().as_millis());
+        for key in [39, 102, 39, 100, 37, 39, 37, 102, 39, 100, 37, 100] {
+            let base = app.session.st.pos;
+            let seconds = if matches!(key, 37 | 100) { -5. } else { 5. };
+            let start = Instant::now();
+            app.event(WM_KEYDOWN, key, 0);
+            app.event(WM_KEYUP, key, 0);
+            let (t, _) = app.session.quick.frame().expect("no warm preview");
+            assert!((t - base - seconds).abs() <= 0.51 / app.session.st.frame_rate());
+            assert!(app.draw_plane(&canvas, R(0, 0, 1920, 1080)));
+            unsafe {
+                GdiFlush();
+            }
+            assert!(app.displays.painted(t));
+            let us = start.elapsed().as_micros();
+            wait_for(app, |a| {
+                a.session.settled() && !a.session.st.seeking && (a.session.st.pos - t).abs() < 0.02
+            });
+            eprintln!(
+                "WARM {base:.3} -> {t:.3} paint_us={us} ready_ms={}",
+                start.elapsed().as_millis()
+            );
+        }
+        wait_for(app, |a| !a.session.quick.visible());
+        // Move outside all retained pages. The first tap must still work
+        // from a cold position, then the next taps should paint while playing.
+        let middle = app.session.st.dur * 0.5;
+        app.session.seek(middle);
+        wait_for(app, |a| {
+            a.session.settled() && (a.session.st.pos - middle).abs() < 0.06
+        });
+        app.action(Play);
+        wait_for(app, |a| {
+            !a.session.st.pause && a.session.st.pos > middle + 0.1
+        });
+        for (i, key) in [39, 37, 102, 100].into_iter().enumerate() {
+            if i > 0 {
+                wait_until(app, 12, |a| {
+                    let t = a.session.st.pos;
+                    !a.session.quick.visible()
+                        && a.session.quick.at(t - 5.).is_some()
+                        && a.session.quick.at(t + 5.).is_some()
+                });
+            }
+            let base = app.session.st.pos;
+            let seconds = if matches!(key, 37 | 100) { -5. } else { 5. };
+            let start = Instant::now();
+            app.event(WM_KEYDOWN, key, 0);
+            app.event(WM_KEYUP, key, 0);
+            let preview = app.session.quick.visible();
+            if i > 0 {
+                assert!(preview);
+                let (target, _) = app.session.quick.frame().unwrap();
+                assert!((target - base - seconds).abs() < 0.03);
+                assert!(app.draw_plane(&canvas, R(0, 0, 1920, 1080)));
+                unsafe {
+                    GdiFlush();
+                }
+                assert!(app.displays.painted(target));
+            }
+            let us = start.elapsed().as_micros();
+            wait_for(app, |a| {
+                a.session.settled()
+                    && !a.session.st.seeking
+                    && !a.session.st.pause
+                    && (a.session.st.pos - base - seconds).abs() < 0.15
+            });
+            eprintln!(
+                "MID {base:.3} -> {:.3} preview={preview} submit_paint_us={us} ready_ms={}",
+                app.session.st.pos,
+                start.elapsed().as_millis()
+            );
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires libmpv and a seekable video over 16 seconds"]
 fn key_playing_five_seconds() {
     let file =
         std::env::var_os("PV_KEY_FILE").unwrap_or_else(|| "samples/stress/scrub60.mp4".into());

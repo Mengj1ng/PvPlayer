@@ -369,6 +369,7 @@ pub struct Session {
     pub continue_playing: bool,
     pub pause_on_start: bool,
     pub software: bool,
+    pub seek_threads: bool,
     pub ready: bool,
     pub loading: bool,
     pub error: String,
@@ -443,6 +444,7 @@ impl Session {
             continue_playing: true,
             pause_on_start: false,
             software: false,
+            seek_threads: false,
             ready: false,
             loading: false,
             error: String::new(),
@@ -695,6 +697,7 @@ impl Session {
         self.quick.keep_at(t.map(|t| self.st.snap(t)));
         if let Some(t) = t {
             let target = self.st.snap(t);
+            self.quick.prime_keys();
             self.last_jump = Some((Instant::now(), target));
             self.release_at(target);
         }
@@ -748,6 +751,7 @@ impl Session {
             return;
         }
         self.quick.clear();
+        self.quick.prime_keys();
         self.seek(target);
         if !self.settled() {
             self.jump_target = Some(target);
@@ -958,6 +962,7 @@ impl Session {
         self.queue.select(index);
         self.generation += 1;
         self.quick = Default::default();
+        self.seek_threads = false;
         self.drag_job = None;
         self.seek_id = request_id(SEEK_BASE, self.seek_id + 1);
         self.jump_target = None;
@@ -1027,7 +1032,10 @@ impl Session {
             ));
             return;
         }
-        engine::load_video(&self.m, path, 101, self.software);
+        self.seek_threads = self.audio_cfg[crate::prefs::workload] <= 1
+            && !crate::studio::pressure(Instant::now()).0
+            && video_rate::threaded_seek(path);
+        engine::load_video(&self.m, path, 101, self.software || self.seek_threads);
     }
     pub fn stop(&mut self) {
         self.warm_frames.clear();

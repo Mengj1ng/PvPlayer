@@ -217,6 +217,7 @@ struct App {
     before_click: Option<bool>,
     before_rate: Option<f64>,
     arrow: Option<navigation::Press>,
+    coast: Option<navigation::Coast>,
 }
 thread_local! {static APP:RefCell<Option<App>>=const{RefCell::new(None)};}
 const STYLE: u32 =
@@ -402,6 +403,7 @@ impl App {
             before_click: None,
             before_rate: None,
             arrow: None,
+            coast: None,
         };
         app.apply_prefs(prefs::Prefs::read(), true);
         app.layout();
@@ -1272,6 +1274,7 @@ impl App {
             }
         }
         let interval = if self.arrow.is_some()
+            || self.coast.is_some()
             || marquee.is_some()
             || self.session.fading()
             || drop_entering
@@ -2766,6 +2769,14 @@ impl App {
     fn event(&mut self, msg: u32, w: usize, l: isize) -> Option<isize> {
         unsafe {
             if self.arrow.is_some() {
+                // A rewind owns a scrub session. Its key repeats must never
+                // fall through to the regular Step action during that scrub.
+                if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN)
+                    && l & (1 << 30) != 0
+                    && self.arrow.is_some_and(|a| a.matches(w))
+                {
+                    return Some(0);
+                }
                 if matches!(msg, WM_KEYUP | WM_SYSKEYUP) && self.arrow.is_some_and(|a| a.matches(w))
                 {
                     self.release_arrow(true);

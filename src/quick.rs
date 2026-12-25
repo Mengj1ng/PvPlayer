@@ -154,6 +154,13 @@ impl Plan {
     fn high_resolution(self) -> bool {
         self.source[0] * self.source[1] > 2560 * 1440
     }
+    fn key_window(self, at: f64) -> std::ops::Range<usize> {
+        // Cover a five-second rewind and two forward taps. Near either
+        // boundary use the unused budget on the other side.
+        let len = ((self.fps * 18.).ceil() as usize).min(540).min(self.frames);
+        let start = (((at - 6.).max(0.) * self.fps).floor() as usize).min(self.frames - len);
+        start..start + len
+    }
     fn can_fill(self, paused: bool, ready: bool, dragging: bool) -> bool {
         // The short-clip worker reads its own stream, independent of mpv seeks.
         // Waiting for a settled seek during a drag starves both cold A/B caches.
@@ -308,9 +315,12 @@ impl Buffer {
             "{filter}fps={:.8}:start_time={phase:.9}:round=near,setpts=PTS-STARTPTS,scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags={flags}",
             self.fps
         );
+        let keys = plan.paged && self.slots.len() > 180;
         let mut command = decoder(
             file,
-            if plan.paged && quality == 0 {
+            if keys {
+                "6"
+            } else if plan.paged && quality == 0 {
                 "1"
             } else if plan.paged {
                 "2"
@@ -319,7 +329,7 @@ impl Buffer {
             },
             start,
         )?;
-        if !plan.paged
+        if (!plan.paged || keys)
             && quality > 0
             && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 16)
         {
@@ -430,6 +440,7 @@ impl Handoff {
 
 #[derive(Default)]
 pub struct Quick {
+    prime: bool,
     buffer: Option<Arc<Buffer>>,
     recent: VecDeque<Arc<Buffer>>,
     plan: Option<Plan>,
@@ -454,6 +465,9 @@ impl Drop for Quick {
     }
 }
 impl Quick {
+    pub fn prime_keys(&mut self) {
+        self.prime = true;
+    }
     // Slow seeks are exactly when previously decoded frames matter most.
     // Suspend production separately from resizing the cache. A temporary
     // backlog must not turn a hot index into a cold on-demand page.
@@ -528,6 +542,33 @@ impl Quick {
         // displayed frame, and always retain the exact focus inside the page.
         let range =
             plan.range((at + f64::from(self.direction) * (40. / plan.fps).min(0.9)).max(0.));
+        self.load_page(path, plan, dual, range);
+    }
+    fn fill_keys(&mut self, path: &Path, plan: Plan, at: f64, paused: bool, ready: bool) {
+        // Do not chase the playhead or process the entire movie. Warm one
+        // bounded window at open, then only on keyboard/seek input or pause.
+        if let Some(b) = &self.buffer {
+            b.pause.store(!ready, Ordering::Relaxed);
+            if self.worker.as_ref().is_some_and(|w| !w.is_finished()) {
+                return;
+            }
+        }
+        if !ready || self.visible() || self.failed {
+            return;
+        }
+        let requested = std::mem::take(&mut self.prime);
+        if self.buffer.is_some()
+            && !(paused && self.at(at).is_none()
+                || requested
+                    && [at - 5., at + 5.].into_iter().any(|t| {
+                        t >= 0. && t * plan.fps < plan.frames as f64 && self.at(t).is_none()
+                    }))
+        {
+            return;
+        }
+        self.load_page(path, plan, false, plan.key_window(at));
+    }
+    fn load_page(&mut self, path: &Path, plan: Plan, dual: bool, range: std::ops::Range<usize>) {
         // A decoder failure or a short audio tail must not trigger a process
         // loop. Interrupted jobs are eligible again at the next stable pause.
         if self
@@ -732,8 +773,20 @@ impl Session {
         self.quick.throttled = hold || light;
         let can_fill =
             !hold && (!light || st.pause && !dragging) && plan.can_fill(st.pause, ready, dragging);
-        self.quick
-            .fill(path, plan, st.time(), st.pause, can_fill, dual);
+        if self.seek_threads
+            && !dual
+            && plan.paged
+            && !light
+            && c.step() <= 5.
+            && st.codec == "h264"
+            && (12.0..=30.).contains(&plan.fps)
+        {
+            self.quick
+                .fill_keys(path, plan, st.time(), st.pause, ready && !hold && !dragging);
+        } else {
+            self.quick
+                .fill(path, plan, st.time(), st.pause, can_fill, dual);
+        }
         if let Some(t) = self.quick.shown {
             if !self.settled() || !secondary_ready || st.seeking || self.dragging_preview() {
                 self.quick.handoff = Handoff::default();
@@ -845,6 +898,14 @@ mod tests {
             let plan=Plan{source:[1920,1080],fps,frames:samples,paged:true,quality};
             let i=focus%samples;
             let span=plan.range(i as f64/fps);
+            if fps <= 30. {
+                let keys=plan.key_window(i as f64/fps);
+                prop_assert!(keys.len()<=540 && keys.end<=samples);
+                for delta in [-5.,0.,5.,10.] {
+                    let j=(i as f64 + delta*fps).round().clamp(0.,(samples-1) as f64) as usize;
+                    prop_assert!(keys.contains(&j));
+                }
+            }
             for direction in [-1.,1.]{
                 let biased=plan.range((i as f64/fps+direction*(40./fps).min(0.9)).max(0.));
                 prop_assert!(biased.contains(&i));
