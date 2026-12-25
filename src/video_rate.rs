@@ -21,9 +21,6 @@ impl Meter {
     pub fn indexed(&self) -> bool {
         self.kbps.is_some()
     }
-    pub fn sync_point(&self, base: f64, target: f64) -> Option<f64> {
-        self.index.as_ref()?.sync_point(base, target)
-    }
     pub fn drag_point(&self, t: f64) -> Option<f64> {
         let keys = &self.index.as_ref()?.sync;
         let i = keys.partition_point(|&p| p <= t);
@@ -48,11 +45,11 @@ impl Meter {
         path: Option<&Path>,
         st: &Status,
         dragging: bool,
-        fast_jump: bool,
+        fast_drag: bool,
     ) -> bool {
         // Share one bounded moov read with the bitrate meter. Skip all media
         // payloads, including for multigigabyte files with moov at the end.
-        let stream = (path.is_some() && (visible || fast_jump))
+        let stream = (path.is_some() && (visible || fast_drag))
             .then(|| {
                 st.tracks
                     .iter()
@@ -134,26 +131,6 @@ struct Index {
     duration: f64,
 }
 impl Index {
-    // Direction matters when the entire configured step fits in one GOP.
-    // Never land on the same sync sample twice or bounce to the wrong side.
-    fn sync_point(&self, base: f64, target: f64) -> Option<f64> {
-        if target <= 0. || !base.is_finite() || !target.is_finite() || target == base {
-            return None;
-        }
-        let margin = 0.25f64.min((target - base).abs() * 0.5);
-        let k = if target > base {
-            &self.sync[self.sync.partition_point(|&t| t <= base + margin)..]
-        } else {
-            &self.sync[..self.sync.partition_point(|&t| t < base - margin)]
-        };
-        let i = k.partition_point(|&t| t < target);
-        [i.checked_sub(1).and_then(|n| k.get(n)), k.get(i)]
-            .into_iter()
-            .flatten()
-            .copied()
-            .min_by(|a, b| (a - target).abs().total_cmp(&(b - target).abs()))
-            .filter(|&t| (t - target).abs() <= 12.)
-    }
     fn at(&self, seconds: f64) -> Option<u64> {
         if !seconds.is_finite() || seconds < 0. || seconds > self.duration + 0.001 {
             return None;
@@ -393,15 +370,12 @@ mod tests {
     }
 
     #[test]
-    fn long_gop_navigation_is_directional_and_bounded() {
+    fn long_gop_drag_preview_uses_nearby_keys() {
         let i = Index {
             bins: Vec::new(),
             duration: 33.,
             sync: vec![0., 10.427, 20.854, 31.281],
         };
-        assert_eq!(i.sync_point(0., 5.), Some(10.427));
-        assert_eq!(i.sync_point(10.428, 5.428), Some(0.));
-        assert_eq!(i.sync_point(31.281, 32.), None);
         let m = Meter {
             index: Some(i),
             ..Default::default()

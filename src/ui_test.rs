@@ -4430,16 +4430,9 @@ fn key_jump_latency() {
         });
         for delta in [1, 1, 1, -1, -1, 1, 1, -1, 1, -1, -1, 1] {
             let base = app.session.st.time();
-            let requested = app.session.st.snap(base + app.prefs.step() * delta as f64);
-            let t = if app.session.fast_jump() {
-                app.session
-                    .video_rate
-                    .sync_point(base, requested)
-                    .unwrap_or(requested)
-            } else {
-                requested
-            };
-            eprintln!("point base={base} requested={requested} t={t}");
+            // Measure the user's requested interval independently of the seek implementation.
+            let t = base + 5. * delta as f64;
+            let tolerance = 0.51 / app.session.st.frame_rate();
             let now = Instant::now();
             let key = if delta < 0 { 100 } else { 102 };
             app.event(WM_KEYDOWN, key, 0);
@@ -4447,13 +4440,55 @@ fn key_jump_latency() {
             let preview = app.session.quick.visible();
             let submit = now.elapsed().as_micros();
             wait_for(app, |a| {
-                a.session.settled() && !a.session.st.seeking && (a.session.st.pos - t).abs() < 0.018
+                a.session.settled()
+                    && !a.session.st.seeking
+                    && (a.session.st.pos - t).abs() < tolerance
             });
             eprintln!(
-                "JUMP {t:.3} {preview} submit_us={submit} ready_ms={}",
+                "JUMP {base:.3} -> {:.3} preview={preview} submit_us={submit} ready_ms={}",
+                app.session.st.pos,
                 now.elapsed().as_millis()
             );
         }
+    });
+}
+
+#[test]
+#[ignore = "requires libmpv and a seekable video over 16 seconds"]
+fn key_playing_five_seconds() {
+    let file =
+        std::env::var_os("PV_KEY_FILE").unwrap_or_else(|| "samples/stress/scrub60.mp4".into());
+    hidden_control_probe(|app| {
+        app.apply_prefs(prefs::Prefs::default(), false);
+        app.session.m.set("mute", &Value::Flag(true));
+        app.session.open(vec![file.into()]);
+        wait_for(app, |a| {
+            a.session.ready && a.session.settled() && !a.session.st.pause
+        });
+        app.session.seek(10.427);
+        wait_for(app, |a| a.session.settled() && a.session.st.pos > 11.);
+        let mut failures = Vec::new();
+        for key in [37, 100, 39, 102] {
+            let base = app.session.st.pos;
+            let seconds = if matches!(key, 37 | 100) { -5. } else { 5. };
+            let completed = app.session.completed_seeks;
+            app.event(WM_KEYDOWN, key, 0);
+            app.event(WM_KEYUP, key, 0);
+            wait_for(app, |a| {
+                a.session.completed_seeks > completed
+                    && a.session.settled()
+                    && !a.session.st.seeking
+                    && !a.session.st.pause
+                    && (a.session.st.pos - base).abs() > 0.2
+            });
+            let pos = app.session.st.pos;
+            eprintln!("PLAY key={key} {base:.3} -> {pos:.3}");
+            if (pos - base - seconds).abs() > 0.15 {
+                failures.push((key, base, pos));
+            }
+            wait_for(app, |a| a.session.st.pos > pos + 0.5);
+        }
+        assert!(failures.is_empty(), "incorrect jumps: {failures:?}");
     });
 }
 
@@ -4471,9 +4506,6 @@ fn key_transport() {
             a.session.ready && a.session.settled() && a.session.st.pause && a.session.st.dur > 15.
         });
         app.session.configure_audio(app.prefs, Some(1.5));
-        let mut cfg = app.prefs;
-        cfg[prefs::arrow_mode] = 1;
-        app.apply_prefs(cfg, false);
         for key in [102, 39, 37] {
             app.event(WM_KEYDOWN, key, 0);
             app.event(WM_KEYUP, key, 0);

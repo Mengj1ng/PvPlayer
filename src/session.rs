@@ -729,13 +729,6 @@ impl Session {
             && self.audio_cfg.flag(crate::prefs::quick_mp4)
             && self.audio_cfg[crate::prefs::workload] != 2
     }
-    pub fn fast_jump(&self) -> bool {
-        match self.audio_cfg[crate::prefs::arrow_mode] {
-            0 => self.st.dur > 300. || self.st.w > 2560,
-            2 => true,
-            _ => false,
-        }
-    }
     pub fn jump(&mut self, seconds: f64, preview: bool) {
         if !self.ready || self.single_image() || self.scrubbing {
             return;
@@ -748,20 +741,17 @@ impl Session {
         // Rapid presses are relative to the requested frame, even if mpv's
         // time-pos still describes the previous GOP.
         let base = self.jump_target.unwrap_or(self.st.time());
-        let requested = self.st.snap(base + seconds);
-        let sync = self
-            .fast_jump()
-            .then(|| self.video_rate.sync_point(base, requested))
-            .flatten();
-        let target = sync.unwrap_or(requested);
-        if self.jump_target == Some(target) {
+        // Only moving drag previews may use sync samples. Snapping a tap to
+        // a long GOP can replay the same few frames on every press.
+        let target = self.st.snap(base + seconds);
+        if target == base {
             return;
         }
         self.quick.clear();
         self.seek(target);
         if !self.settled() {
             self.jump_target = Some(target);
-            if preview && sync.is_none() {
+            if preview {
                 self.quick.follow(target, Instant::now());
             }
         }

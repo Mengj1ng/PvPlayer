@@ -1028,7 +1028,7 @@ impl App {
                 .filter(|_| s.ready && s.seq.is_none() && !minimized),
             &s.st,
             dragging,
-            s.fast_jump() || s.fast_drag(),
+            s.fast_drag(),
         );
         self.session
             .warm_neighbors(minimized || self.compare.is_some());
