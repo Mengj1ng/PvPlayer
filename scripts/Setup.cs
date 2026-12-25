@@ -189,6 +189,49 @@ sealed class Setup {
         }
         PvInteractions.Reveal(panel,!motion,old<0);
     }
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string title);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr GetProp(IntPtr hwnd,string name);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd,out int pid);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr hwnd,uint msg,IntPtr w,IntPtr l,uint flags,uint timeout,out IntPtr result);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool PostMessage(IntPtr hwnd,uint msg,IntPtr w,IntPtr l);
+    static IntPtr Resident(int id){
+        var h=IntPtr.Zero;
+        while((h=FindWindowEx(IntPtr.Zero,h,"PvPlayer.Main.1",null))!=IntPtr.Zero){
+            int pid;
+            if(GetWindowThreadProcessId(h,out pid)!=0 && pid==id && !IsWindowVisible(h)
+                && GetProp(h,"PvPlayer.Sleeping.1")==h)return h;
+        }
+        return IntPtr.Zero;
+    }
+    internal static void WaitForPlayer(string exe, bool legacy){
+        var players=Process.GetProcessesByName("PvPlayer");
+        try{
+            var pending=new List<Process>();
+            foreach(var p in players){
+                try{
+                    if(p.HasExited || !Same(p.MainModule.FileName,exe))continue;
+                    var h=Resident(p.Id);
+                    if(h==IntPtr.Zero){pending.Add(p);continue;}
+                    IntPtr reply;
+                    if(SendMessageTimeout(h,0x8000+68,IntPtr.Zero,IntPtr.Zero,2,2000,out reply)==IntPtr.Zero)
+                        throw new IOException("后台播放器未响应。请完全退出后重试。");
+                    // Legacy players have no retire command. WM_QUIT runs their
+                    // normal message-loop cleanup. Never target an active HWND.
+                    if(reply==IntPtr.Zero && legacy && Resident(p.Id)==h)
+                        PostMessage(h,0x12,IntPtr.Zero,IntPtr.Zero);
+                    else if(reply.ToInt64()!=1)
+                        throw new IOException("播放器正在使用或有任务未完成，请稍后重试。");
+                    pending.Add(p);
+                }catch(InvalidOperationException){if(!p.HasExited)throw;}
+            }
+            var clock=Stopwatch.StartNew();
+            foreach(var p in pending){
+                if(!p.WaitForExit(Math.Max(0,5000-(int)clock.ElapsedMilliseconds)))
+                    throw new IOException("播放器仍在使用。请保存工作并完全退出，再重试更新。");
+            }
+        }finally{foreach(var p in players)p.Dispose();}
+    }
     async void Run(){
         if(measuring || state==null || state.Blocked || (page!=1 && page!=InstallerBusy))return;
         try{
@@ -201,14 +244,6 @@ sealed class Setup {
                 if(!File.Exists(exe) && !(File.Exists(Path.Combine(folder,"libmpv-2.dll")) && File.Exists(Path.Combine(folder,"PvPlayer.ico"))))
                     throw new IOException("原目录与安装记录不符。请先在 Windows 设置中检查已安装的 PvPlayer。");
             }
-            var players=Process.GetProcessesByName("PvPlayer");
-            try{
-                foreach(var p in players){
-                    try{
-                        if(!p.HasExited && Same(p.MainModule.FileName,exe))throw new IOException("请先退出 PvPlayer。若已驻留，在托盘图标上右键选择「完全退出」。");
-                    }catch(InvalidOperationException){if(!p.HasExited)throw;}
-                }
-            }finally{foreach(var p in players)p.Dispose();}
             var features=new List<string>{"Player"};
             selected=false;
             foreach(var ext in Payload.Formats.Split(',')){
@@ -223,6 +258,8 @@ sealed class Setup {
                 var current=Detect();
                 if(current.Action!=state.Action || current.Version!=state.Version || current.Path!=state.Path)
                     throw new IOException("安装记录已变化，请重新打开安装程序。");
+                Version old;
+                if(previous!=null)WaitForPlayer(exe,Version.TryParse(current.Version,out old) && old<new Version(2,1,2));
                 return Install(folder,String.Join(",",features),state.Action==Mode.Repair);
             });
             Show(installed?4:InstallerBusy,null);

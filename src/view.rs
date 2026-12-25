@@ -230,6 +230,7 @@ pub struct View {
     pub first_frame: bool,
     pub h: i32,
     pub scale: f32,
+    pub matte: Option<R>,
     pub full: bool,
     pub hidden: bool,
     pub frameless: bool,
@@ -587,6 +588,15 @@ impl View {
         let w = self.w;
         let area = self.viewport();
         let R(_, top, vw, vh) = area;
+        if let Some(R(x, y, width, height)) = self.matte {
+            let floor = |p: i32| (p as f32 / self.scale).floor() as i32;
+            let ceil = |p: i32| (p as f32 / self.scale).ceil() as i32;
+            let (right, bottom) = (floor(x + width), floor(y + height));
+            c.rect(R(0, top, ceil(x), vh), 0);
+            c.rect(R(right, top, vw - right, vh), 0);
+            c.rect(R(0, top, vw, ceil(y) - top), 0);
+            c.rect(R(0, bottom, vw, top + vh - bottom), 0);
+        }
         let (cx, cy) = area.mid();
         self.hits.push((area, Screen));
         if let Some(line) = &self.banner {
@@ -1203,7 +1213,7 @@ impl View {
         let time = if self.drag == Seek {
             self.seek
         } else {
-            t.time()
+            s.shuttle.unwrap_or_else(|| t.time())
         };
         let pct = if t.dur > 0. {
             self.ruler.local(time / t.dur).clamp(0., 1.)

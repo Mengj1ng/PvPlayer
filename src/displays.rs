@@ -91,11 +91,16 @@ fn create(owner: HWND, monitor: bool) -> HWND {
         )
     }
 }
-fn fit(R(x, y, w, h): R, t: &session::Status) -> R {
+pub(crate) fn fit(R(x, y, w, h): R, t: &session::Status) -> R {
     let ratio = if t.aspect > 0. {
         t.aspect
     } else {
         t.w as f64 / t.h.max(1) as f64
+    };
+    let ratio = if matches!(t.rotation, 90 | 270) {
+        1. / ratio
+    } else {
+        ratio
     };
     let rw = ((h as f64 * ratio).round() as i32).clamp(1, w.max(1));
     let rh = ((rw as f64 / ratio).round() as i32).clamp(1, h.max(1));

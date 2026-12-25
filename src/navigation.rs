@@ -1,0 +1,132 @@
+use super::*;
+
+const HOLD: Duration = Duration::from_millis(260);
+
+#[derive(Clone, Copy)]
+pub(super) struct Press {
+    key: usize,
+    left: bool,
+    start: Instant,
+    generation: u64,
+    restore: Option<Transport>,
+    rewind: Option<(Instant, f64)>,
+}
+
+#[derive(Clone, Copy)]
+struct Transport {
+    paused: bool,
+    backward: bool,
+    rate: f64,
+}
+
+impl Press {
+    pub(super) fn matches(self, key: usize) -> bool {
+        // Num Lock can change the virtual key between down and up.
+        matches!((self.key, key), (37 | 100, 37 | 100) | (39 | 102, 39 | 102))
+    }
+}
+
+fn direction(s: &Session, backward: bool) {
+    s.m.set(
+        "play-direction",
+        &Value::Str(if backward { "backward" } else { "forward" }.into()),
+    );
+}
+
+impl App {
+    pub(super) fn press_arrow(&mut self, key: usize, left: bool) {
+        self.release_arrow(false);
+        self.last_move = Instant::now();
+        self.arrow = Some(Press {
+            key,
+            left,
+            start: self.last_move,
+            generation: self.session.generation,
+            restore: None,
+            rewind: None,
+        });
+        // Do not depend on the Windows keyboard repeat delay, even when paused.
+        if self.timer != 16 {
+            self.timer = 16;
+            unsafe {
+                SetTimer(self.win, 1, self.timer, None);
+            }
+        }
+    }
+
+    pub(super) fn update_arrow(&mut self) -> bool {
+        let Some(press) = &mut self.arrow else {
+            return false;
+        };
+        let s = &mut self.session;
+        if !s.ready
+            || s.generation != press.generation
+            || self.popup.is_some()
+            || self.input.is_some()
+            || (s.scrubbing && press.rewind.is_none())
+        {
+            self.release_arrow(false);
+            return true;
+        }
+        if let Some((start, base)) = press.rewind {
+            // The GPU decoder cannot hold a whole long GOP in reverse.
+            // Reuse the scrub cache, with just one outstanding cold decode.
+            let target = s.st.snap(base - start.elapsed().as_secs_f64() * 3.);
+            if s.shuttle == Some(target) {
+                return false;
+            }
+            s.shuttle = Some(target);
+            s.scrub(target, self.compare.is_some());
+            return true;
+        }
+        if press.restore.is_some() || press.start.elapsed() < HOLD {
+            return false;
+        }
+        if press.left {
+            if s.st.dur > 0. {
+                s.begin_drag();
+                press.rewind = Some((Instant::now(), s.st.time()));
+            }
+            return true;
+        }
+        press.restore = Some(Transport {
+            paused: s.st.pause || s.st.eof,
+            backward: s.st.backward,
+            rate: s.requested_rate,
+        });
+        s.quick.clear();
+        if s.st.backward {
+            direction(s, false);
+        }
+        s.configure_audio(self.prefs, Some(3.));
+        s.m.set("pause", &Value::Flag(false));
+        true
+    }
+
+    pub(super) fn release_arrow(&mut self, tap: bool) {
+        let Some(press) = self.arrow.take() else {
+            return;
+        };
+        let s = &mut self.session;
+        let same = press.generation == s.generation && s.ready;
+        if let Some((start, base)) = press.rewind {
+            if same {
+                let t = s.st.snap(base - start.elapsed().as_secs_f64() * 3.);
+                s.finish_drag(Some(t));
+            }
+        } else if let Some(old) = press.restore {
+            if same && old.paused {
+                s.m.set("pause", &Value::Flag(true));
+            }
+            if old.backward {
+                direction(s, old.backward);
+            }
+            s.configure_audio(self.prefs, Some(old.rate));
+            if same && !old.paused && !s.st.eof {
+                s.m.set("pause", &Value::Flag(false));
+            }
+        } else if same && tap && !s.scrubbing {
+            self.action(Step(if press.left { -1 } else { 1 }));
+        }
+    }
+}

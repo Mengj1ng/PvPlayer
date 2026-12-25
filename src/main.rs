@@ -30,6 +30,7 @@ mod library;
 mod lifecycle;
 mod locale;
 mod movie;
+mod navigation;
 mod preview;
 mod report;
 mod reveal;
@@ -215,6 +216,7 @@ struct App {
     saved_max: bool,
     before_click: Option<bool>,
     before_rate: Option<f64>,
+    arrow: Option<navigation::Press>,
 }
 thread_local! {static APP:RefCell<Option<App>>=const{RefCell::new(None)};}
 const STYLE: u32 =
@@ -399,6 +401,7 @@ impl App {
             saved_max: false,
             before_click: None,
             before_rate: None,
+            arrow: None,
         };
         app.apply_prefs(prefs::Prefs::read(), true);
         app.layout();
@@ -425,7 +428,7 @@ impl App {
                     && st.dur > 0.
                     && !self.v.still
                     && self.prefs.flag(prefs::time_ruler),
-                follow.then(|| st.time() / st.dur),
+                follow.then(|| self.session.shuttle.unwrap_or_else(|| st.time()) / st.dur),
             );
             self.v.review.height = if self.session.ready
                 && !self.v.still
@@ -478,14 +481,6 @@ impl App {
             } else {
                 None
             };
-            if self.clip != clip {
-                let region = clip.map_or(null_mut(), |(w, h, y)| CreateRectRgn(0, y, w, h));
-                if SetWindowRgn(self.video, region, 1) != 0 {
-                    self.clip = clip;
-                } else if !region.is_null() {
-                    DeleteObject(region);
-                }
-            }
             let r = if self.v.full {
                 R(0, 0, if overlay { rect.right } else { r.2 }, rect.bottom)
             } else if cover {
@@ -502,12 +497,46 @@ impl App {
             } else {
                 r
             };
-            let visible = self.session.ready && self.session.st.w > 0;
+            let visible = self.session.ready && self.session.st.w > 0
+                || self.session.browsing_photos()
+                    && (self.session.loading || self.session.ready || self.session.photo_pending())
+                    && self.host.is_some_and(|(_, visible)| visible);
             let r = if let Some(c) = &mut self.compare {
                 c.layout(r, visible, trims)
             } else {
                 r
             };
+            // Windows stretches the old swapchain while the VO presents its
+            // first resized frame. Give it a constant display aspect, and let
+            // the parent own the changing letterbox instead.
+            let fit = visible
+                && self.compare.is_none()
+                && !self.v.still
+                && self.creator.actual.is_none()
+                && !self.prefs.flag(prefs::video_zoom)
+                && !self.prefs.flag(prefs::pan_fit)
+                && st.w > 0
+                && st.h > 0
+                && r.2 > 0
+                && r.3 > 0;
+            let surface = if fit { displays::fit(r, st) } else { r };
+            self.v.matte = fit.then_some(surface);
+            let clip = clip.map(|(w, h, y)| {
+                (
+                    (w - surface.0).clamp(0, surface.2.max(0)),
+                    (h + r.1 - surface.1).clamp(0, surface.3.max(0)),
+                    (y + r.1 - surface.1).clamp(0, surface.3.max(0)),
+                )
+            });
+            if self.clip != clip {
+                let region = clip.map_or(null_mut(), |(w, h, y)| CreateRectRgn(0, y, w, h));
+                if SetWindowRgn(self.video, region, 1) != 0 {
+                    self.clip = clip;
+                } else if !region.is_null() {
+                    DeleteObject(region);
+                }
+            }
+            let r = surface;
             if self.host != Some((r, visible)) {
                 self.host = Some((r, visible));
                 self.session.scopes.invalidate();
@@ -515,7 +544,7 @@ impl App {
                 SetWindowPos(
                     self.video,
                     null_mut(),
-                    0,
+                    r.0,
                     r.1,
                     r.2,
                     r.3,
@@ -962,6 +991,7 @@ impl App {
             return;
         }
         let mut dirty = self.session.poll();
+        dirty |= self.update_arrow();
         // Keep the photo bar stable while a newly selected image is indexed.
         let still = self.session.single_image() || self.v.still && self.session.scan.is_some();
         dirty |= self.v.still != still;
@@ -993,9 +1023,12 @@ impl App {
         let s = &mut self.session;
         dirty |= s.video_rate.tick(
             self.v.panel == Panel::Media && !minimized && s.ready && s.seq.is_none(),
-            s.queue.current(),
+            s.queue
+                .current()
+                .filter(|_| s.ready && s.seq.is_none() && !minimized),
             &s.st,
             dragging,
+            s.fast_jump() || s.fast_drag(),
         );
         self.session
             .warm_neighbors(minimized || self.compare.is_some());
@@ -1116,6 +1149,10 @@ impl App {
             self.session.loading,
             self.session.ready,
         );
+        if self.session.browsing_photos() {
+            self.v.entered = None;
+            self.v.loading_since = None;
+        }
         let playing = self.session.ready && !self.session.st.pause && !self.session.st.eof;
         let anim = (!self.v.hidden || self.v.topbar) && self.v.animate();
         dirty |= anim || self.v.motion && self.session.studio.growing();
@@ -1139,6 +1176,21 @@ impl App {
                 );
             }
         }
+        let inactive = self.last_move.elapsed()
+            >= Duration::from_secs([2, 3, 5, 8][self.prefs[prefs::idle_delay]]);
+        if self.v.full
+            && inactive
+            && self.v.drag == Blank
+            && self.v.review.drag.is_none()
+            && self.popup.is_none()
+            && self.input.is_none()
+            && self.v.entry.is_none()
+            && self.v.panel == Panel::None
+            && (self.v.topbar || self.v.bottom)
+        {
+            self.leave_pointer();
+            dirty = true;
+        }
         let hide = if self.v.full {
             !self.v.bottom
                 && self.v.drag == Blank
@@ -1155,8 +1207,7 @@ impl App {
                 && self.session.st.w > 0
                 && self.v.drag == Blank
                 && self.v.entry.is_none()
-                && self.last_move.elapsed()
-                    >= Duration::from_secs([2, 3, 5, 8][self.prefs[prefs::idle_delay]])
+                && inactive
         };
         let sliding = self.v.controls(hide && self.v.review.drag.is_none());
         dirty |= sliding;
@@ -1170,12 +1221,18 @@ impl App {
             && self.popup.is_none()
             && self.input.is_none()
             && self.v.drag == Blank
-            && self.last_move.elapsed()
-                >= Duration::from_secs([2, 3, 5, 8][self.prefs[prefs::idle_delay]]);
-        if idle != self.cursor_idle {
+            && self.v.review.drag.is_none()
+            && inactive;
+        if idle != self.cursor_idle || idle && unsafe { !GetCursor().is_null() } {
             self.cursor_idle = idle;
             unsafe {
-                if GetForegroundWindow() == self.win && self.v.mouse.0 >= 0 {
+                let mut point = POINT::default();
+                // Enter can open full screen without any WM_MOUSEMOVE. A child
+                // renderer may also restore the arrow after a swapchain resize.
+                if GetForegroundWindow() == self.win
+                    && GetCursorPos(&mut point) != 0
+                    && GetAncestor(WindowFromPoint(point), GA_ROOT) == self.win
+                {
                     SetCursor(if idle {
                         null_mut()
                     } else {
@@ -1214,7 +1271,8 @@ impl App {
                 InvalidateRect(self.win, &r, 0);
             }
         }
-        let interval = if marquee.is_some()
+        let interval = if self.arrow.is_some()
+            || marquee.is_some()
             || self.session.fading()
             || drop_entering
             || meters_entering
@@ -1365,6 +1423,10 @@ impl App {
             self.v.bottom = false;
             self.v.mouse = (-1, -1);
             self.hide_preview();
+            self.pointer = None;
+            if self.cursor_idle && GetForegroundWindow() == self.win {
+                SetCursor(LoadCursorW(null_mut(), IDC_ARROW));
+            }
             self.cursor_idle = false;
 
             self.last_move = Instant::now();
@@ -1582,6 +1644,7 @@ impl App {
         }
     }
     fn action(&mut self, a: Action) {
+        self.release_arrow(false);
         let replacing = self.leaves_media(a);
         if replacing || matches!(a, WriteNotes | ChartOpen(_) | Photo(_) | Reload | Pick(_)) {
             self.end_input(true);
@@ -2027,14 +2090,15 @@ impl App {
                 cfg[k] = (cfg[k] + 1) % if a == Rotate { 4 } else { 2 };
                 self.apply_prefs(cfg, false);
             }
-            Step(n) if s.ready => s.m.command(
-                1,
-                &[
-                    "seek",
-                    &(self.prefs.step() * n as f64).to_string(),
-                    "relative+exact",
-                ],
-            ),
+            Step(n) if s.ready => {
+                s.jump(
+                    self.prefs.step() * n as f64,
+                    self.compare.is_none()
+                        && self.creator.shader.is_none()
+                        && self.creator.actual.is_none(),
+                );
+                self.display_tick(false, false);
+            }
             Gain(n) => s.volume(s.st.vol + self.prefs.gain() * n as f64),
             Size(n) => self.resize_video(n),
             Jump if s.single_image() => {}
@@ -2263,11 +2327,27 @@ impl App {
         self.shortcut(key, repeat, down(17), down(16), down(18));
     }
     fn shortcut(&mut self, key: usize, repeat: bool, ctrl: bool, shift: bool, alt: bool) {
+        let physical = key;
         let key = if !shift && !ctrl && !alt {
             self.prefs.remap(key)
         } else {
             key
         };
+        if !ctrl
+            && !shift
+            && !alt
+            && matches!(key, 37 | 39 | 100 | 102)
+            && self.session.ready
+            && self.session.st.w > 0
+            && !self.session.single_image()
+            && !self.session.scrubbing
+            && self.input.is_none()
+        {
+            if !repeat {
+                self.press_arrow(physical, matches!(key, 37 | 100));
+            }
+            return;
+        }
         // Repetition belongs to the resolved action. R adjusts contrast,
         // but Shift+R toggles looping and must fire only once.
         let continuous = matches!(key, 37..=40 | 219 | 221)
@@ -2685,6 +2765,20 @@ impl App {
     }
     fn event(&mut self, msg: u32, w: usize, l: isize) -> Option<isize> {
         unsafe {
+            if self.arrow.is_some() {
+                if matches!(msg, WM_KEYUP | WM_SYSKEYUP) && self.arrow.is_some_and(|a| a.matches(w))
+                {
+                    self.release_arrow(true);
+                    return Some(0);
+                }
+                if matches!(
+                    msg,
+                    WM_KILLFOCUS | WM_CANCELMODE | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_DROPFILES
+                ) || matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) && l & (1 << 30) == 0
+                {
+                    self.release_arrow(false);
+                }
+            }
             let msg = if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK) {
                 let now = GetMessageTime() as u32;
                 let last = self.press.replace(now);
@@ -2707,6 +2801,9 @@ impl App {
                 lifecycle::TRAY => {
                     self.tray_action(l as u32);
                     return Some(0);
+                }
+                lifecycle::RETIRE => {
+                    return Some(if self.retire_idle() { 1 } else { 2 });
                 }
                 lifecycle::RESTORE => {
                     if self.yield_cold_window() {

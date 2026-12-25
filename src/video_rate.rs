@@ -21,14 +21,38 @@ impl Meter {
     pub fn indexed(&self) -> bool {
         self.kbps.is_some()
     }
+    pub fn sync_point(&self, base: f64, target: f64) -> Option<f64> {
+        self.index.as_ref()?.sync_point(base, target)
+    }
+    pub fn drag_point(&self, t: f64) -> Option<f64> {
+        let keys = &self.index.as_ref()?.sync;
+        let i = keys.partition_point(|&p| p <= t);
+        let lo = *keys.get(i.checked_sub(1)?)?;
+        let hi = keys
+            .get(i)
+            .copied()
+            .unwrap_or(self.index.as_ref()?.duration);
+        // Leave short GOPs and local fine adjustments on the original frames.
+        if hi - lo < 1. || hi - lo > 24. {
+            return None;
+        }
+        Some(if i < keys.len() && hi - t < t - lo {
+            hi
+        } else {
+            lo
+        })
+    }
     pub fn tick(
         &mut self,
         visible: bool,
         path: Option<&Path>,
         st: &Status,
         dragging: bool,
+        fast_jump: bool,
     ) -> bool {
-        let stream = visible
+        // Share one bounded moov read with the bitrate meter. Skip all media
+        // payloads, including for multigigabyte files with moov at the end.
+        let stream = (path.is_some() && (visible || fast_jump))
             .then(|| {
                 st.tracks
                     .iter()
@@ -88,7 +112,11 @@ impl Meter {
                 Err(TryRecvError::Empty) => (),
             }
         }
-        self.kbps = self.index.as_ref().and_then(|idx| idx.at(st.time()));
+        self.kbps = self
+            .index
+            .as_ref()
+            .filter(|_| visible)
+            .and_then(|idx| idx.at(st.time()));
         old != self.kbps
     }
 
@@ -101,10 +129,31 @@ impl Meter {
 // 100 ms steps, up to 500 ms of packets. Bin by presentation time so
 // frames reordered by a B-frame codec end up at the right playhead position.
 struct Index {
+    sync: Vec<f64>,
     bins: Vec<u64>,
     duration: f64,
 }
 impl Index {
+    // Direction matters when the entire configured step fits in one GOP.
+    // Never land on the same sync sample twice or bounce to the wrong side.
+    fn sync_point(&self, base: f64, target: f64) -> Option<f64> {
+        if target <= 0. || !base.is_finite() || !target.is_finite() || target == base {
+            return None;
+        }
+        let margin = 0.25f64.min((target - base).abs() * 0.5);
+        let k = if target > base {
+            &self.sync[self.sync.partition_point(|&t| t <= base + margin)..]
+        } else {
+            &self.sync[..self.sync.partition_point(|&t| t < base - margin)]
+        };
+        let i = k.partition_point(|&t| t < target);
+        [i.checked_sub(1).and_then(|n| k.get(n)), k.get(i)]
+            .into_iter()
+            .flatten()
+            .copied()
+            .min_by(|a, b| (a - target).abs().total_cmp(&(b - target).abs()))
+            .filter(|&t| (t - target).abs() <= 12.)
+    }
     fn at(&self, seconds: f64) -> Option<u64> {
         if !seconds.is_finite() || seconds < 0. || seconds > self.duration + 0.001 {
             return None;
@@ -247,6 +296,28 @@ fn parse(moov: &[u8], stream: usize) -> Option<Index> {
         None => None,
     };
     let signed = ctts.is_some_and(|s| s[0] == 1);
+    let mut sync = Vec::new();
+    let mut samples = child(table, b"stss").and_then(|stss| {
+        let n = u32_at(stss, 4)? as usize;
+        if n > count || n > 250_000 {
+            return None;
+        }
+        let values = stss
+            .get(8..8 + n * 4)?
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| u32::from_be_bytes(*b) as usize);
+        let mut prev = 0;
+        values
+            .clone()
+            .all(|v| {
+                let ok = v > prev && v <= count;
+                prev = v;
+                ok
+            })
+            .then_some(values.peekable())
+    });
     let mut bins = Vec::new();
     let (mut dts, mut end) = (0i64, 0i64);
     for (i, delta) in durations.enumerate() {
@@ -261,6 +332,14 @@ fn parse(moov: &[u8], stream: usize) -> Option<Index> {
                 offset as i64
             } - origin;
         dts += delta as i64;
+        if let Some(list) = &mut samples
+            && list.peek() == Some(&(i + 1))
+        {
+            list.next();
+            if pts >= 0 {
+                sync.push(pts as f64 / scale as f64);
+            }
+        }
         if pts < 0 {
             continue;
         }
@@ -284,7 +363,14 @@ fn parse(moov: &[u8], stream: usize) -> Option<Index> {
         return None;
     }
     bins.resize(((end * 10 + scale - 1) / scale) as usize, 0);
-    Some(Index { bins, duration })
+    if !sync.is_sorted() {
+        sync.clear();
+    }
+    Some(Index {
+        bins,
+        duration,
+        sync,
+    })
 }
 
 #[cfg(test)]
@@ -295,6 +381,7 @@ mod tests {
         let i = Index {
             bins: vec![10_000, 20_000, 30_000, 40_000, 50_000, 60_000, 70_000],
             duration: 0.65,
+            sync: Vec::new(),
         };
         assert_eq!(i.at(0.), Some(800));
         assert_eq!(i.at(0.4), Some(2400));
@@ -305,6 +392,24 @@ mod tests {
         assert_eq!(i.at(3.), None);
     }
 
+    #[test]
+    fn long_gop_navigation_is_directional_and_bounded() {
+        let i = Index {
+            bins: Vec::new(),
+            duration: 33.,
+            sync: vec![0., 10.427, 20.854, 31.281],
+        };
+        assert_eq!(i.sync_point(0., 5.), Some(10.427));
+        assert_eq!(i.sync_point(10.428, 5.428), Some(0.));
+        assert_eq!(i.sync_point(31.281, 32.), None);
+        let m = Meter {
+            index: Some(i),
+            ..Default::default()
+        };
+        assert_eq!(m.drag_point(4.), Some(0.));
+        assert_eq!(m.drag_point(6.), Some(10.427));
+        assert_eq!(m.drag_point(32.8), Some(31.281));
+    }
     #[test]
     fn invalid_indexes_fall_back() {
         assert!(header(&[0, 0, 0, 4, 0, 0, 0, 0], 8).is_none());
@@ -319,7 +424,7 @@ mod tests {
             kbps: Some(123),
             ..Default::default()
         };
-        assert!(meter.tick(false, None, &st, false));
+        assert!(meter.tick(false, None, &st, false, false));
         assert_eq!(meter.label(&st), "2000 Kbps");
     }
 

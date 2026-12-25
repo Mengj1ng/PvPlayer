@@ -2663,34 +2663,55 @@ fn run_hidden(reference: Option<PathBuf>) {
         }
         // Read both sides of the actual letterbox, including the VO background.
         let [_, _, left, top, ..] = app.session.st.osd;
-        assert!(left > 4 || top > 4);
-        let presented = Instant::now();
-        wait_for(&mut app, |_| {
-            presented.elapsed() > Duration::from_millis(110)
-        });
-        app.session
-            .m
-            .command(882, &["screenshot-raw", "window", "rgba"]);
-        let deadline = Instant::now();
-        loop {
-            if let Some(pvplayer::mpv::Event::CommandReply {
-                id: 882, result, ..
-            }) = app.session.m.next_event()
-            {
-                let out = inspect::Pixels::read(result).unwrap();
-                let margins = if left > 4 {
-                    [out.at(2, out.h / 2), out.at(out.w - 3, out.h / 2)]
-                } else {
-                    [out.at(out.w / 2, 2), out.at(out.w / 2, out.h - 3)]
-                };
-                eprintln!("OPAQUE margins={margins:?}");
-                for p in margins {
-                    assert!(p[..3].iter().all(|v| *v <= 2));
-                }
-                break;
+        if let Some(surface) = app.v.matte {
+            let area = app.v.viewport();
+            let dc = GetDC(app.win);
+            let c = Canvas::new(dc, (app.v.w, app.v.h), 1.);
+            app.v.paint(&c, &app.session, &app.displays, &mut app.qc);
+            let mut bytes = vec![0u8; (app.v.w * app.v.h * 4) as usize];
+            assert!(c.read_bgra(&mut bytes));
+            let (x, y) = area.mid();
+            let points = if surface.0 > 4 {
+                [(2, y), (area.2 - 3, y)]
+            } else {
+                assert!(surface.1 > (area.1 as f32 * app.v.scale) as i32 + 4);
+                [(x, area.1 + 2), (x, area.1 + area.3 - 3)]
+            };
+            for (x, y) in points {
+                let i = ((y * app.v.w + x) * 4) as usize;
+                assert_eq!(&bytes[i..i + 3], &[0, 0, 0]);
             }
-            assert!(deadline.elapsed() < Duration::from_secs(2));
-            std::thread::sleep(Duration::from_millis(2));
+            ReleaseDC(app.win, dc);
+        } else {
+            assert!(left > 4 || top > 4);
+            let presented = Instant::now();
+            wait_for(&mut app, |_| {
+                presented.elapsed() > Duration::from_millis(110)
+            });
+            app.session
+                .m
+                .command(882, &["screenshot-raw", "window", "rgba"]);
+            let deadline = Instant::now();
+            loop {
+                if let Some(pvplayer::mpv::Event::CommandReply {
+                    id: 882, result, ..
+                }) = app.session.m.next_event()
+                {
+                    let out = inspect::Pixels::read(result).unwrap();
+                    let margins = if left > 4 {
+                        [out.at(2, out.h / 2), out.at(out.w - 3, out.h / 2)]
+                    } else {
+                        [out.at(out.w / 2, 2), out.at(out.w / 2, out.h - 3)]
+                    };
+                    eprintln!("OPAQUE margins={margins:?}");
+                    for p in margins {
+                        assert!(p[..3].iter().all(|v| *v <= 2));
+                    }
+                    break;
+                }
+                assert!(deadline.elapsed() < Duration::from_secs(2));
+                std::thread::sleep(Duration::from_millis(2));
+            }
         }
         app.session.backdrop(Backdrop::Black);
         // Simulate a captured slider moving rapidly across the track. Only the last target matters.
@@ -4392,4 +4413,357 @@ fn active_scope_tab_preserves_zoom() {
         failures
     });
     assert!(failures.is_empty(), "re-selected scope reset: {failures:?}");
+}
+
+#[test]
+#[ignore = "requires hidden Win32 window, libmpv and a local long GOP clip"]
+fn key_jump_latency() {
+    let file =
+        std::env::var_os("PV_KEY_FILE").unwrap_or_else(|| "samples/stress/scrub60.mp4".into());
+    hidden_control_probe(|app| {
+        app.apply_prefs(prefs::Prefs::default(), false);
+        app.session.pause_on_start = true;
+        app.session.m.set("mute", &Value::Flag(true));
+        app.session.open(vec![file.into()]);
+        wait_for(app, |a| {
+            a.session.ready && a.session.settled() && a.session.st.pause && a.session.st.dur > 15.
+        });
+        for delta in [1, 1, 1, -1, -1, 1, 1, -1, 1, -1, -1, 1] {
+            let base = app.session.st.time();
+            let requested = app.session.st.snap(base + app.prefs.step() * delta as f64);
+            let t = if app.session.fast_jump() {
+                app.session
+                    .video_rate
+                    .sync_point(base, requested)
+                    .unwrap_or(requested)
+            } else {
+                requested
+            };
+            eprintln!("point base={base} requested={requested} t={t}");
+            let now = Instant::now();
+            let key = if delta < 0 { 100 } else { 102 };
+            app.event(WM_KEYDOWN, key, 0);
+            app.event(WM_KEYUP, key, 0);
+            let preview = app.session.quick.visible();
+            let submit = now.elapsed().as_micros();
+            wait_for(app, |a| {
+                a.session.settled() && !a.session.st.seeking && (a.session.st.pos - t).abs() < 0.018
+            });
+            eprintln!(
+                "JUMP {t:.3} {preview} submit_us={submit} ready_ms={}",
+                now.elapsed().as_millis()
+            );
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires libmpv and a seekable video"]
+fn key_transport() {
+    let file =
+        std::env::var_os("PV_KEY_FILE").unwrap_or_else(|| "samples/stress/scrub60.mp4".into());
+    hidden_control_probe(|app| {
+        app.apply_prefs(prefs::Prefs::default(), false);
+        app.session.pause_on_start = true;
+        app.session.m.set("mute", &Value::Flag(true));
+        app.session.open(vec![file.into()]);
+        wait_for(app, |a| {
+            a.session.ready && a.session.settled() && a.session.st.pause && a.session.st.dur > 15.
+        });
+        app.session.configure_audio(app.prefs, Some(1.5));
+        let mut cfg = app.prefs;
+        cfg[prefs::arrow_mode] = 1;
+        app.apply_prefs(cfg, false);
+        for key in [102, 39, 37] {
+            app.event(WM_KEYDOWN, key, 0);
+            app.event(WM_KEYUP, key, 0);
+        }
+        wait_for(app, |a| {
+            a.session.settled() && (a.session.st.pos - 5.).abs() < 0.03 && a.session.st.rate == 1.5
+        });
+        for (key, up) in [(102, 39), (37, 100)] {
+            let t = app.session.st.pos;
+            let left = key == 37;
+            app.event(WM_KEYDOWN, key, 0);
+            app.event(WM_KEYDOWN, key, 1 << 30);
+            assert!(app.session.st.pause && app.session.settled());
+            wait_for(app, |a| {
+                if left {
+                    a.session.shuttle.is_some()
+                } else {
+                    a.session.st.rate == 3. && !a.session.st.backward && !a.session.st.pause
+                }
+            });
+            let now = Instant::now();
+            wait_for(app, |a| {
+                if left {
+                    a.session.shuttle.is_some_and(|v| v < t - 0.9)
+                } else {
+                    a.session.st.pos > t + 0.9
+                }
+            });
+            eprintln!(
+                "HOLD key={key} from={t} to={} elapsed_ms={}",
+                app.session.st.pos,
+                now.elapsed().as_millis()
+            );
+            let goal = app.session.shuttle;
+            app.event(WM_KEYUP, up, 0);
+            if let Some(goal) = goal {
+                wait_for(app, |a| {
+                    a.session.settled() && (a.session.st.pos - goal).abs() < 0.14
+                });
+            }
+            wait_for(app, |a| {
+                a.session.st.pause
+                    && a.session.st.rate == 1.5
+                    && !a.session.st.backward
+                    && !a.session.st.seeking
+            });
+        }
+        app.action(Play);
+        wait_for(app, |a| !a.session.st.pause);
+        app.event(WM_KEYDOWN, 102, 0);
+        wait_for(app, |a| a.session.st.rate == 3.);
+        app.event(WM_KILLFOCUS, 0, 0);
+        wait_for(app, |a| a.session.st.rate == 1.5 && !a.session.st.pause);
+        app.event(WM_KEYUP, 102, 0);
+        assert!(app.arrow.is_none());
+        app.v.entry = Some(String::new());
+        app.event(WM_KEYDOWN, 100, 0);
+        app.event(WM_KEYUP, 100, 0);
+        assert_eq!(app.v.entry.as_deref(), Some("4"));
+    });
+}
+
+#[test]
+#[ignore = "opt-in visible desktop check using alternating solid PNG/JPEG fixtures"]
+fn key_photo_display() {
+    let Some(path) = std::env::var_os("PV_PHOTO_TEST") else {
+        return;
+    };
+    hidden_control_probe(|app| unsafe {
+        app.apply_prefs(prefs::Prefs::default(), false);
+        app.v.motion = true;
+        SetWindowPos(
+            app.win,
+            HWND_TOPMOST,
+            90,
+            110,
+            640,
+            410,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        app.session.open(vec![path.into()]);
+        wait_for(app, |a| {
+            a.session.ready && a.session.settled() && a.session.st.pause
+        });
+        let start = Instant::now();
+        wait_for(app, |_| start.elapsed().as_millis() > 250);
+        let mut r = RECT::default();
+        GetWindowRect(app.video, &mut r);
+        let dc = GetDC(null_mut());
+        let red = || GetPixel(dc, (r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        let mut samples = 0;
+        let mut bad = 0;
+        let mut hidden = 0;
+        let mut failures = vec![];
+        eprintln!("start={:x}", red());
+        for i in 0..16 {
+            let key = if i % 2 == 0 { 40 } else { 38 };
+            app.event(WM_KEYDOWN, key, 0);
+            let start = Instant::now();
+            loop {
+                app.tick();
+                let px = red();
+                samples += 1;
+                if px & 255 < 180 || px == u32::MAX {
+                    bad += 1;
+                    if failures.len() < 16 {
+                        failures.push((i, start.elapsed().as_millis(), px));
+                    }
+                }
+                if IsWindowVisible(app.video) == 0 {
+                    hidden += 1;
+                }
+                if app.session.ready
+                    && app.session.settled()
+                    && !app.session.photo_pending()
+                    && start.elapsed().as_millis() > 95
+                {
+                    assert_eq!(px >> 8 & 255 > 180, i % 2 == 1, "{i} {px:x}");
+                    break;
+                }
+                assert!(start.elapsed().as_secs() < 4);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        ReleaseDC(null_mut(), dc);
+        ShowWindow(app.win, SW_HIDE);
+        eprintln!("PHOTO samples={samples} hidden={hidden} bad={bad} {failures:?}");
+        assert_eq!((hidden, bad), (0, 0));
+    });
+}
+
+#[test]
+#[ignore = "requires a long local video"]
+fn key_long_drag() {
+    let Some(file) = std::env::var_os("PV_KEY_FILE") else {
+        return;
+    };
+    hidden_control_probe(|app| {
+        let mut cfg = prefs::Prefs::default();
+        cfg[prefs::live] = 1;
+        app.apply_prefs(cfg, false);
+        app.session.pause_on_start = true;
+        app.session.m.set("mute", &Value::Flag(true));
+        app.session.open(vec![file.into()]);
+        wait_for(app, |a| {
+            a.session.ready
+                && a.session.settled()
+                && a.session.st.pause
+                && a.session.st.w > 0
+                && a.session.st.dur > 300.
+        });
+        render(app, "keys");
+        let track = app.v.hits.iter().find(|e| e.1 == Seek).unwrap().0;
+        let scale = app.v.scale;
+        let pos = |x: i32| {
+            ((track.mid().1 as f32 * scale).round() as isize) << 16
+                | ((track.0 + track.2 * x / 1000) as f32 * scale).round() as isize
+        };
+        for mode in [1, 0] {
+            cfg[prefs::quick_mp4] = 1 - mode;
+            app.apply_prefs(cfg, false);
+            let pause = Instant::now();
+            wait_for(app, |_| pause.elapsed().as_millis() > 250);
+            app.event(WM_LBUTTONDOWN, 1, pos(400));
+            let start = Instant::now();
+            let before = app.session.completed_seeks;
+            let mut count = 0;
+            let mut first = None;
+            let mut x = 400;
+            while start.elapsed().as_millis() < 2400 {
+                let ms = start.elapsed().as_millis() as i32;
+                let p = 400 + ms / 8;
+                if p != x {
+                    x = p;
+                    app.event(WM_MOUSEMOVE, 1, pos(p));
+                }
+                app.tick();
+                count = app.session.completed_seeks - before;
+                if count > 0 {
+                    first.get_or_insert(ms);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(app.session.scrubbing);
+            let end = Instant::now();
+            app.event(WM_LBUTTONUP, 0, pos(x));
+            wait_for(app, |a| {
+                a.session.settled()
+                    && !a.session.st.seeking
+                    && (a.session.st.pos - a.v.seek).abs() * a.session.st.fps < 0.6
+            });
+            eprintln!(
+                "DRAG mode={mode} first_ms={first:?} completed={count} release_ms={} target={} pos={}",
+                end.elapsed().as_millis(),
+                app.v.seek,
+                app.session.st.pos
+            );
+        }
+    });
+}
+
+#[test]
+#[ignore = "opt-in SDR desktop check using 960x400 circle and edge bars"]
+fn key_resize_display() {
+    let Some(file) = std::env::var_os("PV_ROUND_TEST") else {
+        return;
+    };
+    unsafe {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    hidden_control_probe(|app| unsafe {
+        app.apply_prefs(prefs::Prefs::default(), false);
+        SetWindowPos(
+            app.win,
+            HWND_TOPMOST,
+            100,
+            140,
+            700,
+            540,
+            SWP_SHOWWINDOW | SWP_NOACTIVATE,
+        );
+        app.session.pause_on_start = true;
+        app.session.open(vec![file.into()]);
+        wait_for(app, |a| {
+            a.session.ready && a.session.settled() && a.session.st.pause && a.session.st.aspect > 0.
+        });
+        let start = Instant::now();
+        wait_for(app, |_| start.elapsed().as_millis() > 200);
+        let dc = GetDC(null_mut());
+        let small = CreateCompatibleDC(dc);
+        SetStretchBltMode(small, COLORONCOLOR);
+        let bitmap = CreateCompatibleBitmap(dc, 192, 80);
+        let old = SelectObject(small, bitmap);
+        let mut seen = 0;
+        let mut bad = 0;
+        let mut worst = 0;
+        let mut skipped = 0;
+        for action in [Full, Full, Max, Max, Full, Full] {
+            app.action(action);
+            let start = Instant::now();
+            while start.elapsed().as_millis() < 240 {
+                app.tick();
+                let mut r = RECT::default();
+                GetWindowRect(app.video, &mut r);
+                let (w, h) = (r.right - r.left, r.bottom - r.top);
+                assert!((w * 5 - h * 12).abs() <= 7, "{w} {h}");
+                assert_ne!(
+                    StretchBlt(small, 0, 0, 192, 80, dc, r.left, r.top, w, h, SRCCOPY),
+                    0
+                );
+                let white = |x, y| GetPixel(small, x, y) & 255 > 200;
+                let x = (5..187).filter(|i| white(*i, 40)).count();
+                let y = (5..75).filter(|i| white(96, *i)).count();
+                if (seen + skipped) % 30 == 0 {
+                    eprintln!(
+                        "sample {w} {h} at {},{} {x} {y} center={:x} edge={:x} screen={:x}",
+                        r.left,
+                        r.top,
+                        GetPixel(small, 96, 40),
+                        GetPixel(small, 14, 14),
+                        GetPixel(dc, r.left + w / 2, r.top + h / 2)
+                    );
+                }
+                if white(96, 40) && !white(14, 14) && !white(178, 66) && x > 10 && y > 10 {
+                    seen += 1;
+                    worst = worst.max(x.abs_diff(y));
+                    if x.abs_diff(y) > 3 {
+                        bad += 1;
+                    }
+                } else {
+                    skipped += 1;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            if app.v.full {
+                app.last_move = Instant::now() - Duration::from_secs(10);
+                app.tick();
+                assert!(app.cursor_idle);
+                app.event(WM_SETCURSOR, 0, HTCLIENT as isize);
+                assert!(GetCursor().is_null());
+                app.event(WM_MOUSEMOVE, 0, 170 | (154 << 16));
+                assert!(!app.cursor_idle && !GetCursor().is_null());
+            }
+        }
+        SelectObject(small, old);
+        DeleteObject(bitmap);
+        DeleteDC(small);
+        ReleaseDC(null_mut(), dc);
+        ShowWindow(app.win, SW_HIDE);
+        eprintln!("RESIZE circles={seen} worst_px={worst} bad={bad} skipped={skipped}");
+        assert!(seen > 10 && bad == 0);
+    });
 }

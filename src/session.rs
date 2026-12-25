@@ -68,6 +68,7 @@ const OBS: &[(&str, i32)] = &[
     ("audio-out-params", MPV_FORMAT_NODE),
     ("edition-list", MPV_FORMAT_NODE),
     ("edition", MPV_FORMAT_INT64),
+    ("play-direction", MPV_FORMAT_STRING),
 ];
 #[derive(Default)]
 pub struct Status {
@@ -82,6 +83,7 @@ pub struct Status {
     pub vol: f64,
     pub mute: bool,
     pub rate: f64,
+    pub backward: bool,
     pub eof: bool,
     pub pix: String,
     pub w: i64,
@@ -223,6 +225,7 @@ impl Status {
         match id {
             46 => self.editions = v.list().to_vec(),
             47 => self.edition = n as usize,
+            48 => self.backward = s() == "backward",
             0 => self.pos = n,
             1 => self.dur = n,
             2 => self.pause = v.flag(),
@@ -340,6 +343,9 @@ pub struct Session {
     pub strip_enabled: bool,
     fade: Option<(Instant, f64)>,
     seek_start: Option<Instant>,
+    jump_target: Option<f64>,
+    drag_focus: Option<(f64, Instant)>,
+    pub shuttle: Option<f64>,
     pub m: Mpv,
     pub profile: Profile,
     pub generation: u64,
@@ -349,6 +355,8 @@ pub struct Session {
     last_jump: Option<(Instant, f64)>,
     #[cfg(test)]
     pub restarts: usize,
+    #[cfg(test)]
+    pub completed_seeks: usize,
     drag_job: Option<DragJob>,
     pub st: Status,
     pub queue: PlayQueue,
@@ -403,6 +411,9 @@ impl Session {
             strip_enabled: false,
             fade: None,
             seek_start: None,
+            jump_target: None,
+            drag_focus: None,
+            shuttle: None,
             m,
             profile: Profile::Auto,
             generation: 0,
@@ -412,6 +423,8 @@ impl Session {
             last_jump: None,
             #[cfg(test)]
             restarts: 0,
+            #[cfg(test)]
+            completed_seeks: 0,
             drag_job: None,
             st: Status {
                 vol: 75.,
@@ -558,6 +571,7 @@ impl Session {
             self.quick.clear();
             self.cold.reset();
             self.scrubbing = true;
+            self.drag_focus = None;
             self.resume_after_drag = !self.st.pause && !self.st.eof;
             self.drag_job = None;
             self.last_jump = None;
@@ -570,6 +584,9 @@ impl Session {
         self.scrubbing && self.last_jump.is_none()
     }
     pub fn drag_target(&self) -> Option<f64> {
+        if self.shuttle.is_some() {
+            return self.shuttle;
+        }
         self.quick
             .frame()
             .map(|v| v.0)
@@ -581,6 +598,10 @@ impl Session {
         }
         let target = self.st.snap(t);
         let now = Instant::now();
+        let (prev, changed) = *self.drag_focus.get_or_insert((target, now));
+        if prev != target {
+            self.drag_focus = Some((target, now));
+        }
         if fine {
             self.quick.clear();
         } else if self.quick.follow(target, now) {
@@ -597,6 +618,23 @@ impl Session {
             self.last_jump = Some((now, target));
             self.drag_job = None;
             self.cold.reset();
+            return;
+        }
+        // A moving playhead can cross hundreds of dependent frames per tick.
+        // Seek directly to a decoder entry point until it rests. Never reuse
+        // the preview as the release frame, or queue work behind a busy seek.
+        if !fine
+            && self.shuttle.is_none()
+            && self.fast_drag()
+            && (prev != target || now.duration_since(changed) < SCRUB_REST)
+            && let Some(key) = self.video_rate.drag_point(target)
+        {
+            if self.settled() && self.drag_job != Some(DragJob::Exact(key)) {
+                self.quick.clear();
+                self.cold.reset();
+                self.last_jump = Some((now, key));
+                self.drag_seek(key);
+            }
             return;
         }
         if self.last_jump.is_some_and(|(_, prev)| prev == target) {
@@ -652,6 +690,7 @@ impl Session {
             return;
         }
         self.cold.reset();
+        self.shuttle = None;
         self.scrubbing = false;
         self.quick.keep_at(t.map(|t| self.st.snap(t)));
         if let Some(t) = t {
@@ -685,7 +724,50 @@ impl Session {
     pub fn settled(&self) -> bool {
         self.await_frame.is_none()
     }
+    pub fn fast_drag(&self) -> bool {
+        (self.st.w > 2560 || self.st.dur > 300.)
+            && self.audio_cfg.flag(crate::prefs::quick_mp4)
+            && self.audio_cfg[crate::prefs::workload] != 2
+    }
+    pub fn fast_jump(&self) -> bool {
+        match self.audio_cfg[crate::prefs::arrow_mode] {
+            0 => self.st.dur > 300. || self.st.w > 2560,
+            2 => true,
+            _ => false,
+        }
+    }
+    pub fn jump(&mut self, seconds: f64, preview: bool) {
+        if !self.ready || self.single_image() || self.scrubbing {
+            return;
+        }
+        if self.st.dur <= 0. {
+            self.m
+                .command(1, &["seek", &seconds.to_string(), "relative+exact"]);
+            return;
+        }
+        // Rapid presses are relative to the requested frame, even if mpv's
+        // time-pos still describes the previous GOP.
+        let base = self.jump_target.unwrap_or(self.st.time());
+        let requested = self.st.snap(base + seconds);
+        let sync = self
+            .fast_jump()
+            .then(|| self.video_rate.sync_point(base, requested))
+            .flatten();
+        let target = sync.unwrap_or(requested);
+        if self.jump_target == Some(target) {
+            return;
+        }
+        self.quick.clear();
+        self.seek(target);
+        if !self.settled() {
+            self.jump_target = Some(target);
+            if preview && sync.is_none() {
+                self.quick.follow(target, Instant::now());
+            }
+        }
+    }
     pub fn seek(&mut self, t: f64) {
+        self.jump_target = None;
         self.drag_job = None;
         if self.ready {
             self.seek_id = request_id(SEEK_BASE, self.seek_id + 1);
@@ -796,6 +878,9 @@ impl Session {
     pub fn single_image(&self) -> bool {
         self.photos.is_some() || self.seq.as_ref().is_some_and(|q| q.files.len() == 1)
     }
+    pub fn browsing_photos(&self) -> bool {
+        self.photos.is_some()
+    }
     pub fn photo_position(&self) -> Option<(usize, usize)> {
         self.photos.as_ref()?.position()
     }
@@ -885,10 +970,12 @@ impl Session {
         self.quick = Default::default();
         self.drag_job = None;
         self.seek_id = request_id(SEEK_BASE, self.seek_id + 1);
+        self.jump_target = None;
         self.await_frame = None;
         self.deferred_step = None;
         self.acknowledged = false;
         self.cold.reset();
+        self.shuttle = None;
         self.scrubbing = false;
         self.last_jump = None;
         self.seek_start = None;
@@ -917,7 +1004,10 @@ impl Session {
             .into_owned();
         self.m.set("ab-loop-a", &Value::Str("no".into()));
         self.m.set("ab-loop-b", &Value::Str("no".into()));
-        self.m.set("pause", &Value::Flag(self.pause_on_start));
+        self.m.set(
+            "pause",
+            &Value::Flag(self.photos.is_some() || self.pause_on_start),
+        );
         // A live hwdec switch discards the reference frames of a paused long GOP.
         // mpv restores the previous file-local option before the next load.
         if crate::sequence::image(path) {
@@ -925,7 +1015,11 @@ impl Session {
             // including when the first file came from Explorer. The tray
             // lifecycle still releases the renderer after idle.
             self.m.set("force-window", &Value::Str("yes".into()));
-            self.m.command(1, &["stop"]);
+            // Keep the paused VO and its last image alive until loadfile
+            // replaces it. Stopping here visibly clears the swapchain.
+            if self.photos.is_none() {
+                self.m.command(1, &["stop"]);
+            }
             let mut cfg = self.audio_cfg;
             // Arrow navigation opens exactly the selected file. Direct opens
             // and normal playlist selections still use sequence detection.
@@ -960,6 +1054,7 @@ impl Session {
         self.quick = Default::default();
         self.drag_job = None;
         self.seek_id = request_id(SEEK_BASE, self.seek_id + 1);
+        self.jump_target = None;
         self.await_frame = None;
         self.deferred_step = None;
         self.acknowledged = false;
@@ -968,6 +1063,7 @@ impl Session {
         self.notes.reset();
         self.error.clear();
         self.cold.reset();
+        self.shuttle = None;
         self.scrubbing = false;
         self.loading = false;
         self.ready = false;
@@ -1170,6 +1266,10 @@ impl Session {
                     }
                     if self.acknowledged {
                         if let Some(at) = self.seek_start.take() {
+                            #[cfg(test)]
+                            {
+                                self.completed_seeks += 1;
+                            }
                             self.health.seeked(at.elapsed().as_millis());
                         }
                         self.await_frame = None;
@@ -1229,6 +1329,9 @@ impl Session {
             self.drag_job = None;
             self.acknowledged = false;
             self.seek_start = None;
+        }
+        if self.settled() {
+            self.jump_target = None;
         }
         // Restart can precede the new duration notification. Do not
         // clamp the saved position against an intermediate zero duration.

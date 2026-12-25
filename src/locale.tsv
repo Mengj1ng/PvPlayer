@@ -1205,3 +1205,7 @@ Alt + 拖动创建区间    ·    Shift 吸附	Alt + drag for a range    ·    S
 已取消 ▾	Stopped ▾	中止 ▾	취소됨 ▾
 失败 ▾	Error ▾	失敗 ▾	실패 ▾
 视频已导出 · 点击「已导出」定位文件	Video exported · Click Saved to locate it	書き出し完了 · 「完了」で場所を表示	내보내기 완료 · 완료를 눌러 위치 확인
+方向键定位	Arrow key seeking	矢印キーでシーク	방향키 탐색
+小键盘 4 / 6 短按跳转，长按 3× 快退或快进	Num 4 / 6 · Tap to seek, hold for 3×	テンキー 4 / 6 で移動、長押しで3倍速	숫자 패드 4 / 6 이동, 길게 눌러 3배속
+精确跳秒	Exact time	秒単位	정확한 시간
+关键帧	Keyframes	キーフレーム	키프레임

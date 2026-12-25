@@ -8,6 +8,7 @@ use std::{
 };
 pub const TRAY: u32 = WM_APP + 66;
 pub const RESTORE: u32 = WM_APP + 67;
+pub const RETIRE: u32 = WM_APP + 68;
 pub const SLEEPING: &str = "PvPlayer.Sleeping.1";
 
 // Use only the object's lifetime. No thread owns the mutex or waits on it.
@@ -267,8 +268,11 @@ impl App {
     // cooled there is no fast path left to reuse. Never interrupt an export
     // or a download and never retire an active playback window.
     pub fn yield_cold_window(&mut self) -> bool {
+        self.life.cooled && self.retire_idle()
+    }
+    pub fn retire_idle(&mut self) -> bool {
         if self.life.idle.is_none()
-            || !self.life.cooled
+            || self.session.notes.dirty()
             || self.v.report.is_some()
             || self.v.review.job.is_some()
             || Arc::strong_count(&self.jobs.0) != 1
