@@ -803,8 +803,8 @@ impl Canvas {
             zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions},
         };
         let options = DecoderOptions::default()
-            .set_max_width(1280)
-            .set_max_height(720)
+            .set_max_width(4096)
+            .set_max_height(2160)
             .jpeg_set_out_colorspace(ColorSpace::RGBA);
         let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
         if decoder.decode_headers().is_err() {
@@ -814,7 +814,7 @@ impl Canvas {
             return false;
         };
         let (w, h) = (info.width as i32, info.height as i32);
-        if w <= 0 || h <= 0 || w > 1280 || h > 720 {
+        if w <= 0 || h <= 0 || w > 4096 || h > 2160 {
             return false;
         }
         let mut pixels = self.proxy_pixels.borrow_mut();

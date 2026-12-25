@@ -405,7 +405,8 @@ impl App {
                 );
                 InvalidateRect(d.plane, null(), 0);
             }
-            if marks_changed || new_diff || preview && d.drawn != Some(self.v.seek) {
+            let frame = self.session.quick.frame().map_or(self.v.seek, |(t, _)| t);
+            if marks_changed || new_diff || preview && d.drawn != Some(frame) {
                 InvalidateRect(d.plane, null(), 0);
             }
         }

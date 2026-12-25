@@ -64,7 +64,7 @@ impl App {
         if let Some(c) = &self.coast {
             let ms = c.start.elapsed().as_millis();
             let s = &mut self.session;
-            if ms >= 500 || s.generation != c.generation || s.st.pause || !s.ready {
+            if ms >= 230 || s.generation != c.generation || s.st.pause || !s.ready {
                 s.m.set("framedrop", &Value::Str("vo".into()));
                 self.coast = None;
             }
@@ -110,6 +110,9 @@ impl App {
             rate: s.requested_rate,
         });
         s.quick.clear();
+        // Keep only a short tail at triple speed. A full 200 ms device queue
+        // advances the media clock by 600 ms even after key-up.
+        s.m.set("audio-buffer", &Value::Double(0.02));
         if s.st.backward {
             direction(s, false);
         }
@@ -149,6 +152,10 @@ impl App {
                 });
             }
             s.configure_audio(self.prefs, Some(old.rate));
+            s.m.set(
+                "audio-buffer",
+                &Value::Str(prefs::AUDIO_BUFFERS[self.prefs[prefs::audio_buffer]].into()),
+            );
         } else if same && tap && !s.scrubbing && press.start.elapsed() < HOLD {
             self.action(Step(if press.left { -1 } else { 1 }));
         }

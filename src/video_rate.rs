@@ -1,6 +1,8 @@
 //! Video payload per media second. Never use file throughput (includes audio,
 //! subtitles and read-ahead), and never run a second decoder for this panel.
 use super::{Status, Value};
+#[path = "sparse.rs"]
+pub(crate) mod sparse;
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
@@ -17,6 +19,9 @@ pub struct Meter {
 }
 
 impl Meter {
+    pub(crate) fn sync_samples(&self) -> Option<&sparse::Samples> {
+        self.index.as_ref()?.samples.as_ref()
+    }
     #[cfg(test)]
     pub fn indexed(&self) -> bool {
         self.kbps.is_some()
@@ -126,6 +131,7 @@ impl Meter {
 // 100 ms steps, up to 500 ms of packets. Bin by presentation time so
 // frames reordered by a B-frame codec end up at the right playhead position.
 struct Index {
+    samples: Option<sparse::Samples>,
     sync: Vec<f64>,
     bins: Vec<u64>,
     duration: f64,
@@ -427,7 +433,17 @@ fn parse(moov: &[u8], stream: usize) -> Option<Index> {
     if !sync.is_sorted() {
         sync.clear();
     }
+    // Some muxers add the same composition offset to every sample and
+    // subtract it again through a single edit. No reordering in that case.
+    let aligned = match ctts {
+        None => origin == 0,
+        Some(c) => u32_at(c, 4) == Some(1) && u32_at(c, 12).map(i64::from) == Some(origin),
+    };
+    let samples = (aligned && fixed == 0 && (2..=512).contains(&sync.len()))
+        .then(|| sparse::Samples::parse(table, sizes, count, &sync))
+        .flatten();
     Some(Index {
+        samples,
         bins,
         duration,
         sync,
@@ -478,6 +494,7 @@ mod tests {
     #[test]
     fn window_uses_actual_span_and_rewinds() {
         let i = Index {
+            samples: None,
             bins: vec![10_000, 20_000, 30_000, 40_000, 50_000, 60_000, 70_000],
             duration: 0.65,
             sync: Vec::new(),
@@ -494,6 +511,7 @@ mod tests {
     #[test]
     fn long_gop_drag_preview_uses_nearby_keys() {
         let i = Index {
+            samples: None,
             bins: Vec::new(),
             duration: 33.,
             sync: vec![0., 10.427, 20.854, 31.281],

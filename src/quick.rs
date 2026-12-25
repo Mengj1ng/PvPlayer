@@ -4,7 +4,7 @@ use super::{Process, decoder};
 use crate::{Session, prefs, session::SCRUB_REST as REST};
 use std::{
     collections::VecDeque,
-    io::{self, BufRead, BufReader},
+    io::{self, BufRead, BufReader, Read},
     path::Path,
     sync::{
         Arc, OnceLock,
@@ -199,6 +199,7 @@ impl Plan {
 }
 
 struct Buffer {
+    detail: Option<Detail>,
     start: usize,
     overflow: AtomicBool,
     fps: f64,
@@ -209,6 +210,7 @@ struct Buffer {
 impl Buffer {
     fn new(fps: f64, count: usize) -> Self {
         Self {
+            detail: None,
             fps,
             start: 0,
             overflow: AtomicBool::new(false),
@@ -238,7 +240,8 @@ impl Buffer {
             .filter_map(Slot::get)
             .map(|bytes| bytes.len())
             .sum();
-        let remaining = AtomicUsize::new(plan.budget().saturating_sub(used));
+        let budget = self.detail.map_or(plan.budget(), |d| d.local_budget(plan));
+        let remaining = AtomicUsize::new(budget.saturating_sub(used));
         std::thread::scope(|scope| {
             let mut parts = self.slots.chunks(self.slots.len().div_ceil(lanes));
             let first = parts.next().unwrap();
@@ -311,8 +314,9 @@ impl Buffer {
             let deadline = phase + 0.49 / self.fps;
             filter = format!("trim=end={limit:.9},select='lte(start_t,{deadline:.9})',");
         }
+        let scale = self.detail.map_or_else(|| format!("scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags={flags}"), Detail::filter);
         let filter = format!(
-            "{filter}fps={:.8}:start_time={phase:.9}:round=near,setpts=PTS-STARTPTS,scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags={flags}",
+            "{filter}fps={:.8}:start_time={phase:.9}:round=near,setpts=PTS-STARTPTS,{scale}",
             self.fps
         );
         let keys = plan.paged && self.slots.len() > 180;
@@ -333,7 +337,7 @@ impl Buffer {
             && quality > 0
             && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 16)
         {
-            command.args(["-filter_threads", "2"]);
+            command.args(["-filter_threads", if keys { "4" } else { "2" }]);
         }
         let mut p = Process(
             command
@@ -349,9 +353,15 @@ impl Buffer {
                     "-c:v",
                     "mjpeg",
                     "-q:v",
-                    "5",
+                    if self.detail.is_some() { "3" } else { "5" },
                     "-threads",
-                    if quality == 0 { "1" } else { "2" },
+                    if self.detail.is_some() {
+                        "4"
+                    } else if quality == 0 {
+                        "1"
+                    } else {
+                        "2"
+                    },
                     "-f",
                     "image2pipe",
                     "pipe:1",
@@ -367,8 +377,13 @@ impl Buffer {
                 break;
             }
             let mut bytes = Vec::new();
+            let cap = remaining.load(Ordering::Relaxed).min(4_000_000);
             loop {
-                if input.read_until(0xd9, &mut bytes)? == 0 {
+                if (&mut input)
+                    .take((cap + 1 - bytes.len()) as u64)
+                    .read_until(0xd9, &mut bytes)?
+                    == 0
+                {
                     return Ok(());
                 }
                 if bytes.len() > remaining.load(Ordering::Relaxed).min(4_000_000) {
@@ -438,8 +453,47 @@ impl Handoff {
     }
 }
 
+// No low-resolution proxy enlargement on the long-GOP path. Use the next
+// display tier up, capped at source dimensions. Budget includes sync samples.
+#[derive(Clone, Copy, PartialEq)]
+struct Detail {
+    width: i64,
+    bt709: bool,
+}
+impl Detail {
+    fn filter(self) -> String {
+        let color = if self.bt709 {
+            ":in_color_matrix=bt709:out_color_matrix=bt601"
+        } else {
+            ""
+        };
+        format!(
+            "scale={}:-2:flags=lanczos:out_range=pc{color},format=yuvj420p",
+            self.width
+        )
+    }
+    fn pages(self) -> usize {
+        if self.width > 2560 { 1 } else { 2 }
+    }
+    fn local_budget(self, plan: Plan) -> usize {
+        (plan.budget() * PAGES - self.sync_budget(plan)) / self.pages()
+    }
+    fn sync_budget(self, plan: Plan) -> usize {
+        if self.width > 2560 {
+            plan.budget() * 3 / 2
+        } else {
+            plan.budget()
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Quick {
+    pub(crate) view_width: i64,
+    detail: Option<Detail>,
+    sparse: Option<crate::session::sparse::Cache>,
+    sync_target: Option<f64>,
+    warm_until: Option<Instant>,
     prime: bool,
     buffer: Option<Arc<Buffer>>,
     recent: VecDeque<Arc<Buffer>>,
@@ -467,6 +521,7 @@ impl Drop for Quick {
 impl Quick {
     pub fn prime_keys(&mut self) {
         self.prime = true;
+        self.warm_until = Some(Instant::now() + Duration::from_secs(18));
     }
     // Slow seeks are exactly when previously decoded frames matter most.
     // Suspend production separately from resizing the cache. A temporary
@@ -545,18 +600,31 @@ impl Quick {
         self.load_page(path, plan, dual, range);
     }
     fn fill_keys(&mut self, path: &Path, plan: Plan, at: f64, paused: bool, ready: bool) {
-        // Do not chase the playhead or process the entire movie. Warm one
-        // bounded window at open, then only on keyboard/seek input or pause.
+        // Warm once at open and briefly anticipate adjacent taps after use.
+        // Drop a stale in-progress page on a large jump, not on every tick.
         if let Some(b) = &self.buffer {
             b.pause.store(!ready, Ordering::Relaxed);
             if self.worker.as_ref().is_some_and(|w| !w.is_finished()) {
+                if self.prime
+                    && ready
+                    && ((at + 5.) * plan.fps < b.start as f64
+                        || (at - 5.) * plan.fps > (b.start + b.slots.len()) as f64)
+                {
+                    b.stop.store(true, Ordering::Release);
+                }
                 return;
             }
         }
         if !ready || self.visible() || self.failed {
             return;
         }
-        let requested = std::mem::take(&mut self.prime);
+        let requested = std::mem::take(&mut self.prime)
+            || self.warm_until.is_some_and(|until| Instant::now() < until)
+                && !paused
+                && self.buffer.as_ref().is_some_and(|b| {
+                    !b.overflow.load(Ordering::Relaxed)
+                        && b.slots.last().is_some_and(|s| s.get().is_some())
+                });
         if self.buffer.is_some()
             && !(paused && self.at(at).is_none()
                 || requested
@@ -581,12 +649,12 @@ impl Quick {
         if let Some(old) = self.buffer.take()
             && old.start != range.start
         {
-            if self.recent.len() >= PAGES - 1 {
-                self.recent.pop_front();
-            }
-            self.recent.push_back(old);
+            self.recent.push_front(old);
+            self.recent
+                .truncate(self.detail.map_or(PAGES, Detail::pages) - 1);
         }
         let mut page = Buffer::new(plan.fps, range.len());
+        page.detail = self.detail;
         page.start = range.start;
         let b = Arc::new(page);
         self.buffer = Some(b.clone());
@@ -613,7 +681,26 @@ impl Quick {
     }
     pub fn frame(&self) -> Option<(f64, &[u8])> {
         let t = self.shown?;
+        if self.sync_target.is_some() {
+            return Some((t, self.sparse.as_ref()?.get(t)?));
+        }
         Some((t, self.at(t)?))
+    }
+    pub(crate) fn show_sync(&mut self, key: f64) -> bool {
+        let Some((target, _)) = self.pointer else {
+            return false;
+        };
+        if self.suspended || self.failed || self.sparse.as_ref().and_then(|c| c.get(key)).is_none()
+        {
+            return false;
+        }
+        self.shown = Some(key);
+        self.sync_target = Some(target);
+        true
+    }
+    #[cfg(test)]
+    pub(crate) fn has_sync(&self) -> bool {
+        self.sparse.as_ref().and_then(|c| c.get(0.)).is_some()
     }
     pub fn discard_frame(&mut self) {
         // Do not restart a failing decoder on every paint.
@@ -624,11 +711,26 @@ impl Quick {
         self.clear();
     }
     pub fn clear(&mut self) {
+        self.sync_target = None;
         self.handoff = Handoff::default();
         self.pointer = None;
         self.shown = None;
     }
     pub fn keep_at(&mut self, t: Option<f64>) {
+        // Keep the moving preview over the old swap chain until the exact
+        // frame is presented. Never accept the sync sample as the seek result.
+        if let Some(target) = t
+            && self.sync_target.is_some()
+        {
+            self.handoff = Handoff::default();
+            if self.at(target).is_some() {
+                self.sync_target = None;
+                self.shown = Some(target);
+            } else {
+                self.sync_target = Some(target);
+            }
+            return;
+        }
         if self.visible() && self.shown != t {
             self.clear();
             if let Some(target) = t {
@@ -652,6 +754,7 @@ impl Quick {
             self.handoff = Handoff::default();
             self.pointer = Some((t, now));
             self.shown = None;
+            self.sync_target = None;
         }
         if self
             .pointer
@@ -662,6 +765,7 @@ impl Quick {
         if self.at(t).is_none() {
             return false;
         }
+        self.sync_target = None;
         self.shown = Some(t);
         true
     }
@@ -761,10 +865,33 @@ impl Session {
             return;
         }
         plan.paged |= self.quick.exhausted;
-        if self.quick.plan != Some(plan) {
+        let keys = self.seek_threads
+            && !dual
+            && plan.paged
+            && !light
+            && c.step() <= 5.
+            && st.codec == "h264"
+            && (12.0..=30.).contains(&plan.fps)
+            && (2560..=4096).contains(&st.w)
+            && (720..=2160).contains(&st.h);
+        let width = self.quick.view_width;
+        let detail = keys.then(|| Detail {
+            width: match width {
+                ..=1920 => 1920,
+                1921..=2560 => 2560,
+                _ => st.w,
+            }
+            .min(st.w),
+            bt709: st.matrix == "bt.709",
+        });
+        if self.quick.plan != Some(plan)
+            || self.quick.detail != detail && !dragging && !self.quick.visible()
+        {
             let exhausted = self.quick.exhausted;
             let recover = self.quick.recover;
             self.quick = Quick::default();
+            self.quick.view_width = width;
+            self.quick.detail = detail;
             self.quick.recover = recover;
             self.quick.plan = Some(plan);
             self.quick.exhausted = exhausted;
@@ -773,16 +900,45 @@ impl Session {
         self.quick.throttled = hold || light;
         let can_fill =
             !hold && (!light || st.pause && !dragging) && plan.can_fill(st.pause, ready, dragging);
-        if self.seek_threads
-            && !dual
-            && plan.paged
-            && !light
-            && c.step() <= 5.
-            && st.codec == "h264"
-            && (12.0..=30.).contains(&plan.fps)
-        {
-            self.quick
-                .fill_keys(path, plan, st.time(), st.pause, ready && !hold && !dragging);
+        if keys {
+            let jump = self.pending_jump();
+            let focus = jump.unwrap_or_else(|| st.time());
+            // The page has its own decoder. Waiting on each PlaybackRestart
+            // prevents any cache progress during a series of exact taps.
+            self.quick.fill_keys(
+                path,
+                plan,
+                focus,
+                st.pause,
+                (ready || jump.is_some()) && !hold && !dragging,
+            );
+            // A tap can precede publication by a few milliseconds. Draw the
+            // requested frame as soon as it lands while mpv is still seeking.
+            if let Some(t) = jump
+                && !self.quick.visible()
+                && self.quick.at(t).is_some()
+            {
+                self.quick.follow(t, Instant::now());
+            }
+            if !hold
+                && ready
+                && !dragging
+                && self
+                    .quick
+                    .worker
+                    .as_ref()
+                    .is_none_or(|job| job.is_finished())
+                && self.quick.sparse.is_none()
+                && let Some(detail) = self.quick.detail
+                && let Some(samples) = self.video_rate.sync_samples()
+            {
+                self.quick.sparse = Some(crate::session::sparse::Cache::start(
+                    path,
+                    samples,
+                    detail.filter(),
+                    detail.sync_budget(plan),
+                ));
+            }
         } else {
             self.quick
                 .fill(path, plan, st.time(), st.pause, can_fill, dual);
@@ -791,7 +947,7 @@ impl Session {
             if !self.settled() || !secondary_ready || st.seeking || self.dragging_preview() {
                 self.quick.handoff = Handoff::default();
             } else {
-                let delta = st.time() - t;
+                let delta = st.time() - self.quick.sync_target.unwrap_or(t);
                 let at_target = st.eof
                     || delta.abs() * st.fps < 0.55
                     || !st.pause && (0.0..0.25).contains(&delta);
@@ -801,6 +957,7 @@ impl Session {
                     .complete(Instant::now(), at_target, refresh())
                 {
                     self.quick.shown = None;
+                    self.quick.sync_target = None;
                 }
             }
         }
@@ -811,6 +968,24 @@ impl Session {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn release_can_move_past_the_last_mouse_sample() {
+        let mut q = Quick::default();
+        q.shown = Some(10.);
+        q.sync_target = Some(11.);
+        q.keep_at(Some(11.04));
+        assert_eq!((q.shown, q.sync_target), (Some(10.), Some(11.04)));
+        q.keep_at(Some(10.));
+        assert_eq!(q.sync_target, Some(10.));
+        let b = Arc::new(Buffer::new(25., 300));
+        b.slots[276].set(vec![1].into_boxed_slice()).unwrap();
+        q.buffer = Some(b);
+        q.keep_at(Some(11.04));
+        assert_eq!(q.frame(), Some((11.04, &[1u8][..])));
+        q.keep_at(None);
+        assert!(!q.visible());
+    }
 
     #[test]
     fn eligibility_keeps_alpha_hdr_and_ambiguous_tracks_on_the_original() {

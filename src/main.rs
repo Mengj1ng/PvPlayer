@@ -1023,6 +1023,8 @@ impl App {
         let dragging = self.session.scrubbing;
         let minimized = unsafe { IsIconic(self.win) != 0 };
         let s = &mut self.session;
+        let view = displays::fit(self.v.picture(), &s.st);
+        s.quick.view_width = (view.2 as f32 * self.v.scale).ceil() as i64;
         dirty |= s.video_rate.tick(
             self.v.panel == Panel::Media && !minimized && s.ready && s.seq.is_none(),
             s.queue

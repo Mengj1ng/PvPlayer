@@ -4454,6 +4454,80 @@ fn key_jump_latency() {
 }
 
 #[test]
+#[ignore = "Win32 playback cadence test with a long local clip"]
+fn key_release_cadence() {
+    let Some(file) = std::env::var_os("PV_KEY_FILE") else {
+        return;
+    };
+    hidden_control_probe(|app| {
+        for (sync, buffer) in [(0, 0), (0, 1), (1, 0), (2, 0), (3, 0)] {
+            let mut cfg = prefs::Prefs::default();
+            cfg[prefs::sync_mode] = sync;
+            cfg[prefs::audio_buffer] = buffer;
+            app.apply_prefs(cfg, false);
+            app.session.m.set("mute", &Value::Flag(true));
+            app.session.open(vec![file.clone().into()]);
+            wait_for(app, |a| {
+                a.session.ready
+                    && a.session.settled()
+                    && !a.session.st.pause
+                    && a.session.st.pos > 0.75
+            });
+            for key in [39, 102] {
+                app.event(WM_KEYDOWN, key, 0);
+                wait_for(app, |a| a.session.st.rate == 3.);
+                let start = Instant::now();
+                wait_for(app, |_| start.elapsed().as_secs_f64() > 0.8);
+                let drops = app.session.st.drops;
+                let dec = app.session.st.decoder_drops;
+                let base = app.session.st.pos;
+                app.event(WM_KEYUP, key, 0);
+                let mut last = base;
+                let mut trace = Vec::new();
+                let begin = Instant::now();
+                while begin.elapsed().as_millis() < 850 {
+                    app.tick();
+                    let s = &app.session.st;
+                    if s.pos != last {
+                        trace.push((
+                            begin.elapsed().as_millis(),
+                            ((s.pos - last) * s.fps).round() as i32,
+                        ));
+                        last = s.pos;
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                let s = &app.session.st;
+                let gap = trace
+                    .windows(2)
+                    .map(|v| v[1].0 - v[0].0)
+                    .max()
+                    .unwrap_or_default();
+                eprintln!(
+                    "CAD {sync}/{buffer} {key} drop={} dec={} delta={:.3} gap={gap} first={:?}",
+                    s.drops - drops,
+                    s.decoder_drops - dec,
+                    last - base,
+                    &trace[..trace.len().min(15)]
+                );
+                assert_eq!(s.rate, 1.);
+                assert!(
+                    (0.65..1.15).contains(&(last - base)),
+                    "media clock surged after key up"
+                );
+                assert!(gap < 180 && !trace.is_empty(), "stalled on release");
+                assert!(
+                    s.drops - drops < 4 && s.decoder_drops - dec < 4,
+                    "burst of drops"
+                );
+            }
+            app.session.stop();
+            wait_for(app, |a| !a.session.ready);
+        }
+    });
+}
+
+#[test]
 #[ignore = "requires libmpv and a seekable video over 16 seconds"]
 fn key_hold_release_continuity() {
     let file =
@@ -4546,6 +4620,7 @@ fn key_warm_preview_matches_exact_source() {
         }
         let warm = Instant::now();
         wait_until(app, 12, |a| a.session.quick.at(15.015).is_some());
+        check_preview_size(app.session.quick.at(15.015).unwrap());
         eprintln!("WARM 15s in {} ms", warm.elapsed().as_millis());
         for key in [39, 102, 39, 100, 37, 39, 37, 102, 39, 100, 37, 100] {
             let base = app.session.st.pos;
@@ -4806,6 +4881,15 @@ fn key_photo_display() {
     });
 }
 
+fn check_preview_size(bytes: &[u8]) {
+    use zune_jpeg::{JpegDecoder, zune_core::bytestream::ZCursor};
+    let mut jpeg = JpegDecoder::new(ZCursor::new(bytes));
+    jpeg.decode_headers().unwrap();
+    let size = jpeg.info().unwrap();
+    eprintln!("PREVIEW {}x{}", size.width, size.height);
+    assert!(size.width >= 1920);
+}
+
 #[test]
 #[ignore = "requires a long local video"]
 fn key_long_drag() {
@@ -4833,25 +4917,69 @@ fn key_long_drag() {
             ((track.mid().1 as f32 * scale).round() as isize) << 16
                 | ((track.0 + track.2 * x / 1000) as f32 * scale).round() as isize
         };
-        for mode in [1, 0] {
-            cfg[prefs::quick_mp4] = 1 - mode;
+        let dc = unsafe { GetDC(app.win) };
+        let canvas = Canvas::new(dc, (1920, 1080), 1.);
+        unsafe {
+            ReleaseDC(app.win, dc);
+        }
+        for mode in [1, 0, 2, 3] {
+            if mode >= 2 && !app.session.seek_threads {
+                break;
+            }
+            cfg[prefs::quick_mp4] = usize::from(mode != 1);
             app.apply_prefs(cfg, false);
             let pause = Instant::now();
             wait_for(app, |_| pause.elapsed().as_millis() > 250);
-            app.event(WM_LBUTTONDOWN, 1, pos(400));
+            if mode >= 2 {
+                wait_until(app, 30, |a| {
+                    a.session.quick.has_sync() && !a.session.quick.visible()
+                });
+                eprintln!("SYNC ready after {}ms", pause.elapsed().as_millis());
+            }
+            let mut last = None;
+            let mut times = Vec::new();
+            let mut x = if mode == 3 { 690 } else { 400 };
             let start = Instant::now();
+            app.event(WM_LBUTTONDOWN, 1, pos(x));
             let before = app.session.completed_seeks;
             let mut count = 0;
             let mut first = None;
-            let mut x = 400;
             while start.elapsed().as_millis() < 2400 {
                 let ms = start.elapsed().as_millis() as i32;
-                let p = 400 + ms / 8;
+                let p = if mode == 3 {
+                    690 - ms / 8
+                } else {
+                    400 + ms / 8
+                };
+                let request = Instant::now();
                 if p != x {
                     x = p;
                     app.event(WM_MOUSEMOVE, 1, pos(p));
                 }
                 app.tick();
+                if mode >= 2
+                    && let Some((t, bytes)) = app.session.quick.frame()
+                    && last != Some(t)
+                {
+                    if last.is_none() {
+                        check_preview_size(bytes);
+                    }
+                    if let Some(previous) = last {
+                        assert!(if mode == 3 {
+                            t < previous
+                        } else {
+                            t > previous
+                        });
+                    }
+                    assert!(app.draw_plane(&canvas, R(0, 0, 1920, 1080)));
+                    unsafe {
+                        GdiFlush();
+                    }
+                    assert!(app.displays.painted(t));
+                    first.get_or_insert(start.elapsed().as_millis() as i32);
+                    times.push(request.elapsed().as_micros());
+                    last = Some(t);
+                }
                 count = app.session.completed_seeks - before;
                 if count > 0 {
                     first.get_or_insert(ms);
@@ -4859,8 +4987,24 @@ fn key_long_drag() {
                 std::thread::sleep(Duration::from_millis(1));
             }
             assert!(app.session.scrubbing);
+            if mode >= 2 {
+                times.sort_unstable();
+                assert!(times.len() >= 2);
+                eprintln!(
+                    "SYNC mode={mode} painted={} p50_us={} p95_us={}",
+                    times.len(),
+                    times[times.len() / 2],
+                    times[times.len() * 95 / 100]
+                );
+            }
             let end = Instant::now();
-            app.event(WM_LBUTTONUP, 0, pos(x));
+            app.event(WM_LBUTTONUP, 0, pos(x + if mode == 3 { -2 } else { 0 }));
+            if mode == 3 {
+                assert!(
+                    app.session.quick.visible(),
+                    "final mouse-up discarded preview"
+                );
+            }
             wait_for(app, |a| {
                 a.session.settled()
                     && !a.session.st.seeking
@@ -4872,6 +5016,9 @@ fn key_long_drag() {
                 app.v.seek,
                 app.session.st.pos
             );
+            if mode >= 2 {
+                wait_for(app, |a| !a.session.quick.visible());
+            }
         }
     });
 }

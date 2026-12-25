@@ -4,7 +4,7 @@
 
 **A Windows video player for motion designers and editors.** Open a render, check a cut against the beat, compare two versions and mark changes right on the frame.
 
-[**Download the installer**](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.1.1/PvPlayer-v2.1.1-win-x64-Setup.exe) · [Portable ZIP](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.1.1/PvPlayer-v2.1.1-win-x64.zip) · [MSI and checksums](https://github.com/Mengj1ng/PvPlayer/releases/latest) · Windows x64
+[**Download the installer**](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.1.5/PvPlayer-v2.1.5-win-x64-Setup.exe) · [Portable ZIP](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.1.5/PvPlayer-v2.1.5-win-x64.zip) · [MSI and checksums](https://github.com/Mengj1ng/PvPlayer/releases/latest) · Windows x64
 
 <p align="center"><img src="docs/pv-player.png" width="65.4%" alt="Frame 4986 of the Genshin Impact Citlali teaser with an audio waveform and a strip of shot colors below the video"> <img src="docs/pv-scopes.png" width="32.7%" alt="RGB waveform, CIE chromaticity, histogram and vectorscope for the same frame"></p>
 
@@ -61,12 +61,12 @@
 [User guide (Chinese)](docs/guide.md) · [Build instructions (Chinese)](docs/DEV.md) · [AGPL-3.0-or-later](notices/Argus-AGPL-3.0.txt) · [Third-party notices](THIRD_PARTY.md)
 
 <details>
-<summary><strong>What's new in v2.1.1</strong></summary>
+<summary><strong>What's new in v2.1.5</strong></summary>
 
-- The adaptive time ruler can be disabled in Timeline settings. Range markers now sit below the seek bar.
-- Copy notes between versions and export annotated videos or illustrated reports. Fixed missing exports when audio runs slightly longer than video.
-- Shot colors are sampled in a separate process.
+- Tap an arrow key or numpad 4 / 6 to jump five seconds. Hold for 3× shuttle and release to return to your previous playback state.
+- On supported long 4K clips, previews scale with the window. Scrub through nearby keyframes and release on the requested frame.
+- Smoother transitions out of fast forward, between photos and into fullscreen.
 
-[Full release notes (Chinese)](docs/release-2.1.1.md) · [Changelog (Chinese)](CHANGELOG.md)
+[Full release notes (Chinese)](docs/release-2.1.5.md) · [Changelog (Chinese)](CHANGELOG.md)
 
 </details>

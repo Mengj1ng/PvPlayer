@@ -17,6 +17,7 @@ mod cold_seek;
 #[path = "video_rate.rs"]
 mod video_rate;
 pub(crate) use cold_seek::REST as SCRUB_REST;
+pub(crate) use video_rate::sparse;
 
 pub const RATES: [f64; 9] = [0.25, 0.5, 0.75, 1., 1.25, 1.5, 2., 3., 4.];
 const OBS: &[(&str, i32)] = &[
@@ -631,6 +632,11 @@ impl Session {
             && (prev != target || now.duration_since(changed) < SCRUB_REST)
             && let Some(key) = self.video_rate.drag_point(target)
         {
+            if self.quick.show_sync(key) {
+                self.cold.reset();
+                self.last_jump = None;
+                return;
+            }
             if self.settled() && self.drag_job != Some(DragJob::Exact(key)) {
                 self.quick.clear();
                 self.cold.reset();
@@ -731,6 +737,9 @@ impl Session {
         (self.st.w > 2560 || self.st.dur > 300.)
             && self.audio_cfg.flag(crate::prefs::quick_mp4)
             && self.audio_cfg[crate::prefs::workload] != 2
+    }
+    pub(crate) fn pending_jump(&self) -> Option<f64> {
+        self.jump_target
     }
     pub fn jump(&mut self, seconds: f64, preview: bool) {
         if !self.ready || self.single_image() || self.scrubbing {

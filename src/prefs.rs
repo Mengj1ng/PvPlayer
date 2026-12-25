@@ -4,6 +4,7 @@ use crate::{argus::theme, draw::*};
 use std::io::{self, Write};
 
 mod equalizer;
+pub(super) const AUDIO_BUFFERS: [&str; 4] = ["0.2", "0.05", "0.1", "0.4"];
 pub const ABOUT: usize = 13;
 const RATE_SCHEMA: &str = "img_rate_schema=2";
 const WIDTH: i32 = 820;
@@ -779,7 +780,7 @@ impl App {
                 "audio-samplerate",
                 &["0", "44100", "48000", "96000", "192000", "88200", "176400"],
             ),
-            (audio_buffer, "audio-buffer", &["0.2", "0.05", "0.1", "0.4"]),
+            (audio_buffer, "audio-buffer", &AUDIO_BUFFERS),
             (replay_gain, "replaygain", &["no", "track", "album"]),
             (gapless, "gapless-audio", &["weak", "yes", "no"]),
             (sub_align, "sub-align-x", &["center", "left", "right"]),

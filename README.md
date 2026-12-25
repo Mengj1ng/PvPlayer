@@ -4,7 +4,7 @@
 
 **为视频设计师打造的 Windows 播放器。** 快速打开渲染结果，逐帧对鼓点，同屏看两版特效。哪里需要改，直接在画面上画出来。
 
-[**下载安装版**](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.1.1/PvPlayer-v2.1.1-win-x64-Setup.exe)　·　[便携版](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.1.1/PvPlayer-v2.1.1-win-x64.zip)　·　[MSI 与校验值](https://github.com/Mengj1ng/PvPlayer/releases/latest)　·　Windows x64
+[**下载安装版**](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.1.5/PvPlayer-v2.1.5-win-x64-Setup.exe)　·　[便携版](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.1.5/PvPlayer-v2.1.5-win-x64.zip)　·　[MSI 与校验值](https://github.com/Mengj1ng/PvPlayer/releases/latest)　·　Windows x64
 
 <p align="center"><img src="docs/pv-player.png" width="65.4%" alt="《原神》茜特菈莉角色预告第 4986 帧，底部可见音频波形和镜头色带"> <img src="docs/pv-scopes.png" width="32.7%" alt="同一帧的 RGB 波形、CIE 色度图、直方图与矢量图"></p>
 
@@ -61,12 +61,12 @@
 [使用手册](docs/guide.md) · [开发与构建](docs/DEV.md) · [AGPL-3.0-or-later](notices/Argus-AGPL-3.0.txt) · [第三方声明](THIRD_PARTY.md)
 
 <details>
-<summary><strong>v2.1.1 更新详情</strong></summary>
+<summary><strong>v2.1.5 更新详情</strong></summary>
 
-- 时间标尺自动调整刻度，标注轨移到进度条下方。时间标尺可在设置中关闭。
-- 批注支持区间、跨版本复制、视频和图文导出。修复部分素材导出到最后却没有成片的问题。
-- 镜头色带改为独立进程采样。
+- 左右键或小键盘 4 / 6，轻按跳 5 秒，按住 3 倍速查找。松开恢复之前的播放状态。
+- 部分 4K 长视频可按窗口大小预读清晰画面。快速来回拖动时先看附近的关键帧，松手定位到指定帧。
+- 改善快进松手的顿挫、翻图闪烁和全屏切换时的画面拉伸。
 
-[完整更新说明](docs/release-2.1.1.md) · [历次更新](CHANGELOG.md)
+[完整更新说明](docs/release-2.1.5.md) · [历次更新](CHANGELOG.md)
 
 </details>
