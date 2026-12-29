@@ -4,7 +4,7 @@
 
 **为视频设计师打造的 Windows 播放器。** 快速打开渲染结果，逐帧对鼓点，同屏看两版特效。哪里需要改，直接在画面上画出来。
 
-[**下载安装版**](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.1.5/PvPlayer-v2.1.5-win-x64-Setup.exe)　·　[便携版](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.1.5/PvPlayer-v2.1.5-win-x64.zip)　·　[MSI 与校验值](https://github.com/Mengj1ng/PvPlayer/releases/latest)　·　Windows x64
+[**下载安装版**](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.1.9/PvPlayer-v2.1.9-win-x64-Setup.exe)　·　[便携版](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.1.9/PvPlayer-v2.1.9-win-x64.zip)　·　[MSI 与校验值](https://github.com/Mengj1ng/PvPlayer/releases/latest)　·　Windows x64
 
 <p align="center"><img src="docs/pv-player.png" width="65.4%" alt="《原神》茜特菈莉角色预告第 4986 帧，底部可见音频波形和镜头色带"> <img src="docs/pv-scopes.png" width="32.7%" alt="同一帧的 RGB 波形、CIE 色度图、直方图与矢量图"></p>
 
@@ -61,12 +61,13 @@
 [使用手册](docs/guide.md) · [开发与构建](docs/DEV.md) · [AGPL-3.0-or-later](notices/Argus-AGPL-3.0.txt) · [第三方声明](THIRD_PARTY.md)
 
 <details>
-<summary><strong>v2.1.9 预览版更新详情</strong></summary>
+<summary><strong>v2.1.9 更新详情</strong></summary>
 
 - 机械盘上的高码率透明 MOV 可以边读边看。读盘跟不上时自动慢放，缓冲够了恢复原速，画质和透明通道都保留。
 
 - 自动识别机械盘。播放时多读几秒，拖动时优先读当前画面，减少后台抢读。
 - 114 项快捷键分成 10 类。在快捷键页按 Ctrl+F，输入「倒退」「波形」或组合键就能找到对应操作。
+- 方向键和小键盘 4 / 6 默认每次跳 1 秒。记住上次的窗口大小，改善宽画幅居中和部分 PIZ 深度图的黑条问题。
 
 [操作指南](docs/guide.md) · [历次更新](CHANGELOG.md)
 

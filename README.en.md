@@ -4,7 +4,7 @@
 
 **A Windows video player for motion designers and editors.** Open a render, check a cut against the beat, compare two versions and mark changes right on the frame.
 
-[**Download the installer**](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.1.5/PvPlayer-v2.1.5-win-x64-Setup.exe) · [Portable ZIP](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.1.5/PvPlayer-v2.1.5-win-x64.zip) · [MSI and checksums](https://github.com/Mengj1ng/PvPlayer/releases/latest) · Windows x64
+[**Download the installer**](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.1.9/PvPlayer-v2.1.9-win-x64-Setup.exe) · [Portable ZIP](https://github.com/Mengj1ng/PvPlayer/releases/download/v2.1.9/PvPlayer-v2.1.9-win-x64.zip) · [MSI and checksums](https://github.com/Mengj1ng/PvPlayer/releases/latest) · Windows x64
 
 <p align="center"><img src="docs/pv-player.png" width="65.4%" alt="Frame 4986 of the Genshin Impact Citlali teaser with an audio waveform and a strip of shot colors below the video"> <img src="docs/pv-scopes.png" width="32.7%" alt="RGB waveform, CIE chromaticity, histogram and vectorscope for the same frame"></p>
 
@@ -61,12 +61,13 @@
 [User guide (Chinese)](docs/guide.md) · [Build instructions (Chinese)](docs/DEV.md) · [AGPL-3.0-or-later](notices/Argus-AGPL-3.0.txt) · [Third-party notices](THIRD_PARTY.md)
 
 <details>
-<summary><strong>What's new in the v2.1.9 preview</strong></summary>
+<summary><strong>What's new in v2.1.9</strong></summary>
 
 - Start watching high-bitrate MOV files on hard drives as soon as the first frame is ready. PvPlayer slows down if the drive falls behind and returns to your chosen speed as the buffer fills, preserving resolution and alpha.
 
 - On hard drives, the player reads further ahead during playback and reduces background reads while you scrub.
 - Browse 114 shortcuts in 10 groups. Press Ctrl+F in Shortcuts to search by action, category or key combination.
+- Left and Right or Numpad 4 and 6 now skip one second by default. PvPlayer remembers the window size, centers wide shots and fixes black streaks in some PIZ depth previews.
 
 [Changelog (Chinese)](CHANGELOG.md)
 
