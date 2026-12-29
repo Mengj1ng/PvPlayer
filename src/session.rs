@@ -14,6 +14,8 @@ use std::{
 
 #[path = "cold_seek.rs"]
 mod cold_seek;
+#[path = "drive.rs"]
+pub(crate) mod drive;
 #[path = "video_rate.rs"]
 mod video_rate;
 pub(crate) use cold_seek::REST as SCRUB_REST;
@@ -282,6 +284,7 @@ impl Status {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum DragJob {
     Exact(f64),
+    Coarse,
     Step(f64),
 }
 
@@ -371,6 +374,8 @@ pub struct Session {
     pub pause_on_start: bool,
     pub software: bool,
     pub seek_threads: bool,
+    pub hdd: bool,
+    reduced_read: bool,
     pub ready: bool,
     pub loading: bool,
     pub error: String,
@@ -446,6 +451,8 @@ impl Session {
             pause_on_start: false,
             software: false,
             seek_threads: false,
+            hdd: false,
+            reduced_read: false,
             ready: false,
             loading: false,
             error: String::new(),
@@ -569,8 +576,20 @@ impl Session {
             self.warm_frames.schedule(q, self.generation, mode == 1);
         }
     }
+    fn drag_readahead(&mut self, drag: bool) {
+        if self.hdd && drag != self.reduced_read {
+            self.reduced_read = drag;
+            self.m.set(
+                "file-local-options/demuxer-readahead-secs",
+                &Value::Str(drive::ahead(&self.audio_cfg, true, drag).into()),
+            );
+        }
+    }
     pub fn begin_drag(&mut self) {
         if self.ready && self.st.dur > 0. {
+            if !self.scrubbing {
+                self.drag_readahead(true);
+            }
             self.quick.clear();
             self.cold.reset();
             self.scrubbing = true;
@@ -645,11 +664,41 @@ impl Session {
             }
             return;
         }
-        if self.last_jump.is_some_and(|(_, prev)| prev == target) {
+        // Containers without a usable sync-sample index can otherwise force
+        // an entire GOP decode at every pointer update. Keep fine movements
+        // and the final resting position on exact source frames.
+        if self.hdd
+            && !fine
+            && self.shuttle.is_none()
+            && self.fast_drag()
+            && prev != target
+            && (prev - target).abs() >= 1.
+            && matches!(self.st.codec.as_str(), "h264" | "hevc" | "av1" | "vp9")
+        {
+            if self.settled() {
+                self.quick.clear();
+                self.cold.reset();
+                self.last_jump = Some((now, target));
+                self.submit_seek(target, "absolute+keyframes");
+                self.drag_job = self.await_frame.map(|_| DragJob::Coarse);
+            }
+            return;
+        }
+        if self.drag_job == Some(DragJob::Coarse)
+            && !fine
+            && prev == target
+            && now.duration_since(changed) < SCRUB_REST
+        {
+            return;
+        }
+        if self.drag_job != Some(DragJob::Coarse)
+            && self.last_jump.is_some_and(|(_, prev)| prev == target)
+        {
             self.cold.reset();
             return;
         }
         let busy = match self.drag_job {
+            Some(DragJob::Coarse) => !self.settled(),
             Some(DragJob::Exact(at)) if !self.settled() => {
                 if at == target {
                     self.last_jump = Some((now, target));
@@ -700,6 +749,9 @@ impl Session {
         self.cold.reset();
         self.shuttle = None;
         self.scrubbing = false;
+        // Restore before the final seek wakes the demuxer. Updating the
+        // option after a paused seek can leave its reader asleep at 100 ms.
+        self.drag_readahead(false);
         self.quick.keep_at(t.map(|t| self.st.snap(t)));
         if let Some(t) = t {
             let target = self.st.snap(t);
@@ -770,6 +822,9 @@ impl Session {
         }
     }
     pub fn seek(&mut self, t: f64) {
+        self.submit_seek(t, "absolute+exact");
+    }
+    fn submit_seek(&mut self, t: f64, precision: &str) {
         self.jump_target = None;
         self.drag_job = None;
         if self.ready {
@@ -783,7 +838,7 @@ impl Session {
                 &[
                     "seek",
                     &t.clamp(0., self.st.dur.max(0.)).to_string(),
-                    "absolute+exact",
+                    precision,
                 ],
             ) {
                 self.await_frame = None;
@@ -972,6 +1027,8 @@ impl Session {
         self.generation += 1;
         self.quick = Default::default();
         self.seek_threads = false;
+        self.hdd = false;
+        self.reduced_read = false;
         self.drag_job = None;
         self.seek_id = request_id(SEEK_BASE, self.seek_id + 1);
         self.jump_target = None;
@@ -1044,9 +1101,18 @@ impl Session {
         self.seek_threads = self.audio_cfg[crate::prefs::workload] <= 1
             && !crate::studio::pressure(Instant::now()).0
             && video_rate::threaded_seek(path);
-        engine::load_video(&self.m, path, 101, self.software || self.seek_threads);
+        self.hdd = drive::enabled(path, &self.audio_cfg);
+        engine::load_with_readahead(
+            &self.m,
+            path,
+            101,
+            self.software || self.seek_threads,
+            Some((drive::ahead(&self.audio_cfg, self.hdd, false), self.hdd)),
+        );
     }
     pub fn stop(&mut self) {
+        self.hdd = false;
+        self.reduced_read = false;
         self.warm_frames.clear();
         self.photos = None;
         self.ts_retry = false;
@@ -1349,6 +1415,10 @@ impl Session {
             && let Some(pos) = self.ts_resume.take()
         {
             self.seek(pos);
+        }
+        // Also restore the normal budget after a cancelled drag.
+        if self.reduced_read && !self.scrubbing && self.settled() && !self.st.seeking {
+            self.drag_readahead(false);
         }
         if self.await_frame.is_none()
             && let Some(back) = self.deferred_step.take()

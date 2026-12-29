@@ -1089,6 +1089,13 @@ impl App {
             0
         } else if s.limit_preview() {
             254
+        } else if s.hdd {
+            // Keep the color-strip reader off a starved playback spindle.
+            if s.st.buffer.is_some_and(|t| t < 0.5) && s.st.dur - s.st.pos > 1. {
+                254
+            } else {
+                120
+            }
         } else if s.st.w >= 7000 {
             120
         } else if s.st.w >= 3840 || self.displays.scopes.open || self.compare.is_some() {

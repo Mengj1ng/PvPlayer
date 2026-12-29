@@ -61,11 +61,10 @@
 [User guide (Chinese)](docs/guide.md) · [Build instructions (Chinese)](docs/DEV.md) · [AGPL-3.0-or-later](notices/Argus-AGPL-3.0.txt) · [Third-party notices](THIRD_PARTY.md)
 
 <details>
-<summary><strong>What's new in the v2.1.6 preview</strong></summary>
+<summary><strong>What's new in the v2.1.7 preview</strong></summary>
 
-- Widescreen video stays centered in the visible area. Reopen the player at its previous window size.
-- Preview 32-bit PIZ depth passes without black bands from consecutive invalid samples.
-- Tap an arrow key or numpad 4 / 6 to jump one second. Hold for 3× shuttle. Search and remap 114 shortcuts.
+- On hard drives, the player reads further ahead during playback and reduces background reads while you scrub.
+- Browse 114 shortcuts in 10 groups. Press Ctrl+F in Shortcuts to search by action, category or key combination.
 
 [Changelog (Chinese)](CHANGELOG.md)
 

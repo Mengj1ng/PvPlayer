@@ -155,6 +155,9 @@ fn rows(s: &Session, ext: &str) -> Vec<Row> {
         rows.push(Section("播放诊断", format!("{}×", t.rate)));
         rows.extend([History, Sample, Seek]);
         if video {
+            if s.hdd {
+                rows.push(Field("磁盘读取", "机械盘优化".into()));
+            }
             rows.push(Field("近 10 秒", s.health.summary()));
             rows.push(Field(
                 "丢帧",

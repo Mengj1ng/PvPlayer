@@ -1,6 +1,148 @@
 use super::*;
 
 #[test]
+#[ignore = "Windows, libmpv and PV_HDD pointing to a long local clip"]
+fn storage_playback_and_drag() {
+    let Some(source) = std::env::var_os("PV_HDD") else {
+        return;
+    };
+    // Alternate the order. No filesystem cache flush, no foreground input.
+    for mode in [2, 0, 0, 2] {
+        hidden_control_probe(|app| {
+            let mut cfg = prefs::Prefs::default();
+            cfg[prefs::disk_mode] = mode;
+            app.apply_prefs(cfg, false);
+            let s = &mut app.session;
+            s.m.set("mute", &Value::Flag(true));
+            let start = Instant::now();
+            s.open(vec![source.clone().into()]);
+            wait_until(app, 12, |a| {
+                a.session.ready
+                    && a.session.settled()
+                    && a.session.st.w > 0
+                    && a.session.st.dur > 90.
+            });
+            assert_eq!(app.session.hdd, mode == 0);
+            let open = start.elapsed().as_millis();
+            let time = Instant::now();
+            wait_for(app, |a| {
+                a.session.st.pos > 2.0 || time.elapsed().as_secs() > 4
+            });
+            let s = &mut app.session;
+            let buffer = s.st.buffer.unwrap_or_default();
+            eprintln!(
+                "DISK mode={mode} open_ms={open} buffer={buffer:.2} pos={:.3} drops={}/{}",
+                s.st.pos, s.st.drops, s.st.decoder_drops
+            );
+            assert!(s.st.pos > 1.);
+            if mode == 0 {
+                assert!(buffer > 3.);
+            }
+            s.m.set("pause", &Value::Flag(true));
+            wait_for(app, |a| a.session.st.pause);
+            render(app, "storage");
+            let track = app.v.hits.iter().find(|e| e.1 == Seek).unwrap().0;
+            let scale = app.v.scale;
+            let pos = |x: i32| {
+                (((track.mid().1 as f32 * scale).round() as isize) << 16)
+                    | ((track.0 + track.2 * x / 1000) as f32 * scale).round() as isize
+            };
+            let before = app.session.completed_seeks;
+            let drag = Instant::now();
+            app.event(WM_LBUTTONDOWN, 1, pos(300));
+            let mut updates = 0;
+            let mut shown = None;
+            let mut first = None;
+            for i in 1..=120 {
+                app.event(WM_MOUSEMOVE, 1, pos(300 + i * 3));
+                while drag.elapsed().as_millis() < i as u128 * 16 {
+                    app.tick();
+                    let t = app
+                        .session
+                        .quick
+                        .frame()
+                        .map(|(t, _)| t)
+                        .unwrap_or(app.session.st.pos);
+                    if shown != Some(t) && t > 10. {
+                        first.get_or_insert(drag.elapsed().as_millis());
+                        updates += 1;
+                        shown = Some(t);
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+            let count = app.session.completed_seeks - before;
+            let end = Instant::now();
+            app.event(WM_LBUTTONUP, 0, pos(660));
+            wait_until(app, 10, |a| {
+                a.session.settled()
+                    && !a.session.st.seeking
+                    && (a.session.st.pos - a.v.seek).abs() * a.session.st.fps < 0.6
+            });
+            eprintln!(
+                "DISK mode={mode} first_ms={first:?} updates={updates} seeks={count} release_ms={} error_frames={:.3}",
+                end.elapsed().as_millis(),
+                (app.session.st.pos - app.v.seek).abs() * app.session.st.fps
+            );
+            assert!(updates > 0);
+            let resume = Instant::now();
+            let landed = app.session.st.pos;
+            app.session.m.set("pause", &Value::Flag(false));
+            wait_until(app, 8, |a| {
+                a.session.st.pos > landed + 0.25
+                    && !a.session.st.pause
+                    && (a
+                        .session
+                        .st
+                        .buffer
+                        .is_some_and(|v| v > if mode == 0 { 3. } else { 0.5 })
+                        || resume.elapsed().as_secs() >= 5)
+            });
+            eprintln!(
+                "DISK mode={mode} resumed buffer={:?}",
+                app.session.st.buffer
+            );
+            if mode == 0 {
+                assert!(app.session.st.buffer.is_some_and(|v| v > 3.));
+            }
+            assert_eq!(app.session.m.setting_errors(), 0);
+            if let Some(ssd) = std::env::var_os("PV_SSD") {
+                app.session.open(vec![ssd.into()]);
+                wait_until(app, 8, |a| {
+                    a.session.ready && a.session.settled() && a.session.st.dur < 90.
+                });
+                assert!(!app.session.hdd);
+            }
+        });
+    }
+}
+
+#[test]
+#[ignore = "Windows, libmpv and PV_HDD pointing to indexed long-GOP MP4"]
+fn storage_index_time() {
+    let Some(file) = std::env::var_os("PV_HDD") else {
+        return;
+    };
+    for mode in [0, 2, 2, 0] {
+        hidden_control_probe(|app| {
+            let mut cfg = prefs::Prefs::default();
+            cfg[prefs::disk_mode] = mode;
+            app.apply_prefs(cfg, false);
+            app.session.pause_on_start = true;
+            app.session.m.set("mute", &Value::Flag(true));
+            let start = Instant::now();
+            app.session.open(vec![file.clone().into()]);
+            wait_until(app, 45, |a| a.session.quick.has_sync());
+            eprintln!(
+                "DISK index mode={mode} ready_ms={}",
+                start.elapsed().as_millis()
+            );
+            assert_eq!(app.session.hdd, mode == 0);
+        });
+    }
+}
+
+#[test]
 #[ignore = "Win32, libmpv, 3840x1620 MP4 via PV_WIDE_TEST"]
 fn wide_window_layout() {
     let Some(source) = std::env::var_os("PV_WIDE_TEST") else {

@@ -199,6 +199,7 @@ impl Plan {
 }
 
 struct Buffer {
+    sequential: bool,
     detail: Option<Detail>,
     start: usize,
     overflow: AtomicBool,
@@ -210,6 +211,7 @@ struct Buffer {
 impl Buffer {
     fn new(fps: f64, count: usize) -> Self {
         Self {
+            sequential: false,
             detail: None,
             fps,
             start: 0,
@@ -230,10 +232,14 @@ impl Buffer {
             .map(Box::as_ref)
     }
     fn build(&self, file: &Path, plan: Plan, dual: bool) {
-        let lanes = plan.lanes(
-            std::thread::available_parallelism().map_or(1, usize::from),
-            dual,
-        );
+        let lanes = if self.sequential {
+            1
+        } else {
+            plan.lanes(
+                std::thread::available_parallelism().map_or(1, usize::from),
+                dual,
+            )
+        };
         let used: usize = self
             .slots
             .iter()
@@ -489,6 +495,7 @@ impl Detail {
 
 #[derive(Default)]
 pub struct Quick {
+    sequential: bool,
     pub(crate) view_width: i64,
     detail: Option<Detail>,
     sparse: Option<crate::session::sparse::Cache>,
@@ -642,7 +649,15 @@ impl Quick {
         {
             return;
         }
-        self.load_page(path, plan, false, plan.key_window(at));
+        // The 18-second warm-up is sized for five-second jumps. On a
+        // spindle, release the reader to the keyframe index sooner when the
+        // current shortcut only needs the adjacent second on either side.
+        let window = if self.sequential && step <= 1. {
+            plan.range(at)
+        } else {
+            plan.key_window(at)
+        };
+        self.load_page(path, plan, false, window);
     }
     fn load_page(&mut self, path: &Path, plan: Plan, dual: bool, range: std::ops::Range<usize>) {
         // A decoder failure or a short audio tail must not trigger a process
@@ -662,6 +677,7 @@ impl Quick {
                 .truncate(self.detail.map_or(PAGES, Detail::pages) - 1);
         }
         let mut page = Buffer::new(plan.fps, range.len());
+        page.sequential = self.sequential;
         page.detail = self.detail;
         page.start = range.start;
         let b = Arc::new(page);
@@ -904,10 +920,17 @@ impl Session {
             self.quick.plan = Some(plan);
             self.quick.exhausted = exhausted;
         }
+        self.quick.sequential = self.hdd;
+        let disk_busy = self.hdd
+            && (dragging
+                || !ready
+                || !st.pause && st.dur - st.pos > 1. && st.buffer.is_some_and(|n| n < 0.6));
         self.quick.light = light;
         self.quick.throttled = hold || light;
-        let can_fill =
-            !hold && (!light || st.pause && !dragging) && plan.can_fill(st.pause, ready, dragging);
+        let can_fill = !disk_busy
+            && !hold
+            && (!light || st.pause && !dragging)
+            && plan.can_fill(st.pause, ready, dragging);
         if keys {
             let jump = self.pending_jump();
             let focus = jump.unwrap_or_else(|| st.time());
@@ -919,7 +942,7 @@ impl Session {
                 focus,
                 c.step(),
                 st.pause,
-                (ready || jump.is_some()) && !hold && !dragging,
+                (ready || jump.is_some()) && !hold && !dragging && !disk_busy,
             );
             // A tap can precede publication by a few milliseconds. Draw the
             // requested frame as soon as it lands while mpv is still seeking.
@@ -929,14 +952,22 @@ impl Session {
             {
                 self.quick.follow(t, Instant::now());
             }
+            let page_busy = self
+                .quick
+                .worker
+                .as_ref()
+                .is_some_and(|job| !job.is_finished());
+            if let Some(index) = &self.quick.sparse {
+                index.throttle(
+                    self.hdd && (page_busy || hold || disk_busy && !dragging),
+                    self.hdd && dragging,
+                );
+            }
             if !hold
+                && !disk_busy
                 && ready
                 && !dragging
-                && self
-                    .quick
-                    .worker
-                    .as_ref()
-                    .is_none_or(|job| job.is_finished())
+                && !page_busy
                 && self.quick.sparse.is_none()
                 && let Some(detail) = self.quick.detail
                 && let Some(samples) = self.video_rate.sync_samples()

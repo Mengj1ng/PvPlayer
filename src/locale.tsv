@@ -1285,3 +1285,17 @@ Delete 清除 · Esc 取消	Delete to clear · Esc to cancel	Delete で解除・
 减小色相	Hue −	色相 −	색조 −
 增大色相	Hue +	色相 +	색조 +
 已交换快捷键	Shortcuts swapped	キーを交換しました	단축키 교환됨
+常用播放	Playback	基本の再生	기본 재생
+文件与播放列表	Files & playlist	ファイルとプレイリスト	파일 및 재생 목록
+跳转与时间码	Navigation & timecode	移動とタイムコード	이동 및 타임코드
+倍速与循环	Speed & repeat	速度とリピート	속도 및 반복
+窗口与界面	Window & interface	ウィンドウと表示	창 및 인터페이스
+声音与字幕	Audio & subtitles	音声と字幕	오디오 및 자막
+审片与批注	Review & annotations	レビューと注釈	검토 및 주석
+版本对比与截图	Compare & capture	比較とキャプチャ	비교 및 캡처
+视频与画面调节	Video & adjustments	映像と画質調整	영상 및 화면 조정
+搜索快捷键	Find shortcuts	キーを検索	단축키 검색
+磁盘读取	Disk reads	ディスク読み込み	디스크 읽기
+机械盘优化	HDD optimization	HDD 最適化	HDD 최적화
+下次打开素材时生效，识别不到可手动开启	Applies on next open. Enable for undetected drives.	次回から適用。未検出の場合は手動で有効化	다음 파일부터 적용. 감지 실패 시 직접 켜기
+自动按硬盘类型调整，受缓存上限约束	Auto follows the drive type and cache limit	自動時はドライブの種類とキャッシュ上限を使用	자동은 디스크 유형과 캐시 한도에 맞게 조절

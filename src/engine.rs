@@ -120,9 +120,32 @@ pub fn load(m: &Mpv, path: &Path, id: u64) {
 }
 
 pub fn load_video(m: &Mpv, path: &Path, id: u64, software: bool) {
+    load_with_readahead(m, path, id, software, None);
+}
+
+pub fn load_with_readahead(
+    m: &Mpv,
+    path: &Path,
+    id: u64,
+    software: bool,
+    disk_ahead: Option<(&str, bool)>,
+) {
     // Explicit software decoding must retain program discovery and the
     // longer probe window. Keep all overrides local to this one file.
     let mut opts = Vec::new();
+    let ahead;
+    if let Some((seconds, hdd)) = disk_ahead {
+        // File-local: do not carry a slow drive's policy into a sequence,
+        // another player, or the next file on a different volume.
+        ahead = format!("demuxer-readahead-secs={seconds}");
+        opts.push(ahead.as_str());
+        if hdd {
+            opts.extend([
+                "demuxer-hysteresis-secs=2",
+                "demuxer-hysteresis-bytes=33554432",
+            ]);
+        }
+    }
     if software {
         opts.push("hwdec=no");
     }

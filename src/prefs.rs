@@ -157,7 +157,8 @@ settings! {
     img_cache,12,"前向缓存","仅对图像序列生效，另有一半用于回看",&["96 MB","256 MB","512 MB","1 GB"],1;
     format_manage,11,"文件关联","选择视频及音频格式，管理文件图标",&["管理关联"],0;
     format_default,11,"系统默认应用","由 Windows 确认默认应用",&["打开系统设置"],0;
-    prefetch,3,"预读时长","调整文件解复用预读目标",&["1.5 秒","3 秒","6 秒","10 秒"],0;
+    disk_mode,2,"机械盘优化","下次打开素材时生效，识别不到可手动开启",&["自动识别","开启","关闭"],0;
+    prefetch,3,"预读时长","自动按硬盘类型调整，受缓存上限约束",&["自动","3 秒","6 秒","10 秒"],0;
     deinterlace,5,"反交错","按素材场序处理隔行画面",&["关","自动","开"],0;
     sync_mode,5,"音画同步","一般使用音频时钟，校片可选显示同步",&["音频","重采样","调速","丢帧"],0;
     interpolation,5,"时间插值","仅在显示同步下有效，逐帧审片建议关闭",&[],0;
@@ -342,6 +343,62 @@ const KEYS: &[(&str, u16)] = &[
     ("透明背景 · 白", ALT | 51),
     ("透明背景 · 绿", ALT | 52),
 ];
+// Group by workflow without reordering the on-disk binding IDs in KEYS.
+const KEY_GROUPS: &[(&str, &[usize])] = &[
+    ("常用播放", &[0, 12, 13, 1, 2, 3, 16, 17, 23, 22]),
+    (
+        "文件与播放列表",
+        &[20, 21, 18, 19, 10, 25, 24, 105, 106, 107, 108],
+    ),
+    (
+        "跳转与时间码",
+        &[4, 46, 14, 15, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45],
+    ),
+    ("倍速与循环", &[26, 27, 28, 29, 30, 31, 32, 33, 34]),
+    (
+        "窗口与界面",
+        &[11, 56, 57, 47, 48, 49, 50, 51, 52, 53, 54, 55, 109],
+    ),
+    (
+        "声音与字幕",
+        &[8, 90, 58, 59, 9, 83, 84, 85, 86, 87, 88, 89, 92],
+    ),
+    ("审片与批注", &[5, 7, 68, 69, 70, 71, 72, 73, 74, 75]),
+    ("版本对比与截图", &[76, 77, 78, 79, 80, 81, 82, 104]),
+    (
+        "色彩与透明通道",
+        &[6, 60, 61, 62, 63, 64, 65, 66, 67, 110, 111, 112, 113],
+    ),
+    (
+        "视频与画面调节",
+        &[91, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103],
+    ),
+];
+fn search_key(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '·' | '/'))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+fn key_alias(i: usize) -> &'static str {
+    match i {
+        12 | 14 => "左键 左方向键 后退 倒退 跳转 left",
+        13 | 15 => "右键 右方向键 前进 跳转 right",
+        16 => "上键 上方向键 音量增加 up",
+        17 => "下键 下方向键 音量减少 down",
+        26 => "减速 慢放 倍速",
+        27 => "加速 快放 倍速",
+        28 => "原速 正常速度",
+        6 | 60 => "示波器 矢量图 直方图",
+        58 => "音频波形图 声波",
+        59 => "频谱 音量表",
+        7 | 68 | 69 | 70 | 71 | 72 => "注释 标注 标记",
+        76..=79 => "AB对比 比较",
+        11 => "设置 偏好设置",
+        80 | 81 | 82 | 104 => "截屏 抓帧 导出",
+        _ => "",
+    }
+}
 fn bindable(k: u16) -> bool {
     k < 2048
         && ![ALT | 115, ALT | 9, ALT | 32, CTRL | 27].contains(&k)
@@ -623,7 +680,7 @@ impl Prefs {
 
     #[cfg(test)]
     pub fn exercise(mut self, step: usize) -> Self {
-        for (k, f) in FIELDS.iter().enumerate().skip(prefetch as usize) {
+        for (k, f) in FIELDS.iter().enumerate().skip(disk_mode as usize) {
             self.0[k] = step % Self::choices(k, f);
         }
         self
@@ -928,14 +985,19 @@ impl App {
             s.profile = Profile::ALL[cfg[color]];
             s.profile.apply(m);
         }
+        if changed(prefetch) || s.hdd && changed(workload) {
+            m.set(
+                "demuxer-readahead-secs",
+                &Value::Str(crate::session::drive::ahead(&cfg, s.hdd, s.scrubbing).into()),
+            );
+        }
         // Keep the normal playback path identical until a field is changed.
         for (field, name, values) in [
             (
-                prefetch,
-                "demuxer-readahead-secs",
-                &["1.5", "3", "6", "10"][..],
+                cache,
+                "demuxer-max-bytes",
+                &["160MiB", "320MiB", "640MiB"][..],
             ),
-            (cache, "demuxer-max-bytes", &["160MiB", "320MiB", "640MiB"]),
             (
                 reverse_cache,
                 "demuxer-max-back-bytes",
@@ -1094,6 +1156,7 @@ enum Hit {
     Clear,
     Expand(usize),
     Bind(usize),
+    KeyGroup(usize),
     Scroll,
     Category,
     CloseList,
@@ -1113,7 +1176,8 @@ struct Editor {
     mouse: (i32, i32),
     anim: bool,
     focus: Option<usize>,
-    binding: Option<usize>,
+    binding: Option<Hit>,
+    groups: [bool; KEY_GROUPS.len()],
     message: String,
     update_label: Option<String>,
     audio_dirty: bool,
@@ -1153,6 +1217,7 @@ impl Editor {
             anim: draft.flag(motion) && motion_allowed(),
             focus: None,
             binding: None,
+            groups: [false; KEY_GROUPS.len()],
             message: String::new(),
             update_label: None,
             audio_dirty: false,
@@ -1196,35 +1261,51 @@ impl Editor {
             (MIN_WIDTH, MIN_HEIGHT)
         }
     }
-    fn visible_keys(&self) -> Vec<usize> {
-        let q = self.query.trim().to_lowercase();
-        if q.is_empty() {
-            return if self.page == 8 {
-                (0..KEYS.len()).collect()
-            } else {
-                Vec::new()
-            };
+    fn visible_keys(&self) -> Vec<Hit> {
+        let search = !self.query.is_empty();
+        if self.page != 8 && !search {
+            return vec![];
         }
-        KEYS.iter()
-            .enumerate()
-            .filter_map(|(i, &(name, _))| {
-                [name, PAGES[8].0]
-                    .iter()
-                    .any(|s| {
-                        s.to_lowercase().contains(&q) || locale::tr(s).to_lowercase().contains(&q)
-                    })
-                    .then_some(i)
-                    .or_else(|| {
-                        keyname(self.draft.2[i])
-                            .to_lowercase()
-                            .contains(&q)
-                            .then_some(i)
-                    })
-            })
-            .collect()
+        let q = search_key(&self.query);
+        let matches = |name: &str| {
+            !q.is_empty()
+                && (search_key(name).contains(&q) || search_key(&locale::tr(name)).contains(&q))
+        };
+        let mut rows = Vec::new();
+        // Prefer action names. A partial category match like "播放" or
+        // "批注" should not bring back every unrelated action in that group.
+        let has_name = search && KEYS.iter().any(|(name, _)| matches(name));
+        for (group, &(name, items)) in KEY_GROUPS.iter().enumerate() {
+            let start = rows.len();
+            rows.push(Hit::KeyGroup(group));
+            if !search && !self.groups[group] {
+                continue;
+            }
+            let whole = !search || !has_name && (matches(name) || matches(PAGES[8].0));
+            for &i in items {
+                if whole
+                    || matches(KEYS[i].0)
+                    || matches(key_alias(i))
+                    || if q.is_empty() {
+                        keyname(self.draft.2[i]) == self.query
+                    } else {
+                        matches(&keyname(self.draft.2[i]))
+                    }
+                {
+                    rows.push(Hit::Bind(i));
+                }
+            }
+            if start + 1 == rows.len() && search {
+                rows.pop();
+            }
+        }
+        rows
     }
     fn visible(&self) -> Vec<usize> {
         let q = self.query.to_lowercase();
+        if self.page == 8 && !q.is_empty() {
+            return Vec::new();
+        }
         let mut list = FIELDS
             .iter()
             .enumerate()
@@ -1293,6 +1374,20 @@ impl Editor {
             self.draft.3 = x.clamp(-5000, 5000);
         }
     }
+    fn open_group(&mut self, group: usize, open: bool) {
+        self.groups[group] = open;
+        // Make room for the first actions even for a group at the bottom.
+        if open
+            && let Some(row) = self
+                .visible_keys()
+                .iter()
+                .position(|h| *h == Hit::KeyGroup(group))
+        {
+            let y = self.visible().len() as i32 * self.row() + row as i32 * 40;
+            let room = self.h - TOP - FOOT - 8;
+            self.target = self.target.min(y as f32).max((y + 4 * 40 - room) as f32);
+        }
+    }
     fn select(&mut self, cmd: Hit) -> bool {
         self.message.clear();
         self.finish_number();
@@ -1311,10 +1406,15 @@ impl Editor {
             }
             Hit::Scroll => {}
             Hit::CloseList => {}
+            Hit::KeyGroup(group) => {
+                self.open_group(group, !self.groups[group]);
+                self.binding = Some(cmd);
+                self.focus = None;
+            }
             Hit::Bind(i) => {
                 self.record = Some(i);
                 self.message = "Delete 清除 · Esc 取消".into();
-                self.binding = Some(i);
+                self.binding = Some(cmd);
                 self.focus = None;
             }
             Hit::Clear => {
@@ -1541,10 +1641,21 @@ impl Editor {
             self.select(Hit::Page(page as usize));
             return;
         }
-        let index = at.map_or_else(
+        let mut index = at.map_or_else(
             || if direction > 0 { 0 } else { count as i32 - 1 },
             |i| i as i32 + direction,
         );
+        // During search, group titles are context, not extra Tab stops.
+        if !self.query.is_empty() {
+            while index >= rows.len() as i32
+                && matches!(
+                    bindings.get(index as usize - rows.len()),
+                    Some(Hit::KeyGroup(_))
+                )
+            {
+                index += direction;
+            }
+        }
         self.focus = None;
         self.binding = None;
         if !(0..count as i32).contains(&index) {
@@ -1652,7 +1763,12 @@ impl Editor {
         }
         match k {
             13 | 32 if self.binding.is_some() => {
-                return self.select(Hit::Bind(self.binding.unwrap()));
+                return self.select(self.binding.unwrap());
+            }
+            37 | 39 if matches!(self.binding, Some(Hit::KeyGroup(_))) => {
+                if let Some(Hit::KeyGroup(group)) = self.binding {
+                    self.open_group(group, k == 39);
+                }
             }
             13 | 32
                 if self
@@ -1745,7 +1861,7 @@ impl Editor {
         self.hits.push((r, a));
         let primary = a == Hit::Ok;
         let hot = self.expanded.is_none() && r.hit(self.mouse);
-        let binding = matches!(a, Hit::Bind(i) if self.binding == Some(i));
+        let binding = self.binding == Some(a);
         if binding {
             c.outline(r, c.p.accent);
         }
@@ -2043,7 +2159,17 @@ impl Editor {
         self.hits.push((search, Hit::Search));
         let field = R(22, 46, 123, 31);
         if !self.typing && self.query.is_empty() {
-            c.text(R(22, 46, 94, 31), "搜索设置", 13, c.p.dim, false);
+            c.text(
+                R(22, 46, 94, 31),
+                if self.page == 8 {
+                    "搜索快捷键"
+                } else {
+                    "搜索设置"
+                },
+                13,
+                c.p.dim,
+                false,
+            );
             c.mono(R(116, 46, 58, 31), "Ctrl+F", 11, c.p.dim, true);
         } else if self.typing {
             c.name(field, &format!("{}│", self.query), 13, c.p.ink);
@@ -2269,20 +2395,79 @@ impl Editor {
             }
             y += height;
         }
-        for i in keys {
-            let name = KEYS[i].0;
+        for (line, &hit) in keys.iter().enumerate() {
             if y + 20 >= top && y + 20 < bottom {
-                c.text(R(x + 16, y, width - 210, 40), name, 14, c.p.ink, false);
-                self.action_btn(
-                    c,
-                    R(x + width - 180, y + 4, 164, 31),
-                    &if self.record == Some(i) {
-                        "按下新键…".into()
-                    } else {
-                        keyname(self.draft.2[i])
-                    },
-                    Hit::Bind(i),
-                );
+                let r = R(x + 5, y + 2, width - 10, 36);
+                let active = self.binding == Some(hit);
+                let hot = inside && r.hit(self.mouse);
+                match hit {
+                    Hit::KeyGroup(group) => {
+                        let (name, members) = KEY_GROUPS[group];
+                        let searching = !self.query.is_empty();
+                        let open = searching || self.groups[group];
+                        let count = if searching {
+                            keys[line + 1..]
+                                .iter()
+                                .take_while(|h| matches!(h, Hit::Bind(_)))
+                                .count()
+                        } else {
+                            members.len()
+                        };
+                        c.round(
+                            r,
+                            6,
+                            if !searching && (active || hot) {
+                                c.p.active
+                            } else {
+                                c.p.chip
+                            },
+                        );
+                        if !searching {
+                            self.hits.push((r, hit));
+                            c.glyph(
+                                if open { icons::DOWN } else { icons::RIGHT },
+                                x + 23,
+                                y + 20,
+                                11,
+                                if open { c.p.accent } else { c.p.dim },
+                            );
+                        }
+                        let inset = if searching { 16 } else { 41 };
+                        c.text(
+                            R(x + inset, y, width - inset - 62, 40),
+                            name,
+                            -14,
+                            if open { c.p.accent } else { c.p.ink },
+                            false,
+                        );
+                        c.mono(
+                            R(x + width - 57, y, 46, 40),
+                            &count.to_string(),
+                            12,
+                            c.p.dim,
+                            true,
+                        );
+                    }
+                    Hit::Bind(i) => {
+                        if hot || active {
+                            c.round(r, 5, c.p.active);
+                        }
+                        // The whole row, including its label, starts recording.
+                        self.hits.push((r, hit));
+                        c.text(R(x + 26, y, width - 210, 40), KEYS[i].0, 14, c.p.ink, false);
+                        self.action_btn(
+                            c,
+                            R(x + width - 180, y + 5, 164, 30),
+                            &if self.record == Some(i) {
+                                "按下新键…".into()
+                            } else {
+                                keyname(self.draft.2[i])
+                            },
+                            hit,
+                        );
+                    }
+                    _ => unreachable!(),
+                }
             }
             y += 40;
         }
@@ -2996,7 +3181,7 @@ mod tests {
         assert_eq!(Prefs::parse(&old.encode()), old);
         let mut e = Editor::new(cfg, 8, 1.);
         e.query = "小键盘前进".into();
-        assert_eq!(e.visible_keys(), [15]);
+        assert_eq!(e.visible_keys(), [Hit::KeyGroup(2), Hit::Bind(15)]);
         e.select(Hit::Bind(15));
         e.shortcut(80, true, true);
         assert_eq!(
@@ -3005,7 +3190,7 @@ mod tests {
         );
         assert_eq!(e.draft.resolve(102, false, false, false).0, 0);
         e.query = "ctrl+shift+p".into();
-        assert_eq!(e.visible_keys(), [15]);
+        assert_eq!(e.visible_keys(), [Hit::KeyGroup(2), Hit::Bind(15)]);
         assert_eq!(Prefs::parse(&e.draft.encode()), e.draft);
         e.select(Hit::Bind(15));
         e.key(46);
@@ -3014,14 +3199,56 @@ mod tests {
         assert_eq!(e.draft.2, cfg.2);
     }
     #[test]
+    fn shortcut_groups_cover_each_saved_id_once_and_search_ignores_collapse() {
+        let mut e = Editor::new(Prefs::default(), 8, 1.);
+        let mut ids = KEY_GROUPS
+            .iter()
+            .flat_map(|(_, ids)| ids.iter().copied())
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        assert_eq!(ids, (0..KEYS.len()).collect::<Vec<_>>());
+        assert_eq!(e.visible_keys().len(), KEY_GROUPS.len());
+        e.select(Hit::KeyGroup(0));
+        let initial = e.visible_keys();
+        assert!(initial.contains(&Hit::Bind(0)));
+        assert!(!initial.contains(&Hit::Bind(66)));
+        e.select(Hit::KeyGroup(0));
+        assert_eq!(e.visible_keys().len(), KEY_GROUPS.len());
+        e.key(39);
+        assert_eq!(e.visible_keys(), initial);
+        e.query = "批注".into();
+        assert!(!e.visible_keys().contains(&Hit::Bind(75)));
+        for (q, id) in [
+            ("图层", 66),
+            ("倒退", 12),
+            ("声音与字幕", 59),
+            ("快进", 13),
+            ("Ctrl + Shift + C", 82),
+            ("截图", 81),
+        ] {
+            e.query = q.into();
+            assert!(e.visible_keys().contains(&Hit::Bind(id)), "{q}");
+        }
+        e.query = "切换时间码".into();
+        e.select(Hit::Search);
+        e.key(13);
+        assert_eq!(e.binding, Some(Hit::Bind(46)));
+        e.key(13);
+        assert_eq!(e.record, Some(46));
+        e.key(27);
+        e.key(27);
+        assert_eq!(e.visible_keys(), initial);
+    }
+    #[test]
     fn binding_rows_are_reachable_in_both_directions() {
         let mut e = Editor::new(Prefs::default(), 8, 1.);
+        e.groups.fill(true);
         e.h = MIN_HEIGHT;
         e.shortcut(9, false, true);
-        assert_eq!(e.binding, Some(KEYS.len() - 1));
+        assert_eq!(e.binding, Some(Hit::Bind(103)));
         assert!(e.offset > 0.);
         assert!(!e.key(13));
-        assert_eq!(e.record, e.binding);
+        assert_eq!(e.record.map(Hit::Bind), e.binding);
         e.key(27);
         assert!(e.record.is_none());
         assert_eq!(e.draft, e.applied);
@@ -3029,7 +3256,9 @@ mod tests {
         e.key(9);
         assert_eq!(e.focus, Some(control as usize));
         e.key(9);
-        assert_eq!(e.binding, Some(0));
+        assert_eq!(e.binding, Some(Hit::KeyGroup(0)));
+        e.key(9);
+        assert_eq!(e.binding, Some(Hit::Bind(0)));
         e.key(32);
         e.key(68);
         assert_eq!(e.draft.resolve(68, false, false, false).0, 32);
@@ -3116,7 +3345,7 @@ mod tests {
                     assert!(!e.hits.iter().any(|(_, h)| *h == Hit::Apply));
                     assert!(e.hits.iter().any(|(_, h)| *h == Hit::Close));
                     if let Some(out) = std::env::var_os("MPLAYER_TEST_FRAMES")
-                        && matches!(page, 0 | 7)
+                        && matches!(page, 0 | 7 | 8)
                     {
                         e.mouse = (-1, -1);
                         e.target = 0.;
@@ -3129,6 +3358,17 @@ mod tests {
                 }
             }
             draw::set_font(0);
+            if let Some(out) = std::env::var_os("MPLAYER_TEST_FRAMES") {
+                skin::select(1);
+                let mut e = Editor::new(Prefs::default(), 8, 1.);
+                e.anim = false;
+                let canvas = Canvas::new(dc, (WIDTH, HEIGHT), 1.);
+                for (name, query) in [("groups", ""), ("search", "批注")] {
+                    e.query = query.into();
+                    e.paint(&canvas);
+                    canvas.save_frame(PathBuf::from(&out).join(format!("keys-{name}.bgr")));
+                }
+            }
             skin::select(1);
             ReleaseDC(null_mut(), dc);
             GdiplusShutdown(token);

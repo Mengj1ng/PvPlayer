@@ -10,7 +10,7 @@ use std::{
     process::{Command, Stdio},
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
 };
 
@@ -102,18 +102,31 @@ impl Samples {
         })
     }
 
-    fn stream(&self, path: &Path, mut pipe: impl Write, stop: &AtomicBool) -> Option<()> {
+    fn stream(&self, path: &Path, mut pipe: impl Write, shared: &Shared) -> Option<()> {
         let mut file = File::open(path).ok()?;
         let size = file.metadata().ok()?.len();
         pipe.write_all(&self.config).ok()?;
         let mut buf = Vec::new();
+        let mut fast = 0u8;
         for &(offset, len) in &self.offsets {
-            if stop.load(Ordering::Relaxed) || offset.checked_add(len as u64)? > size {
+            // Let a cache-hot index finish during a drag, but yield before
+            // another random seek as soon as a read stalls. The foreground
+            // decoder always wins when its buffer runs low.
+            while shared.should_wait(fast) && !shared.stop.load(Ordering::Acquire) {
+                std::thread::sleep(std::time::Duration::from_millis(16));
+            }
+            if shared.stop.load(Ordering::Acquire) || offset.checked_add(len as u64)? > size {
                 return None;
             }
-            file.seek(SeekFrom::Start(offset)).ok()?;
             buf.resize(len, 0);
+            let start = std::time::Instant::now();
+            file.seek(SeekFrom::Start(offset)).ok()?;
             file.read_exact(&mut buf).ok()?;
+            fast = if start.elapsed().as_micros() < 1000 {
+                fast.saturating_add(1)
+            } else {
+                0
+            };
             idr(&mut buf)?;
             pipe.write_all(&buf).ok()?;
         }
@@ -145,6 +158,13 @@ type Images = Vec<(f64, Box<[u8]>)>;
 struct Shared {
     images: OnceLock<Images>,
     stop: AtomicBool,
+    min_fast_reads: AtomicU8,
+}
+impl Shared {
+    fn should_wait(&self, fast: u8) -> bool {
+        let min = self.min_fast_reads.load(Ordering::Relaxed);
+        min == u8::MAX || fast < min
+    }
 }
 pub(crate) struct Cache(Arc<Shared>);
 impl Drop for Cache {
@@ -153,6 +173,16 @@ impl Drop for Cache {
     }
 }
 impl Cache {
+    pub(crate) fn throttle(&self, pause: bool, dragging: bool) {
+        let min = if pause {
+            u8::MAX
+        } else if dragging {
+            8
+        } else {
+            0
+        };
+        self.0.min_fast_reads.store(min, Ordering::Relaxed);
+    }
     pub(crate) fn get(&self, t: f64) -> Option<&[u8]> {
         let images = self.0.images.get()?;
         let i = images.binary_search_by(|(pts, _)| pts.total_cmp(&t)).ok()?;
@@ -166,7 +196,7 @@ impl Cache {
         let _ = std::thread::Builder::new()
             .name("sync-preview".into())
             .spawn(move || {
-                if let Some(images) = decode(&file, &samples, &filter, budget, &worker.stop) {
+                if let Some(images) = decode(&file, &samples, &filter, budget, &worker) {
                     let _ = worker.images.set(images);
                 }
             });
@@ -179,7 +209,7 @@ fn decode(
     samples: &Samples,
     filter: &str,
     mut budget: usize,
-    stop: &AtomicBool,
+    shared: &Shared,
 ) -> Option<Images> {
     let mut child = Command::new(crate::studio::ffmpeg()?)
         .creation_flags(0x08004000)
@@ -222,7 +252,7 @@ fn decode(
     let images = std::thread::scope(|scope| {
         let writer = std::thread::Builder::new()
             .name("sync-samples".into())
-            .spawn_scoped(scope, move || samples.stream(file, input, stop))
+            .spawn_scoped(scope, move || samples.stream(file, input, shared))
             .ok();
         let result = (|| {
             writer.as_ref()?;
@@ -230,7 +260,7 @@ fn decode(
             for &pts in &samples.times {
                 let mut bytes = Vec::new();
                 loop {
-                    if stop.load(Ordering::Relaxed)
+                    if shared.stop.load(Ordering::Relaxed)
                         || (&mut output)
                             .take((budget.min(4_000_000) + 1 - bytes.len()) as u64)
                             .read_until(0xd9, &mut bytes)
@@ -254,6 +284,7 @@ fn decode(
             output.fill_buf().ok()?.is_empty().then_some(frames)
         })();
         if result.is_none() {
+            shared.stop.store(true, Ordering::Release);
             let _ = child.kill();
         }
         writer?.join().ok()??;
@@ -280,7 +311,7 @@ fn key_sparse_decode() {
         samples.offsets.iter().map(|(_, size)| size).sum::<usize>()
     );
     let start = std::time::Instant::now();
-    let stop = AtomicBool::new(false);
+    let stop = Shared::default();
     samples.stream(file, std::io::sink(), &stop).expect("NALs");
     for width in [1920, 3840] {
         let frames=decode(file,&samples,&format!("scale={width}:-2:flags=lanczos:out_range=pc:in_color_matrix=bt709:out_color_matrix=bt601,format=yuvj420p"),384<<20,&stop).expect("decode");
@@ -292,6 +323,18 @@ fn key_sparse_decode() {
         );
         assert_eq!(frames.len(), idx.sync.len());
     }
+}
+
+#[test]
+fn cold_index_yields_during_drag_and_resumes_afterwards() {
+    let index = Cache(Arc::default());
+    index.throttle(false, true);
+    assert!(index.0.should_wait(0));
+    assert!(!index.0.should_wait(8));
+    index.throttle(true, true);
+    assert!(index.0.should_wait(u8::MAX));
+    index.throttle(false, false);
+    assert!(!index.0.should_wait(0));
 }
 
 #[test]

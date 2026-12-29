@@ -4,6 +4,14 @@
 
 在包含 Cargo.toml 的源码根目录执行命令。Windows x64 使用 PowerShell 7。工作区中唯一的开发仓库是 outputs/Mplayer，安装包内的 source 是快照。
 
+## 2.1.7 机械盘与快捷键回归
+
+- 使用发行构建和配套 libmpv、FFmpeg。将环境变量 `PV_HDD` 指向机械盘上的长 GOP、固定帧率、含同步样本表的 4K AVC Baseline MP4，建议时长超过 5 分钟。将 `PV_SSD` 指向固态盘上的短视频（小于 90 秒）。缺少测试素材的跳过结果不作为性能证据。
+- 在同一机械盘上运行 `cargo test --release --locked --offline --bin pvplayer -- storage_probe storage_playback_and_drag storage_index_time --ignored --test-threads=1 --nocapture`。先核对两块盘的检测结果。模式 2 关闭优化，模式 0 自动识别。交替测量，保留各次原始结果，记录系统缓存状态。
+- `storage_playback_and_drag` 播放约 2 秒后暂停，在隐藏窗口内发出 120 次鼠标移动，每次间隔约 16 ms。记录播放器可用预览或时间位置的变化次数、松手到精确定位的时间、偏差帧数和恢复播放后的缓存。这个计数不代表屏幕显示帧数。切换到固态盘短片后验证机械盘策略已撤销。
+- `storage_index_time` 单独计时，从打开文件到整片关键帧预览可用。仅适用于支持此预览路径的素材，不等于打开到首帧时间。
+- `cargo test --locked --offline --bin pvplayer prefs::tests::` 检查 114 个快捷键 ID 是否无遗漏、无重复，另测折叠、按名称搜索、改键、冲突交换和取消。设置 `MPLAYER_TEST_FRAMES` 指向临时输出目录，可查看默认尺寸的分组和搜索结果（820 × 610，BGRA）。
+
 ## 2.0.0 发布复核
 
 - [开发决策、实测数据与复测命令](decision-log-2.0.0.md) · [交付标准](delivery.md) · [EXR 解释与实机复测](sequences.md)。
