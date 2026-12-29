@@ -393,6 +393,18 @@ pub struct Session {
     await_frame: Option<Instant>,
     deferred_step: Option<bool>,
 }
+impl drive::Pace {
+    fn start(&mut self, mpv: &Mpv, cfg: crate::prefs::Prefs, layout: &str, target: f64) {
+        self.automatic = true;
+        self.applied = self.initial.min(target);
+        mpv.set(
+            "af",
+            &Value::Str(cfg.playback_filters(layout, self.applied, true)),
+        );
+        mpv.set("speed", &Value::Double(self.applied));
+    }
+}
+
 impl Session {
     pub fn new(m: Mpv) -> Self {
         for (i, (key, kind)) in OBS.iter().enumerate() {
@@ -503,20 +515,48 @@ impl Session {
             }
         }
     }
+    fn pacing(&self) -> bool {
+        self.mov.as_ref().is_some_and(|m| m.pace.automatic)
+    }
+    pub fn audio_filters(&self, cfg: crate::prefs::Prefs) -> String {
+        cfg.playback_filters(&self.layout, self.effective_rate(), self.pacing())
+    }
     pub fn configure_audio(&mut self, cfg: crate::prefs::Prefs, rate: Option<f64>) {
-        let next = rate.unwrap_or(self.requested_rate);
-        let graph = cfg.playback_filters(&self.layout, next);
-        if graph
-            != self
-                .audio_cfg
-                .playback_filters(&self.layout, self.requested_rate)
-        {
+        let next = rate.unwrap_or(self.effective_rate());
+        let graph = cfg.playback_filters(&self.layout, next, self.pacing());
+        if graph != self.audio_filters(self.audio_cfg) {
             self.m.set("af", &Value::Str(graph));
         }
         self.audio_cfg = cfg;
         if let Some(rate) = rate {
             self.requested_rate = rate;
+            if let Some(m) = self.mov.as_mut() {
+                m.pace.applied = rate;
+            }
             self.m.set("speed", &Value::Double(rate));
+        }
+    }
+    pub fn effective_rate(&self) -> f64 {
+        self.mov
+            .as_ref()
+            .filter(|m| m.pace.automatic)
+            .map_or(self.requested_rate, |m| m.pace.applied)
+    }
+    fn clear_movie(&mut self) {
+        if let Some(m) = self.mov.take()
+            && m.pace.automatic
+        {
+            self.m.set("speed", &Value::Double(self.requested_rate));
+            self.m
+                .set("af", &Value::Str(self.audio_filters(self.audio_cfg)));
+        }
+    }
+    fn reset_movie_reader(&mut self) {
+        if let Some(m) = &mut self.mov {
+            m.pace.reset();
+            self.st.cache_end = 0.;
+            self.st.buffer = None;
+            m.last_query = None;
         }
     }
     pub fn device(&mut self, name: String, pcm: bool) {
@@ -601,24 +641,42 @@ impl Session {
         if !self.ready || !self.settled() {
             return false;
         }
-        let Some(m) = self.mov.as_mut().filter(|m| m.waiting) else {
+        let Some(m) = self.mov.as_mut().filter(|m| m.waiting || m.pace.automatic) else {
             return false;
         };
-        if !self.st.pause || self.st.eof || self.scrubbing {
+        if m.waiting && (!self.st.pause || self.st.eof || self.scrubbing) {
             m.waiting = false;
             return true;
+        }
+        if !m.waiting && (self.st.pause || self.scrubbing || self.st.seeking || self.st.backward) {
+            m.pace.reset();
+            return false;
         }
         let now = Instant::now();
         let elapsed = now
             .duration_since(*m.since.get_or_insert(now))
             .as_secs_f64();
-        // Query only during pre-roll. No additional observer on other clips.
+        // Only while actively pacing or preloading a production MOV.
         if m.last_query
             .is_none_or(|at| now.duration_since(at) >= Duration::from_millis(100))
         {
             m.last_query = Some(now);
             self.m
                 .get(CACHE_END, "demuxer-cache-time", MPV_FORMAT_DOUBLE);
+        }
+        if !m.waiting {
+            let speed = if self.audio_cfg.flag(crate::prefs::bitstream) || self.st.eof {
+                self.requested_rate
+            } else {
+                m.pace
+                    .update(&self.st, elapsed, self.requested_rate, m.plan.frames)
+            };
+            if m.pace.applied == speed {
+                return false;
+            }
+            m.pace.applied = speed;
+            self.m.set("speed", &Value::Double(speed));
+            return true;
         }
         let prev = m.percent;
         if self.st.dur > 0. && self.st.fps > 0. && m.progress(&self.st, elapsed) == 100
@@ -883,6 +941,7 @@ impl Session {
     }
     fn submit_seek(&mut self, t: f64, precision: &str) {
         self.cancel_preload();
+        self.reset_movie_reader();
         self.jump_target = None;
         self.drag_job = None;
         if self.ready {
@@ -1086,7 +1145,7 @@ impl Session {
         self.quick = Default::default();
         self.seek_threads = false;
         self.hdd = false;
-        self.mov = None;
+        self.clear_movie();
         self.st.cache_end = 0.;
         self.st.buffer = None;
         self.reduced_read = false;
@@ -1165,11 +1224,16 @@ impl Session {
         self.hdd = drive::enabled(path, &self.audio_cfg);
         self.mov = drive::prepare(path, &self.audio_cfg, self.hdd);
         if let Some(m) = &mut self.mov {
-            m.waiting = !self.pause_on_start;
+            m.waiting = !self.pause_on_start && !m.pace.automatic;
+            m.pace.applied = self.requested_rate;
+            if m.pace.automatic {
+                m.pace
+                    .start(&self.m, self.audio_cfg, &self.layout, self.requested_rate);
+            }
         }
         self.m.set(
             "pause",
-            &Value::Flag(self.pause_on_start || self.mov.is_some()),
+            &Value::Flag(self.pause_on_start || self.mov.as_ref().is_some_and(|m| m.waiting)),
         );
         let ahead = if self.mov.is_some() && self.audio_cfg[crate::prefs::prefetch] == 0 {
             "12"
@@ -1187,7 +1251,7 @@ impl Session {
     }
     pub fn stop(&mut self) {
         self.hdd = false;
-        self.mov = None;
+        self.clear_movie();
         self.reduced_read = false;
         self.warm_frames.clear();
         self.photos = None;
@@ -1224,6 +1288,12 @@ impl Session {
     }
     pub fn toggle(&mut self) {
         if self.cancel_preload() {
+            if let Some(m) = &mut self.mov
+                && !self.audio_cfg.flag(crate::prefs::bitstream)
+            {
+                m.pace
+                    .start(&self.m, self.audio_cfg, &self.layout, self.requested_rate);
+            }
             self.m.set("pause", &Value::Flag(false));
             return;
         }
@@ -1359,13 +1429,12 @@ impl Session {
                         }
                         44 => {
                             let layout = value.string().unwrap_or_default();
-                            let graph =
-                                self.audio_cfg.playback_filters(layout, self.requested_rate);
-                            if graph
-                                != self
-                                    .audio_cfg
-                                    .playback_filters(&self.layout, self.requested_rate)
-                            {
+                            let graph = self.audio_cfg.playback_filters(
+                                layout,
+                                self.effective_rate(),
+                                self.pacing(),
+                            );
+                            if graph != self.audio_filters(self.audio_cfg) {
                                 self.m.set("af", &Value::Str(graph));
                             }
                             self.layout = layout.into();
@@ -1550,25 +1619,28 @@ mod tests {
         let mut cfg = Prefs::default();
         cfg[limit] = 1;
         let normal = cfg.filters("stereo");
-        for rate in [0.2, 0.25, 0.5, 0.7] {
-            let graph = cfg.playback_filters("stereo", rate);
+        let auto_chain = cfg.playback_filters("stereo", 1., true);
+        for rate in [0.04, 0.2, 0.25, 0.5, 0.7] {
+            let graph = cfg.playback_filters("stereo", rate, false);
+            assert_eq!(graph, auto_chain);
             assert!(graph.starts_with(&normal));
             assert_eq!(graph.matches("scaletempo2").count(), 1);
         }
         for rate in [0.75, 1., 1.5, 4.] {
-            assert_eq!(cfg.playback_filters("stereo", rate), normal);
+            assert_eq!(cfg.playback_filters("stereo", rate, false), normal);
+            assert_eq!(cfg.playback_filters("stereo", rate, true), auto_chain);
         }
         cfg[pitch] = 0;
-        assert_eq!(cfg.playback_filters("stereo", 0.2), normal);
+        assert_eq!(cfg.playback_filters("stereo", 0.2, true), normal);
         cfg[pitch] = 1;
         cfg[bitstream] = 1;
-        assert!(cfg.playback_filters("5.1", 0.2).is_empty());
+        assert!(cfg.playback_filters("5.1", 0.2, true).is_empty());
     }
 
     #[test]
     #[ignore = "requires the bundled libmpv, writes PCM to a temporary file"]
     fn slow_playback_pcm_is_continuous_and_in_tune() {
-        for rate in [0.2, 0.5] {
+        for rate in [0.04, 0.06, 0.12, 0.2, 0.5] {
             let path =
                 std::env::temp_dir().join(format!("pv-tempo-{}-{rate}.pcm", std::process::id()));
             let core = Mpv::new(
@@ -1628,8 +1700,17 @@ mod tests {
                 .iter()
                 .map(|p| i16::from_le_bytes([p[0], p[1]]))
                 .collect();
+            // EOF truncation occurs in the input domain. At extreme slow
+            // motion allow at most one 12 ms input window, keeping the
+            // original output bound at ordinary playback speeds.
+            let delta = (audio.len() as f64 / 48000. - 3. / rate).abs();
+            eprintln!(
+                "{rate}x EOF deviation {:.2} ms source / {:.2} ms output",
+                delta * rate * 1000.,
+                delta * 1000.
+            );
             assert!(
-                (audio.len() as f64 / 48000. - 3. / rate).abs() < 0.12,
+                delta < (0.012 / rate).max(0.12),
                 "{rate}x {} samples",
                 audio.len()
             );

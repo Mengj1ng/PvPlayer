@@ -170,7 +170,11 @@ pub fn load_buffered(
         // Refill continuously. Watermarks tuned for inter-frame clips can
         // translate into less than one frame on a 4K alpha stream.
         max = format!("demuxer-max-bytes={}MiB", plan.packets_mib);
-        opts.extend([max.as_str(), "stream-buffer-size=2MiB"]);
+        opts.extend([
+            max.as_str(),
+            "stream-buffer-size=2MiB",
+            "cache-pause-wait=0.06",
+        ]);
         if plan.slices {
             // Decode ProRes slices in parallel without first reading a
             // whole thread pool's worth of compressed frames from disk.

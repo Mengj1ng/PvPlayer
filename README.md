@@ -61,9 +61,9 @@
 [使用手册](docs/guide.md) · [开发与构建](docs/DEV.md) · [AGPL-3.0-or-later](notices/Argus-AGPL-3.0.txt) · [第三方声明](THIRD_PARTY.md)
 
 <details>
-<summary><strong>v2.1.8 预览版更新详情</strong></summary>
+<summary><strong>v2.1.9 预览版更新详情</strong></summary>
 
-- 看大码率透明 MOV 时，机械盘提前读入原片，CineForm 提前解码。只想看几帧，点播放就能跳过预载。
+- 机械盘上的高码率透明 MOV 可以边读边看。读盘跟不上时自动慢放，缓冲够了恢复原速，画质和透明通道都保留。
 
 - 自动识别机械盘。播放时多读几秒，拖动时优先读当前画面，减少后台抢读。
 - 114 项快捷键分成 10 类。在快捷键页按 Ctrl+F，输入「倒退」「波形」或组合键就能找到对应操作。

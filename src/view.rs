@@ -1483,7 +1483,16 @@ impl View {
             let r = R(x - width / 2, y - LG, width, XXL);
             let col = self.button(c, r, a, a == List && self.panel == Panel::Queue);
             c.icon(x, y, self.pose(a), |_| match a {
-                Speed => c.text(r, &format!("{}×", t.rate), -12, col, true),
+                Speed => {
+                    let limited = s.effective_rate() < s.requested_rate;
+                    c.text(
+                        r,
+                        &format!("{}×", t.rate),
+                        -12,
+                        if limited { c.p.accent } else { col },
+                        true,
+                    )
+                }
                 List => c.glyph(icons::UNORDERED_LIST, x, y, 17, col),
                 Full => c.glyph(
                     if self.full {

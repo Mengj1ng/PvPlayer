@@ -159,6 +159,12 @@ fn rows(s: &Session, ext: &str) -> Vec<Row> {
                 rows.push(Field("磁盘读取", "机械盘优化".into()));
             }
             if let Some(m) = &s.mov {
+                if m.pace.automatic {
+                    rows.push(Field(
+                        "自动变速",
+                        format!("{}×  /  {}×", t.rate, s.requested_rate),
+                    ));
+                }
                 rows.push(Field("原片预读", format!("≤ {} MiB", m.plan.packets_mib)));
                 if m.plan.frames > 0 {
                     rows.push(Field("解码队列", format!("≤ {} MiB", m.plan.frames_mib)));

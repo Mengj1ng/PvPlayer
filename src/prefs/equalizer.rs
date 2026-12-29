@@ -74,10 +74,7 @@ fn audition(cfg: Prefs) {
         if let Some(app) = a.borrow().as_ref() {
             let s = &app.session;
             if s.audio_cfg[bitstream] == 0 && cfg[bitstream] == 0 {
-                s.m.set(
-                    "af",
-                    &Value::Str(cfg.playback_filters(&s.layout, s.requested_rate)),
-                );
+                s.m.set("af", &Value::Str(s.audio_filters(cfg)));
                 PREVIEW.set(true);
             }
         }
@@ -86,10 +83,7 @@ fn audition(cfg: Prefs) {
 pub(super) fn end_preview(app: &App) {
     if PREVIEW.replace(false) {
         let s = &app.session;
-        s.m.set(
-            "af",
-            &Value::Str(s.audio_cfg.playback_filters(&s.layout, s.requested_rate)),
-        );
+        s.m.set("af", &Value::Str(s.audio_filters(s.audio_cfg)));
     }
 }
 pub(super) fn restore() {

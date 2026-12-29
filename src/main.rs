@@ -2565,14 +2565,17 @@ impl App {
             53..=55 => Max,
             90 | 88 | 67 | 187 | 189 => {
                 let rate = match key {
-                    90 if (s.st.rate - 1.).abs() < 0.001 => self.before_rate.take().unwrap_or(1.),
+                    90 if (s.requested_rate - 1.).abs() < 0.001 => {
+                        self.before_rate.take().unwrap_or(1.)
+                    }
                     90 => {
-                        self.before_rate = Some(s.st.rate);
+                        self.before_rate = Some(s.requested_rate);
                         1.
                     }
                     _ => {
-                        ((s.st.rate * 10.).round() + if matches!(key, 67 | 187) { 1. } else { -1. })
-                            .clamp(2., 40.)
+                        ((s.requested_rate * 10.).round()
+                            + if matches!(key, 67 | 187) { 1. } else { -1. })
+                        .clamp(2., 40.)
                             / 10.
                     }
                 };

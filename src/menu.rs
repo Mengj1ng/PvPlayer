@@ -162,7 +162,9 @@ pub fn choices(app: &App, a: Action) -> Vec<Item> {
         Speed => RATES
             .iter()
             .enumerate()
-            .map(|(i, v)| cmd(format!("{v}×"), SetRate(i)).mark((s.st.rate - v).abs() < 0.001))
+            .map(|(i, v)| {
+                cmd(format!("{v}×"), SetRate(i)).mark((s.requested_rate - v).abs() < 0.001)
+            })
             .collect(),
         Alpha => Backdrop::ALL
             .iter()

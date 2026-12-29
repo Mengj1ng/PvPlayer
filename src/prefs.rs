@@ -158,7 +158,7 @@ settings! {
     format_manage,11,"文件关联","选择视频及音频格式，管理文件图标",&["管理关联"],0;
     format_default,11,"系统默认应用","由 Windows 确认默认应用",&["打开系统设置"],0;
     disk_mode,2,"机械盘优化","下次打开素材时生效，识别不到可手动开启",&["自动识别","开启","关闭"],0;
-    mov_buffer,2,"高码率 MOV","预载时点播放可跳过，下次打开生效",&["自动","优先连播","即时播放"],0;
+    mov_buffer,2,"高码率 MOV","读盘慢时降速，缓冲充足后恢复。下次打开生效",&["自动变速","优先连播","固定倍速"],0;
     prefetch,3,"预读时长","自动按硬盘类型调整，受缓存上限约束",&["自动","3 秒","6 秒","10 秒"],0;
     deinterlace,5,"反交错","按素材场序处理隔行画面",&["关","自动","开"],0;
     sync_mode,5,"音画同步","一般使用音频时钟，校片可选显示同步",&["音频","重采样","调速","丢帧"],0;
@@ -587,16 +587,18 @@ impl Prefs {
             .find(|d| device_id(&d.0) == self.1)
             .map_or_else(|| "auto".into(), |d| d.0)
     }
-    pub fn playback_filters(self, layout: &str, rate: f64) -> String {
+    pub fn playback_filters(self, layout: &str, rate: f64, auto_rate: bool) -> String {
         let mut chain = self.filters(layout);
         // libmpv's automatic scaletempo2 silences audio below 0.25x.
         // One explicit tempo filter handles speed changes without stacking
         // a second stretch on top of the automatic one.
-        if self[bitstream] == 0 && self.flag(pitch) && (0.2..0.75).contains(&rate) {
+        // Keep the same chain when the reader catches up. Changing the
+        // graph at 0.75x would flush buffered audio in the middle of a shot.
+        if self[bitstream] == 0 && self.flag(pitch) && (auto_rate || (0.04..0.75).contains(&rate)) {
             if !chain.is_empty() {
                 chain.push(',');
             }
-            chain.push_str("scaletempo2=min-speed=0.15:window-size=12:search-interval=18");
+            chain.push_str("scaletempo2=min-speed=0.03:window-size=12:search-interval=18");
         }
         chain
     }

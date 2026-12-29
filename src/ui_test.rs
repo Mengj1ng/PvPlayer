@@ -55,6 +55,9 @@ fn high_rate_alpha_playback() {
             let mut before = Instant::now();
             let mut last = app.session.st.pos;
             let mut gaps = 0;
+            let mut stalls = 0;
+            let mut lowest = app.session.st.rate;
+            let mut previous_rate = lowest;
             let mut worst = Duration::ZERO;
             let mut max_buf = 0.0f64;
             let mut samples = vec![];
@@ -67,11 +70,27 @@ fn high_rate_alpha_playback() {
                     if dt.as_millis() > 90 {
                         gaps += 1;
                     }
+                    let period = 1. / (t.fps * previous_rate.min(t.rate).max(0.04));
+                    if dt.as_secs_f64() > period + 0.09 {
+                        stalls += 1;
+                    }
+                    previous_rate = t.rate;
+                    lowest = lowest.min(t.rate);
                     before = Instant::now();
                     last = t.pos;
                 }
                 max_buf = max_buf.max(t.buffer.unwrap_or_default());
                 if t.pos >= at {
+                    eprintln!(
+                        "CLOCK wall={:.3} pos={:.3} rate={:.2} read={:.3} buf={:.2} drops={}/{}",
+                        start.elapsed().as_secs_f64(),
+                        t.pos,
+                        t.rate,
+                        t.cache_end,
+                        t.buffer.unwrap_or_default(),
+                        t.drops,
+                        t.decoder_drops
+                    );
                     samples.push((
                         at as i32,
                         (t.buffer.unwrap_or_default() * 1000.) as i32,
@@ -83,6 +102,10 @@ fn high_rate_alpha_playback() {
                 t.eof || t.pos >= t.dur - 1.1 / t.fps
             });
             let t = &app.session.st;
+            eprintln!(
+                "PACE min={lowest:.2} final={:.2} target={:.2} late_frames={stalls}",
+                t.rate, app.session.requested_rate
+            );
             eprintln!(
                 "PLAY elapsed_ms={} dur={:.3} max_buf={max_buf:.2} drops={}/{} gaps={gaps} worst_ms={} err={} {samples:?}",
                 start.elapsed().as_millis(),
@@ -96,7 +119,8 @@ fn high_rate_alpha_playback() {
             assert_eq!(app.session.m.setting_errors(), 0);
             assert!(t.eof || (t.dur - t.pos) * t.fps <= 1.1);
             if std::env::var_os("PV_MV_STRICT").is_some() {
-                assert_eq!((t.drops, t.decoder_drops, gaps), (0, 0, 0));
+                assert_eq!((t.drops, t.decoder_drops, stalls), (0, 0, 0));
+                assert!((t.rate - app.session.requested_rate).abs() < 0.001);
             }
         });
     }
@@ -110,6 +134,7 @@ fn mov_preload_controls() {
         let mut cfg = prefs::Prefs::default();
         cfg[prefs::grouping] = 0;
         cfg[prefs::strip] = 0;
+        cfg[prefs::mov_buffer] = 1;
         app.apply_prefs(cfg, false);
         app.session.m.set("mute", &Value::Flag(true));
         let ready = |a: &App| a.session.ready && a.session.settled() && a.session.st.has_alpha();
@@ -129,6 +154,7 @@ fn mov_preload_controls() {
         });
         assert!(app.session.mov.is_none());
         assert!(!app.session.st.has_alpha());
+        assert_eq!(app.session.st.rate, 1.);
         app.session.pause_on_start = true;
         app.session.open(vec![source.clone()]);
         wait_until(app, 12, ready);
@@ -141,11 +167,29 @@ fn mov_preload_controls() {
         assert_eq!(app.session.preloading(), None);
         app.session.stop();
         assert!(app.session.mov.is_none());
+        cfg[prefs::mov_buffer] = 0;
+        app.apply_prefs(cfg, false);
+        app.session.open(vec![source.clone()]);
+        wait_until(app, 12, |a| ready(a) && a.session.st.pos > 0.1);
+        assert_eq!(app.session.preloading(), None);
+        assert!(app.session.st.rate < 1.);
+        assert_eq!(app.session.requested_rate, 1.);
+        app.session.toggle();
+        wait_for(app, |a| a.session.st.pause);
+        app.session.seek(1.);
+        wait_for(app, |a| {
+            a.session.settled() && (a.session.st.pos - 1.).abs() < 0.08
+        });
+        assert!(app.session.st.pause);
+        app.session.toggle();
+        wait_for(app, |a| a.session.st.pos > 1.1 && !a.session.st.pause);
+        app.session.stop();
         cfg[prefs::mov_buffer] = 2;
         app.apply_prefs(cfg, false);
         app.session.open(vec![source]);
         wait_until(app, 12, |a| ready(a) && a.session.st.pos > 0.1);
         assert!(app.session.mov.is_none());
+        assert_eq!(app.session.st.rate, 1.);
         assert_eq!(app.session.m.setting_errors(), 0);
     });
 }

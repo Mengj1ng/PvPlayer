@@ -118,7 +118,141 @@ pub(super) struct Movie {
     pub rate: f64, // MiB per media second, including audio
 }
 
+/// The requested speed belongs to the user. This controller only sets a
+/// temporary upper bound, never a permanent preference or a new timebase.
+pub(crate) struct Pace {
+    pub applied: f64,
+    pub initial: f64,
+    pub automatic: bool,
+    supply: f64,
+    seed: f64,
+    sample: Option<(f64, f64)>,
+    last: Option<(f64, f64, i64)>,
+    decode_fps: f64,
+    credit: f64,
+    hdd: bool,
+}
+
+impl Pace {
+    fn new(movie: Movie, hdd: bool, automatic: bool) -> Self {
+        // Start moving with the first decoded frame. A cautious seed lasts
+        // only until we observe this file's actual media-time read rate.
+        let supply = if hdd { 78. / movie.rate } else { 2. };
+        let initial =
+            ((supply * 0.74).min(if movie.cine { 0.50 } else { 1. }) * 100.).round() / 100.;
+        Self {
+            applied: 1.,
+            initial: initial.max(0.04),
+            automatic,
+            supply,
+            seed: supply,
+            sample: None,
+            last: None,
+            decode_fps: 19.,
+            credit: 0.,
+            hdd,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.supply = self.seed;
+        self.last = None;
+        self.sample = None;
+        self.credit = 0.;
+    }
+
+    pub fn update(&mut self, st: &super::Status, seconds: f64, target: f64, frames: u32) -> f64 {
+        let fps = st.fps;
+        if !self.automatic || st.dur <= 0. || fps <= 0. || st.eof {
+            return target;
+        }
+        let remain = (st.dur - st.pos).max(0.);
+        let drops = st.drops + st.decoder_drops;
+        let (t0, p0, prev_drops) = self.last.unwrap_or((seconds, st.pos, drops));
+        let dt = seconds - t0;
+        if self.last.is_some() && dt < 0.24 && st.pos >= p0 {
+            return self.applied.min(target);
+        }
+        if st.pos + 0.01 < p0 || st.pos - p0 > dt * target + 0.5 {
+            self.reset();
+        }
+        let read = if st.cache_end > 0. {
+            st.cache_end
+        } else {
+            st.pos + st.buffer.unwrap_or_default()
+        }
+        .min(st.dur);
+        let (at, old) = *self.sample.get_or_insert((seconds, read));
+        let lead = (read - st.pos).max(0.);
+        if seconds - at >= 1.15 {
+            let input = ((read - old) / (seconds - at)).clamp(0., 4.);
+            // A full packet queue intentionally stops reading. Do not
+            // mistake a sleeping reader for a sudden collapse in disk speed.
+            if input > 0. || lead < 0.4 {
+                self.supply = 0.48 * self.supply + 0.52 * input;
+            }
+            self.sample = Some((seconds, read));
+        }
+        let mut limit = target;
+        if self.hdd && read < st.dur - 1.1 / fps {
+            // Reserve time for a slow revolution or a larger-than-usual
+            // frame. Release the cap as soon as the tail can play through.
+            let reserve = (self.supply * 1.6).clamp(0.24, 1.1);
+            let safe = self.supply * 0.78;
+            let covered = lead >= reserve && (remain - lead) * target <= (remain - reserve) * safe;
+            if !covered {
+                let correction = ((lead - reserve) / reserve * 0.18).clamp(-0.25, 1.);
+                limit = limit.min(self.supply * (0.92 + correction));
+                // A warm cache can race ahead before the first full
+                // throughput sample. Spend at most half the available lead.
+                if lead > 1.5 {
+                    limit = limit.max(lead / 2.).min(target);
+                }
+            }
+        }
+        if frames > 0 {
+            // A fast SSD can fill the packet cache before CineForm has
+            // decoded it. Account separately for bounded decoder headroom.
+            if drops > prev_drops {
+                self.decode_fps = (self.applied * fps * 0.82).clamp(2., self.decode_fps);
+                self.credit = 0.;
+            } else if self.last.is_some() {
+                self.credit = (self.credit + dt * self.decode_fps / fps - (st.pos - p0))
+                    .clamp(0., (frames as f64 / fps).min(lead));
+                // The demux reader can pull ahead of presentation. Discount
+                // the decoder's own in-flight frames before granting credit.
+                if let Some(packets) = st.buffer {
+                    let queued = (lead - packets - 0.45).clamp(0., frames as f64 / fps);
+                    self.credit = self.credit.max(queued);
+                    if queued > 1. && dt <= 1. {
+                        self.decode_fps =
+                            (self.decode_fps + dt * (queued - 1.) * 1.5).min(fps.max(19.));
+                    }
+                }
+            }
+            let decode = self.decode_fps / fps;
+            if self.credit < remain * (1. - decode / target) + 1. / fps
+                && remain > 2. / fps
+                && self.credit < 2.0
+            {
+                limit = limit.min(decode * 0.9);
+            }
+        }
+        self.last = Some((seconds, st.pos, drops));
+        if limit >= target {
+            return target;
+        }
+        let rate = ((limit * 100.).round() / 100.).max(0.04).min(target);
+        if (rate - self.applied).abs() < (self.applied * 0.09).max(0.009) {
+            self.applied.min(target)
+        } else {
+            rate
+        }
+    }
+}
+
 pub(crate) struct Warmup {
+    pub pace: Pace,
     pub plan: MovieBuffer,
     pub since: Option<Instant>,
     pub last_query: Option<Instant>,
@@ -177,6 +311,7 @@ impl Warmup {
             .min(seconds * 0.9)
             .min(m.seconds);
         Some(Self {
+            pace: Pace::new(m, hdd, !full && !cfg.flag(prefs::bitstream)),
             plan: MovieBuffer {
                 packets_mib,
                 frames,
@@ -246,6 +381,20 @@ mod tests {
         let mut c = prefs::Prefs::default();
         assert!(Warmup::new(sample(false), &c, false, 64000).is_none());
         assert!(Warmup::new(sample(true), &c, true, 3000).is_none());
+        assert!(
+            Warmup::new(sample(false), &c, true, 64000)
+                .unwrap()
+                .pace
+                .automatic
+        );
+        c[prefs::bitstream] = 1;
+        assert!(
+            !Warmup::new(sample(false), &c, true, 64000)
+                .unwrap()
+                .pace
+                .automatic
+        );
+        c[prefs::bitstream] = 0;
         c[prefs::mov_buffer] = 1;
         let p = Warmup::new(sample(false), &c, false, 64000).unwrap().plan;
         assert!(!p.slices && p.frames == 0);
@@ -260,6 +409,22 @@ mod tests {
     }
     proptest::proptest! {
         #[test]
+        fn pace_bounds_and_tail_recovery(target in 0.2f64..=4., rate in 48u32..2048,
+            fps in 24u32..=120, progress in 0f64..10., lead in 0f64..2., cine in proptest::bool::ANY) {
+            let mut pace = Pace::new(Movie {rate: rate as f64, ..sample(cine)}, true, true);
+            let mut st = super::super::Status {dur:12., fps:fps as f64, pos:progress,
+                cache_end:progress+lead, ..Default::default()};
+            let frames = if cine {60} else {0};
+            for n in 0..8 {
+                pace.applied = pace.update(&st, n as f64 * 0.3, target, frames);
+                proptest::prop_assert!((0.04..=target).contains(&pace.applied));
+            }
+            st.cache_end = st.dur;
+            st.pos = st.dur - 1. / st.fps;
+            proptest::prop_assert_eq!(pace.update(&st, 3., target, frames), target);
+        }
+
+        #[test]
         fn bounded_mov_queues(available in 3072u64..200000, width in 2560u64..8193,
             rate in 48u32..2048, cine in proptest::bool::ANY, cache in 0usize..3) {
             let mut c = prefs::Prefs::default();
@@ -270,6 +435,33 @@ mod tests {
             proptest::prop_assert!(p.frames <= 96 && (cine || p.frames == 0));
             proptest::prop_assert!(p.packets_mib >= 160);
         }
+    }
+    #[test]
+    fn pace_tracks_slow_read_and_releases_on_refill() {
+        let mut pace = Pace::new(sample(false), true, true);
+        let mut st = super::super::Status {
+            dur: 12.,
+            fps: 30.,
+            ..Default::default()
+        };
+        for n in 0..20 {
+            let time = n as f64 * 0.3;
+            st.cache_end = 0.1 + time * 0.16;
+            pace.applied = pace.update(&st, time, 1., 0);
+            assert!((0.08..0.2).contains(&pace.applied));
+            st.pos += pace.applied * 0.3;
+            assert!(st.pos < st.cache_end);
+        }
+        st.cache_end = st.dur;
+        assert_eq!(pace.update(&st, 6., 1., 0), 1.);
+        pace.reset();
+        assert_eq!(pace.supply, pace.seed);
+        assert!(pace.last.is_none() && pace.sample.is_none());
+        let mut cine = Pace::new(sample(true), false, true);
+        cine.applied = cine.update(&st, 0., 1., 60);
+        assert!(cine.applied < 1.);
+        st.drops = 2;
+        assert!(cine.update(&st, 0.4, 1., 60) < cine.applied);
     }
     #[test]
     fn warmup_ignores_initial_packets_and_retains_progress() {
