@@ -3,6 +3,7 @@ use super::*;
 use std::{
     fs,
     hash::{DefaultHasher, Hash, Hasher},
+    io::Write,
     path::Path,
     time::SystemTime,
 };
@@ -103,6 +104,13 @@ fn explicit_sequence_frame_beats_resume_seconds() {
 fn path(name: &str) -> Option<PathBuf> {
     Some(std::env::current_exe().ok()?.with_file_name(name))
 }
+fn user_layout() -> Option<PathBuf> {
+    Some(
+        PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+            .join("PvPlayer")
+            .join("pv-layout.ini"),
+    )
+}
 fn key(p: &Path) -> u64 {
     let mut h = DefaultHasher::new();
     p.hash(&mut h);
@@ -179,6 +187,13 @@ impl App {
         }
     }
     pub fn sleep_window(&mut self) {
+        self.enter_resident(true);
+    }
+    pub fn start_resident(&mut self) {
+        // The hidden startup window hasn't restored a workspace yet.
+        self.enter_resident(false);
+    }
+    fn enter_resident(&mut self, save: bool) {
         if self.life.idle.is_some() {
             return;
         }
@@ -189,7 +204,9 @@ impl App {
             unsafe { PostQuitMessage(0) };
             return;
         }
-        self.save_layout();
+        if save {
+            self.save_layout();
+        }
         self.record();
         self.end_input(false);
         if self.v.full {
@@ -206,7 +223,7 @@ impl App {
         self.v.review.only = false;
         self.v.matches = vec![];
         self.v.marquee = None;
-        self.pan = Default::default();
+        self.reset_pan();
         self.hide_preview();
         self.popup = None;
         self.compare = None;
@@ -346,16 +363,24 @@ impl App {
         }
     }
     fn save_layout(&self) {
-        if cfg!(test)
-            || self.creator.preview
-            || !self.prefs.flag(prefs::remember_layout)
-            || self.v.full
+        if cfg!(test) || self.creator.preview || !self.prefs.flag(prefs::remember_layout) {
+            return;
+        }
+        let Some(lines) = self.layout_text() else {
+            return;
+        };
+        let write = |file: &Path| notes::atomic_file(file, |f| f.write_all(lines.as_bytes()));
+        if let Some(file) = user_layout()
+            && fs::create_dir_all(file.parent().unwrap()).is_ok()
+            && write(&file).is_ok()
         {
             return;
         }
-        let Some(file) = path("pv-layout.ini") else {
-            return;
-        };
+        if let Some(file) = path("pv-layout.ini") {
+            let _ = write(&file);
+        }
+    }
+    pub(super) fn layout_text(&self) -> Option<String> {
         let mut lines = String::new();
         for (win, mode) in [
             (self.win, 1),
@@ -364,8 +389,39 @@ impl App {
         ] {
             let mut r = RECT::default();
             unsafe {
-                if !win.is_null() && IsIconic(win) == 0 {
+                if win == self.win && self.v.full {
+                    r = self.restore;
+                } else if !win.is_null() && (IsIconic(win) != 0 || IsZoomed(win) != 0) {
+                    let mut wp = WINDOWPLACEMENT {
+                        length: size_of::<WINDOWPLACEMENT>() as u32,
+                        ..Default::default()
+                    };
+                    if GetWindowPlacement(win, &mut wp) != 0 {
+                        r = wp.rcNormalPosition;
+                        if GetWindowLongW(win, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW == 0 {
+                            let m = monitor(win);
+                            OffsetRect(
+                                &mut r,
+                                m.rcWork.left - m.rcMonitor.left,
+                                m.rcWork.top - m.rcMonitor.top,
+                            );
+                        }
+                    }
+                } else if !win.is_null() {
                     GetWindowRect(win, &mut r);
+                }
+                if win == self.win {
+                    // The dock borrows width while open. The waveform, by
+                    // contrast, is restored inside the saved height at startup.
+                    if let Some((extra, old_x, shifted)) = self.panel_growth {
+                        r.right -= extra;
+                        if r.left == shifted {
+                            OffsetRect(&mut r, old_x - shifted, 0);
+                        }
+                    }
+                    if r.right <= r.left || r.bottom <= r.top {
+                        return None;
+                    }
                 }
             }
             lines += &format!(
@@ -377,13 +433,16 @@ impl App {
             );
         }
         lines.push_str(&self.session.scopes.workspace());
-        let _ = fs::write(file, lines);
+        Some(lines)
     }
     pub fn restore_layout(&mut self) {
         if cfg!(test) || self.creator.preview || !self.prefs.flag(prefs::remember_layout) {
             return;
         }
-        let Some(txt) = path("pv-layout.ini").and_then(|p| fs::read_to_string(p).ok()) else {
+        let Some(txt) = user_layout()
+            .and_then(|p| fs::read_to_string(p).ok())
+            .or_else(|| path("pv-layout.ini").and_then(|p| fs::read_to_string(p).ok()))
+        else {
             return;
         };
         self.apply_saved_layout(&txt);
@@ -416,17 +475,24 @@ impl App {
                 }
             };
             unsafe {
-                if (300..=16384).contains(&w)
-                    && (200..=16384).contains(&h)
-                    && !MonitorFromPoint(
-                        POINT {
-                            x: x.saturating_add(40),
-                            y: y.saturating_add(18),
-                        },
-                        MONITOR_DEFAULTTONULL,
-                    )
-                    .is_null()
-                {
+                if (300..=16384).contains(&w) && (200..=16384).contains(&h) {
+                    let center = POINT {
+                        x: x.saturating_add(w / 2),
+                        y: y.saturating_add(h / 2),
+                    };
+                    let id = MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST);
+                    let mut mi = MONITORINFO {
+                        cbSize: size_of::<MONITORINFO>() as u32,
+                        ..Default::default()
+                    };
+                    if GetMonitorInfoW(id, &mut mi) == 0 {
+                        continue;
+                    }
+                    let area = mi.rcWork;
+                    let w = w.min(area.right - area.left);
+                    let h = h.min(area.bottom - area.top);
+                    let x = x.clamp(area.left, area.right - w);
+                    let y = y.clamp(area.top, area.bottom - h);
                     SetWindowPos(win, null_mut(), x, y, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
                 }
             }

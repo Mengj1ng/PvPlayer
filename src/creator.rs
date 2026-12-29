@@ -252,6 +252,12 @@ pub fn reveal(path: &std::path::Path) -> bool {
 }
 impl App {
     pub fn creator_tick(&mut self) -> bool {
+        if self.creator.generation != self.session.generation
+            && !self.session.single_image()
+            && self.pan.xy != [0.; 2]
+        {
+            self.reset_pan();
+        }
         if self.session.ready
             && self.session.single_image()
             && let Some(old) = self.creator.actual

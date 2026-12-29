@@ -29,6 +29,16 @@ fn group(label: &str, items: Vec<Item>) -> Item {
     }
 }
 impl Item {
+    pub(super) fn remap(&mut self, changes: &[(String, String)]) {
+        if let Some((label, key)) = self.name.split_once('\t')
+            && let Some((_, new)) = changes.iter().find(|(old, _)| old == key)
+        {
+            self.name = format!("{label}\t{new}");
+        }
+        for item in &mut self.child {
+            item.remap(changes);
+        }
+    }
     fn icon(mut self, glyph: icons::Glyph) -> Self {
         self.icon = Some(glyph);
         self
@@ -68,7 +78,11 @@ impl Item {
             );
         }
         let (name, key) = self.name.split_once('\t').unwrap_or((&self.name, ""));
-        let end = if key.is_empty() { 27 } else { 79 };
+        let end = if key.is_empty() {
+            27
+        } else {
+            (key.chars().count() as i32 * 7 + 12).clamp(79, 142)
+        };
         c.text(
             R(x + 33, y, w - end - 34, h),
             name,
@@ -81,7 +95,7 @@ impl Item {
             false,
         );
         if !key.is_empty() {
-            c.text(R(x + w - 81, y, 76, h), key, 12, c.p.dim, true);
+            c.text(R(x + w - end - 2, y, end - 3, h), key, 12, c.p.dim, true);
         }
         if !self.child.is_empty() {
             c.glyph(icons::RIGHT, x + w - 22, y + 14, 11, c.p.dim);

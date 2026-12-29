@@ -1205,3 +1205,83 @@ Alt + 拖动创建区间    ·    Shift 吸附	Alt + drag for a range    ·    S
 已取消 ▾	Stopped ▾	中止 ▾	취소됨 ▾
 失败 ▾	Error ▾	失敗 ▾	실패 ▾
 视频已导出 · 点击「已导出」定位文件	Video exported · Click Saved to locate it	書き出し完了 · 「完了」で場所を表示	내보내기 완료 · 완료를 눌러 위치 확인
+恢复上次窗口大小、位置和监看面板	Restore size, position and monitors	ウィンドウのサイズ、位置とモニターを復元	창 크기, 위치 및 모니터 복원
+后退 · 长按 3× 快退	Back · Hold for 3× reverse	戻る・長押しで3倍速巻き戻し	뒤로 · 길게 3배속 역재생
+前进 · 长按 3× 快进	Forward · Hold for 3×	進む・長押しで3倍速早送り	앞으로 · 길게 3배속
+小键盘后退 · 长按 3×	Numpad back · Hold for 3×	テンキーで戻る・長押しで3倍速	숫자 패드 뒤로 · 길게 3배속
+小键盘前进 · 长按 3×	Numpad forward · Hold for 3×	テンキーで進む・長押しで3倍速	숫자 패드 앞으로 · 길게 3배속
+增大音量 / 上一张图片	Volume up / Previous image	音量を上げる / 前の画像	음량 높이기 / 이전 이미지
+减小音量 / 下一张图片	Volume down / Next image	音量を下げる / 次の画像	음량 낮추기 / 다음 이미지
+停止播放	Stop playback	再生停止	재생 중지
+播放速度降低	Decrease speed	再生速度を下げる	속도 낮추기
+播放速度提高	Increase speed	再生速度を上げる	속도 높이기
+恢复 / 切换速度	Reset / Toggle speed	再生速度の復元 / 切替	속도 복원 / 전환
+循环模式	Repeat mode	リピートモード	반복 모드
+循环菜单	Loop menu	ループメニュー	반복 메뉴
+书签	Bookmarks	ブックマーク	북마크
+设置循环起点	Set loop start	ループ開始点を設定	반복 시작점 설정
+设置循环终点	Set loop end	ループ終了点を設定	반복 끝점 설정
+区间循环	A–B loop	区間ループ	구간 반복
+跳到开头	Go to start	先頭へ	처음으로
+跳到中间	Go to midpoint	中央へ	중간으로
+跳到片尾前 30 秒	Jump to last 30 seconds	末尾の30秒前へ	끝에서 30초 전으로
+上一个关键帧	Previous keyframe	前のキーフレーム	이전 키프레임
+下一个关键帧	Next keyframe	次のキーフレーム	다음 키프레임
+切换时间码	Cycle timecode	タイムコードを切替	타임코드 전환
+切换无边框	Toggle borderless	枠なし表示を切替	테두리 없음 전환
+恢复画面缩放	Reset zoom	ズームをリセット	확대 초기화
+右键菜单	Context menu	コンテキストメニュー	상황에 맞는 메뉴
+独立色彩监看	Floating scopes	独立スコープ	독립 스코프
+切换透明背景	Cycle alpha background	透明背景を切替	투명 배경 전환
+仅显示 Alpha	Show alpha only	アルファのみ表示	알파만 표시
+上一 EXR 图层	Previous EXR layer	前のEXRレイヤー	이전 EXR 레이어
+下一 EXR 图层	Next EXR layer	次のEXRレイヤー	다음 EXR 레이어
+撤销批注	Undo annotation	注釈を取り消す	주석 실행 취소
+恢复批注	Redo annotation	注釈をやり直す	주석 다시 실행
+上条批注 / 质检结果	Previous note / QC result	前の注釈 / 検査結果	이전 주석 / 검사 결과
+下条批注 / 质检结果	Next note / QC result	次の注釈 / 検査結果	다음 주석 / 검사 결과
+打开对比视频	Open comparison video	比較動画を開く	비교 영상 열기
+截图菜单	Capture menu	キャプチャメニュー	캡처 메뉴
+保存截图	Save screenshot	フレームを保存	스크린샷 저장
+复制画面	Copy frame	フレームをコピー	프레임 복사
+显示或隐藏字幕	Toggle subtitles	字幕表示を切替	자막 표시 전환
+上一句字幕	Previous subtitle	前の字幕	이전 자막
+下一句字幕	Next subtitle	次の字幕	다음 자막
+字幕延后	Delay subtitles	字幕を遅らせる	자막 늦추기
+字幕提前	Advance subtitles	字幕を早める	자막 앞당기기
+恢复字幕同步	Reset subtitle sync	字幕同期をリセット	자막 동기화 초기화
+切换音轨	Cycle audio tracks	音声トラックを切替	오디오 트랙 전환
+切换视频轨	Cycle video tracks	映像トラックを切替	비디오 트랙 전환
+切换字幕轨	Cycle subtitle tracks	字幕トラックを切替	자막 트랙 전환
+视频菜单	Video menu	映像メニュー	비디오 메뉴
+切换反交错	Cycle deinterlacing	デインターレース切替	디인터레이싱 전환
+重置画面调节	Reset picture adjustments	画質調整をリセット	화면 조정 초기화
+重新打开 / 恢复批注	Reload / Redo note	再読込 / 注釈をやり直す	다시 열기 / 주석 다시 실행
+打开文件 · 备用	Open file · Alternate	ファイルを開く・予備	파일 열기 · 보조
+全屏 · 备用	Fullscreen · Alternate	全画面・予備	전체 화면 · 보조
+透明背景 · 棋盘	Alpha · Checkerboard	透明背景・市松模様	투명 배경 · 체크 무늬
+透明背景 · 黑	Alpha · Black	透明背景・黒	투명 배경 · 검정
+透明背景 · 白	Alpha · White	透明背景・白	투명 배경 · 흰색
+透明背景 · 绿	Alpha · Green	透明背景・緑	투명 배경 · 녹색
+未设置	Unassigned	未設定	지정 안 됨
+Delete 清除 · Esc 取消	Delete to clear · Esc to cancel	Delete で解除・Esc で取消	Delete 지우기 · Esc 취소
+该按键不可用	Key unavailable	使用できないキーです	사용할 수 없는 키입니다
+窗口 50%	Window 50%	ウィンドウ 50%	창 50%
+窗口 100%	Window 100%	ウィンドウ 100%	창 100%
+窗口 150%	Window 150%	ウィンドウ 150%	창 150%
+窗口 200%	Window 200%	ウィンドウ 200%	창 200%
+后退 30 秒	Back 30 s	30秒戻る	30초 뒤로
+前进 30 秒	Forward 30 s	30秒進む	30초 앞으로
+后退 1 分钟	Back 1 min	1分戻る	1분 뒤로
+前进 1 分钟	Forward 1 min	1分進む	1분 앞으로
+后退 5 分钟	Back 5 min	5分戻る	5분 뒤로
+前进 5 分钟	Forward 5 min	5分進む	5분 앞으로
+降低亮度	Brightness −	明るさ −	밝기 −
+提高亮度	Brightness +	明るさ +	밝기 +
+降低对比度	Contrast −	コントラスト −	대비 −
+提高对比度	Contrast +	コントラスト +	대비 +
+降低饱和度	Saturation −	彩度 −	채도 −
+提高饱和度	Saturation +	彩度 +	채도 +
+减小色相	Hue −	色相 −	색조 −
+增大色相	Hue +	色相 +	색조 +
+已交换快捷键	Shortcuts swapped	キーを交換しました	단축키 교환됨

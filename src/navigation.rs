@@ -27,7 +27,7 @@ struct Transport {
 impl Press {
     pub(super) fn matches(self, key: usize) -> bool {
         // Num Lock can change the virtual key between down and up.
-        matches!((self.key, key), (37 | 100, 37 | 100) | (39 | 102, 39 | 102))
+        self.key == key || matches!((self.key, key), (37 | 100, 37 | 100) | (39 | 102, 39 | 102))
     }
 }
 

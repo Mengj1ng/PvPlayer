@@ -72,7 +72,7 @@ settings! {
     click,1,"单击画面播放或暂停","关闭后仍可使用空格键",&[],1;
     double,1,"双击画面切换全屏","间隔上限 280 ms，也可用 Enter",&[],1;
     wheel,1,"鼠标滚轮","时间线上逐帧定位，画面上按 Ctrl 滚动缩放",&["音量","跳转","关闭"],0;
-    jump,1,"方向键跳转","左右键或小键盘 4 / 6，短按跳转，长按 3× 快退或快进",&["1 秒","5 秒","10 秒","30 秒"],1;
+    jump,1,"方向键跳转","左右键或小键盘 4 / 6，短按跳转，长按 3× 快退或快进",&["1 秒","5 秒","10 秒","30 秒"],0;
     next,2,"自动连续播放","当前文件结束后播放列表下一项",&[],1;
     pause,2,"打开文件后暂停","停在第一帧，方便核对素材",&[],0;
     repeat,2,"单个文件循环","优先于自动连续播放",&[],0;
@@ -199,7 +199,7 @@ settings! {
     thumb_delay,3,"预览延时","拖动时不等待",&["立即","120 ms","250 ms"],0;
     warm,0,"关闭窗口后","驻留时从托盘可完全退出",&["直接退出","保留 5 分钟","常驻托盘"],1;
     autorun,0,"登录时在后台启动","只在当前用户登录时生效",&[],0;
-    remember_layout,0,"记住工作区","恢复窗口位置及监看、响度面板",&[],1;
+    remember_layout,0,"记住工作区","恢复上次窗口大小、位置和监看面板",&[],1;
     resume_file,2,"记住播放位置","仅在本机保存最近文件的进度",&[],0;
     follow_file,10,"跟随重新渲染","检测到当前素材更新时恢复到同一位置",&[],0;
     esc_behavior,1,"Esc 键行为","先退出全屏，窗口模式默认关闭播放器",&["智能关闭","关闭窗口","关闭媒体","最小化","仅返回"],0;
@@ -208,8 +208,25 @@ settings! {
     quick_mp4,3,"快速拖动预览","支持 MP4、MOV 及部分 MKV、TS，松手回原片",&[],1;
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Prefs([usize; FIELDS.len()], u64, [u8; 12], i32, equalizer::Curve);
-const KEYS: [(&str, u8); 12] = [
+pub struct Prefs(
+    [usize; FIELDS.len()],
+    u64,
+    [u16; KEYS.len()],
+    i32,
+    equalizer::Curve,
+);
+const CTRL: u16 = 256;
+const SHIFT: u16 = 512;
+const ALT: u16 = 1024;
+fn chord(k: usize, ctrl: bool, shift: bool, alt: bool) -> u16 {
+    (k as u16 & 255)
+        | (CTRL * u16::from(ctrl))
+        | (SHIFT * u16::from(shift))
+        | (ALT * u16::from(alt))
+}
+// Append only. The first twelve positions also decode the old settings file.
+// Each canonical chord maps to the existing, context-sensitive player action.
+const KEYS: &[(&str, u16)] = &[
     ("播放或暂停", 32),
     ("上一帧", 68),
     ("下一帧", 70),
@@ -222,13 +239,161 @@ const KEYS: [(&str, u8); 12] = [
     ("字幕", 76),
     ("播放列表", 117),
     ("选项", 116),
+    ("后退 · 长按 3× 快退", 37),
+    ("前进 · 长按 3× 快进", 39),
+    ("小键盘后退 · 长按 3×", 100),
+    ("小键盘前进 · 长按 3×", 102),
+    ("增大音量 / 上一张图片", 38),
+    ("减小音量 / 下一张图片", 40),
+    ("上一个文件", 33),
+    ("下一个文件", 34),
+    ("打开文件", 114),
+    ("打开文件夹", 113),
+    ("停止播放", 115),
+    ("切换全屏", 13),
+    ("播放信息", 9),
+    ("播放列表搜索", CTRL | 70),
+    ("播放速度降低", 88),
+    ("播放速度提高", 67),
+    ("恢复 / 切换速度", 90),
+    ("循环模式", SHIFT | 82),
+    ("循环菜单", 66),
+    ("书签", 72),
+    ("设置循环起点", 219),
+    ("设置循环终点", 221),
+    ("区间循环", 220),
+    ("跳到开头", 8),
+    ("跳到中间", CTRL | 8),
+    ("跳到片尾前 30 秒", SHIFT | 8),
+    ("后退 30 秒", CTRL | 37),
+    ("前进 30 秒", CTRL | 39),
+    ("后退 1 分钟", SHIFT | 37),
+    ("前进 1 分钟", SHIFT | 39),
+    ("后退 5 分钟", CTRL | ALT | 37),
+    ("前进 5 分钟", CTRL | ALT | 39),
+    ("上一个关键帧", CTRL | SHIFT | 37),
+    ("下一个关键帧", CTRL | SHIFT | 39),
+    ("切换时间码", SHIFT | 84),
+    ("切换无边框", CTRL | 66),
+    ("窗口置顶", CTRL | 84),
+    ("恢复画面缩放", CTRL | 48),
+    ("旋转画面", ALT | 75),
+    ("窗口 50%", 49),
+    ("窗口 100%", 50),
+    ("窗口 150%", 51),
+    ("窗口 200%", 52),
+    ("最大化 / 还原", 53),
+    ("控制面板", 118),
+    ("右键菜单", SHIFT | 121),
+    ("音频波形", SHIFT | 87),
+    ("响度与频谱", SHIFT | 77),
+    ("独立色彩监看", SHIFT | 120),
+    ("色彩管理", SHIFT | 72),
+    ("监看 LUT", SHIFT | 85),
+    ("镜头色带", SHIFT | 75),
+    ("切换透明背景", SHIFT | 71),
+    ("仅显示 Alpha", SHIFT | 65),
+    ("上一 EXR 图层", SHIFT | 33),
+    ("下一 EXR 图层", SHIFT | 34),
+    ("批注面板", CTRL | 78),
+    ("标记区间", SHIFT | 78),
+    ("保存批注", CTRL | 83),
+    ("撤销批注", CTRL | 90),
+    ("恢复批注", CTRL | SHIFT | 90),
+    ("上条批注 / 质检结果", CTRL | 38),
+    ("下条批注 / 质检结果", CTRL | 40),
+    ("素材质检", SHIFT | 119),
+    ("打开对比视频", SHIFT | 66),
+    ("瞬切 A / B", SHIFT | 86),
+    ("上一个版本 B", CTRL | 33),
+    ("下一个版本 B", CTRL | 34),
+    ("截图菜单", 75),
+    ("保存截图", CTRL | 69),
+    ("复制画面", CTRL | SHIFT | 67),
+    ("字幕设置", 83),
+    ("显示或隐藏字幕", ALT | 72),
+    ("上一句字幕", 36),
+    ("下一句字幕", 35),
+    ("字幕延后", 188),
+    ("字幕提前", 190),
+    ("恢复字幕同步", 191),
+    ("切换音轨", ALT | 65),
+    ("切换视频轨", ALT | 86),
+    ("切换字幕轨", ALT | 76),
+    ("视频菜单", 86),
+    ("切换反交错", CTRL | 73),
+    ("重置画面调节", 81),
+    ("降低亮度", 87),
+    ("提高亮度", 69),
+    ("降低对比度", 82),
+    ("提高对比度", 84),
+    ("降低饱和度", 89),
+    ("提高饱和度", 85),
+    ("减小色相", 73),
+    ("增大色相", 79),
+    ("导出显示画面", CTRL | ALT | 69),
+    ("复制当前文件", CTRL | 67),
+    ("复制完整路径", CTRL | ALT | 67),
+    ("重新打开 / 恢复批注", CTRL | 89),
+    ("打开文件 · 备用", CTRL | 79),
+    ("全屏 · 备用", ALT | 13),
+    ("透明背景 · 棋盘", ALT | 49),
+    ("透明背景 · 黑", ALT | 50),
+    ("透明背景 · 白", ALT | 51),
+    ("透明背景 · 绿", ALT | 52),
 ];
-fn keyname(k: u8) -> String {
-    match k {
-        32 => "Space".into(),
-        112..=123 => format!("F{}", k - 111),
-        _ => char::from(k).into(),
+fn bindable(k: u16) -> bool {
+    k < 2048
+        && ![ALT | 115, ALT | 9, ALT | 32, CTRL | 27].contains(&k)
+        && matches!(k&255,8|9|13|32..=40|45|48..=57|65..=90|96..=107|109..=123|186..=192|219..=222)
+}
+fn keyname(k: u16) -> String {
+    if k == 0 {
+        return "未设置".into();
     }
+    let mut name = String::new();
+    for (mask, prefix) in [(CTRL, "Ctrl+"), (SHIFT, "Shift+"), (ALT, "Alt+")] {
+        if k & mask != 0 {
+            name.push_str(prefix);
+        }
+    }
+    let vk = (k & 255) as u8;
+    let label = match vk {
+        8 => "Backspace",
+        9 => "Tab",
+        13 => "Enter",
+        32 => "Space",
+        33 => "PgUp",
+        34 => "PgDn",
+        35 => "End",
+        36 => "Home",
+        37 => "←",
+        38 => "↑",
+        39 => "→",
+        40 => "↓",
+        45 => "Insert",
+        96..=105 => return format!("{name}Num {}", vk - 96),
+        106 => "Num *",
+        107 => "Num +",
+        109 => "Num -",
+        110 => "Num .",
+        111 => "Num /",
+        112..=123 => return format!("{name}F{}", vk - 111),
+        186 => ";",
+        187 => "=",
+        188 => ",",
+        189 => "-",
+        190 => ".",
+        191 => "/",
+        192 => "\x60",
+        219 => "[",
+        220 => "\\",
+        221 => "]",
+        222 => "'",
+        _ => return format!("{name}{}", char::from(vk)),
+    };
+    name.push_str(label);
+    name
 }
 thread_local! {static OUTPUTS:RefCell<Vec<(String,String)>>=const{RefCell::new(Vec::new())};static ACTUAL:RefCell<String>=const{RefCell::new(String::new())};}
 fn device_id(name: &str) -> u64 {
@@ -294,7 +459,7 @@ impl Default for Prefs {
         Self(
             std::array::from_fn(|i| FIELDS[i].default),
             0,
-            KEYS.map(|(_, v)| v),
+            std::array::from_fn(|i| KEYS[i].1),
             0,
             Default::default(),
         )
@@ -312,14 +477,48 @@ impl std::ops::IndexMut<Key> for Prefs {
     }
 }
 impl Prefs {
-    pub fn remap(self, key: usize) -> usize {
-        if let Some(k) = self.2.iter().position(|v| *v as usize == key) {
-            KEYS[k].1 as usize
-        } else if KEYS.iter().any(|(_, v)| *v as usize == key) {
+    pub(super) fn resolve(
+        &self,
+        key: usize,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+    ) -> (usize, bool, bool, bool) {
+        let input = chord(key, ctrl, shift, alt);
+        let code = if input != 0
+            && let Some(i) = self.2.iter().position(|&v| v == input)
+        {
+            KEYS[i].1
+        } else if KEYS.iter().any(|&(_, v)| v == input) {
             0
         } else {
-            key
-        }
+            input
+        };
+        (
+            (code & 255) as usize,
+            code & CTRL != 0,
+            code & SHIFT != 0,
+            code & ALT != 0,
+        )
+    }
+    pub(super) fn custom_alt(&self, k: usize, ctrl: bool, shift: bool) -> bool {
+        self.2.contains(&chord(k, ctrl, shift, true))
+    }
+    pub(super) fn changed_keys(&self) -> Vec<(String, String)> {
+        KEYS.iter()
+            .zip(self.2)
+            .filter(|((_, old), new)| old != new)
+            .map(|((_, old), new)| {
+                (
+                    keyname(*old),
+                    if new == 0 {
+                        String::new()
+                    } else {
+                        keyname(new)
+                    },
+                )
+            })
+            .collect()
     }
     pub fn sync(self) -> f64 {
         [-0.1, -0.05, 0., 0.05, 0.1][self[delay]] + self.3 as f64 / 1000.
@@ -469,20 +668,27 @@ impl Prefs {
         let mut cfg = Self::parse(&data);
         // Older builds wrote 24 fps even when only unrelated settings changed.
         // The marker protects an explicit selection of 24 fps in newer builds.
-        if crate::sequence::RATES[cfg[img_rate]] == 24.
-            && !data.lines().any(|s| s.starts_with("img_rate_schema="))
-        {
-            cfg[img_rate] = crate::sequence::DEFAULT_RATE;
+        let rate = crate::sequence::RATES[cfg[img_rate]] == 24.
+            && !data.lines().any(|s| s.starts_with("img_rate_schema="));
+        let step = cfg[jump] == 1 && !data.lines().any(|s| s.starts_with("jump_schema="));
+        if rate || step {
             let nl = if data.contains("\r\n") { "\r\n" } else { "\n" };
-            let mut updated = String::with_capacity(data.len() + 32);
+            let mut updated = String::with_capacity(data.len() + 64);
             for line in data.lines() {
-                if !line.starts_with("img_rate=") {
-                    updated.push_str(line);
-                    updated.push_str(nl);
+                if (rate && line.starts_with("img_rate=")) || (step && line.starts_with("jump=")) {
+                    continue;
                 }
+                updated.push_str(line);
+                updated.push_str(nl);
             }
-            updated.push_str(&format!("img_rate={}{nl}{RATE_SCHEMA}{nl}", cfg[img_rate]));
-            // Keep playback working on read-only portable media.
+            if rate {
+                cfg[img_rate] = crate::sequence::DEFAULT_RATE;
+                updated.push_str(&format!("img_rate={}{nl}{RATE_SCHEMA}{nl}", cfg[img_rate]));
+            }
+            if step {
+                cfg[jump] = 0;
+                updated.push_str(&format!("jump=0{nl}jump_schema=2{nl}"));
+            }
             let _ = notes::atomic_file(path, |f| f.write_all(updated.as_bytes()));
         }
         Ok(cfg)
@@ -497,15 +703,23 @@ impl Prefs {
             if let Some(s) = line.strip_prefix("sync_ms=") {
                 value.3 = s.parse::<i32>().unwrap_or(0).clamp(-5000, 5000);
             }
-            if let Some(s) = line.strip_prefix("bindings=") {
-                let b: Vec<_> = s.split(',').filter_map(|v| v.parse::<u8>().ok()).collect();
-                if b.len() == 12
-                    && b.iter()
-                        .enumerate()
-                        .all(|(i, k)| matches!(*k,32|65..=90|112..=123) && !b[..i].contains(k))
-                {
-                    value.2.copy_from_slice(&b);
+            if let Some(s) = line.strip_prefix("bindings=")
+                && let Ok(b) = s
+                    .split(',')
+                    .map(str::parse::<u16>)
+                    .collect::<Result<Vec<_>, _>>()
+                && (12..=KEYS.len()).contains(&b.len())
+                && b.iter()
+                    .enumerate()
+                    .all(|(i, &k)| k == 0 || bindable(k) && !b[..i].contains(&k))
+            {
+                // Give existing custom assignments priority over new defaults.
+                for k in &mut value.2[b.len()..] {
+                    if b.contains(k) {
+                        *k = 0;
+                    }
                 }
+                value.2[..b.len()].copy_from_slice(&b);
             }
             if let Some((key, v)) = line.split_once('=')
                 && let Some(i) = FIELDS.iter().position(|f| f.key == key)
@@ -524,12 +738,12 @@ impl Prefs {
             .map(|(f, v)| format!("{}={v}\n", f.key))
             .collect();
         out.push_str(&format!(
-            "{RATE_SCHEMA}\ndevice_id={}\nsync_ms={}\nbindings={}\n",
+            "{RATE_SCHEMA}\njump_schema=2\ndevice_id={}\nsync_ms={}\nbindings={}\n",
             self.1,
             self.3,
             self.2
                 .iter()
-                .map(u8::to_string)
+                .map(u16::to_string)
                 .collect::<Vec<_>>()
                 .join(",")
         ));
@@ -982,6 +1196,33 @@ impl Editor {
             (MIN_WIDTH, MIN_HEIGHT)
         }
     }
+    fn visible_keys(&self) -> Vec<usize> {
+        let q = self.query.trim().to_lowercase();
+        if q.is_empty() {
+            return if self.page == 8 {
+                (0..KEYS.len()).collect()
+            } else {
+                Vec::new()
+            };
+        }
+        KEYS.iter()
+            .enumerate()
+            .filter_map(|(i, &(name, _))| {
+                [name, PAGES[8].0]
+                    .iter()
+                    .any(|s| {
+                        s.to_lowercase().contains(&q) || locale::tr(s).to_lowercase().contains(&q)
+                    })
+                    .then_some(i)
+                    .or_else(|| {
+                        keyname(self.draft.2[i])
+                            .to_lowercase()
+                            .contains(&q)
+                            .then_some(i)
+                    })
+            })
+            .collect()
+    }
     fn visible(&self) -> Vec<usize> {
         let q = self.query.to_lowercase();
         let mut list = FIELDS
@@ -1072,6 +1313,7 @@ impl Editor {
             Hit::CloseList => {}
             Hit::Bind(i) => {
                 self.record = Some(i);
+                self.message = "Delete 清除 · Esc 取消".into();
                 self.binding = Some(i);
                 self.focus = None;
             }
@@ -1262,6 +1504,9 @@ impl Editor {
         close
     }
     fn shortcut(&mut self, k: usize, ctrl: bool, shift: bool) -> bool {
+        if self.record.is_some() {
+            return self.key(chord(k, ctrl, shift, false) as usize);
+        }
         if self.page != ABOUT && self.record.is_none() {
             if ctrl && k == 70 {
                 self.select(Hit::Search);
@@ -1280,15 +1525,16 @@ impl Editor {
     }
     fn navigate(&mut self, direction: i32, tab: bool) {
         let rows = self.visible();
-        let bindings = if self.page == 8 && self.query.is_empty() {
-            KEYS.len()
-        } else {
-            0
-        };
-        let count = rows.len() + bindings;
+        let bindings = self.visible_keys();
+        let count = rows.len() + bindings.len();
         let at = self
             .binding
-            .map(|i| rows.len() + i)
+            .and_then(|i| {
+                bindings
+                    .iter()
+                    .position(|&b| b == i)
+                    .map(|j| rows.len() + j)
+            })
             .or_else(|| self.focus.and_then(|f| rows.iter().position(|&i| i == f)));
         if at.is_none() && !tab && self.query.is_empty() {
             let page = (self.page as i32 + direction).rem_euclid(PAGES.len() as i32);
@@ -1310,7 +1556,7 @@ impl Editor {
             (index * self.row(), self.row())
         } else {
             let i = index as usize - rows.len();
-            self.binding = Some(i);
+            self.binding = Some(bindings[i]);
             (rows.len() as i32 * self.row() + i as i32 * 40, 40)
         };
         self.target = self
@@ -1342,16 +1588,25 @@ impl Editor {
             return false;
         }
         if let Some(i) = self.record {
-            if matches!(k, 16..=18) {
+            if matches!(k & 255, 16..=18 | 160..=165) {
                 return false;
             }
+            self.message.clear();
             self.record = None;
-            if matches!(k,32|65..=90|112..=123) {
+            if k == 46 {
+                self.draft.2[i] = 0;
+            } else if bindable(k as u16) {
                 if let Some(j) = self.draft.2.iter().position(|v| *v as usize == k) {
                     self.draft.2.swap(i, j);
+                    if i != j {
+                        self.message =
+                            format!("{} · {}", locale::tr("已交换快捷键"), locale::tr(KEYS[j].0));
+                    }
                 } else {
-                    self.draft.2[i] = k as u8;
+                    self.draft.2[i] = k as u16;
                 }
+            } else if k != 27 {
+                self.message = "该按键不可用".into();
             }
             return false;
         }
@@ -1715,12 +1970,10 @@ impl Editor {
         let top = TOP;
         let bottom = h - FOOT;
         let rows = self.visible();
-        let keys = self.page == 8 && self.query.is_empty();
+        let keys = self.visible_keys();
         let height = self.row();
-        self.max = (rows.len() as i32 * height + if keys { KEYS.len() as i32 * 40 } else { 0 }
-            - (bottom - top)
-            + 8)
-        .max(0);
+        self.max =
+            (rows.len() as i32 * height + keys.len() as i32 * 40 - (bottom - top) + 8).max(0);
         self.target = self.target.clamp(0., self.max as f32);
         let dt = self.last.elapsed().as_secs_f32().clamp(0.001, 0.045);
         self.last = Instant::now();
@@ -1815,7 +2068,7 @@ impl Editor {
         c.round(pane, 12, c.p.layer);
         let page_start = self.hits.len();
         let inside = pane.hit(self.mouse) && self.expanded.is_none();
-        let no_matches = !self.query.is_empty() && rows.is_empty();
+        let no_matches = !self.query.is_empty() && rows.is_empty() && keys.is_empty();
         for (n, i) in rows.into_iter().enumerate() {
             let field = &FIELDS[i];
             let sz = field.options.len();
@@ -2016,23 +2269,22 @@ impl Editor {
             }
             y += height;
         }
-        if keys {
-            for (i, (name, _)) in KEYS.iter().enumerate() {
-                if y + 20 >= top && y + 20 < bottom {
-                    c.text(R(x + 16, y, width - 174, 40), name, 14, c.p.ink, false);
-                    self.action_btn(
-                        c,
-                        R(x + width - 144, y + 4, 128, 31),
-                        &if self.record == Some(i) {
-                            "按下新键…".into()
-                        } else {
-                            keyname(self.draft.2[i])
-                        },
-                        Hit::Bind(i),
-                    );
-                }
-                y += 40;
+        for i in keys {
+            let name = KEYS[i].0;
+            if y + 20 >= top && y + 20 < bottom {
+                c.text(R(x + 16, y, width - 210, 40), name, 14, c.p.ink, false);
+                self.action_btn(
+                    c,
+                    R(x + width - 180, y + 4, 164, 31),
+                    &if self.record == Some(i) {
+                        "按下新键…".into()
+                    } else {
+                        keyname(self.draft.2[i])
+                    },
+                    Hit::Bind(i),
+                );
             }
+            y += 40;
         }
         // The header and footer cover partially scrolled rows. Their blank
         // space must never trigger a switch or a binding beneath them.
@@ -2433,6 +2685,19 @@ unsafe extern "system" fn dialog(win: HWND, msg: u32, w: usize, l: isize) -> isi
                         e.mouse = (-1, -1);
                     }
                 }
+                WM_SYSKEYDOWN | WM_KEYDOWN
+                    if e.record.is_some() && !(msg == WM_SYSKEYDOWN && w == 115) =>
+                {
+                    if l & (1 << 30) != 0 {
+                        return Some(0);
+                    }
+                    close = e.key(chord(
+                        w,
+                        GetKeyState(17) < 0,
+                        GetKeyState(16) < 0,
+                        GetKeyState(18) < 0,
+                    ) as usize);
+                }
                 WM_KEYDOWN => {
                     if matches!(w, 13 | 32) && l & (1 << 30) != 0 {
                         return Some(0);
@@ -2694,6 +2959,61 @@ mod tests {
         assert!(e.key(27));
     }
     #[test]
+    fn jump_settings_migrate_the_old_default_once() {
+        assert_eq!(Prefs::default().step(), 1.);
+        let file = std::env::temp_dir().join(format!("pv-jump-{}.ini", std::process::id()));
+        for (i, sec) in [1., 1., 10., 30.].into_iter().enumerate() {
+            std::fs::write(&file, format!("jump={i}\r\nuser_value=untouched\r\n")).unwrap();
+            let mut cfg = Prefs::read_from(&file).unwrap();
+            assert_eq!(cfg.step(), sec);
+            assert!(
+                std::fs::read_to_string(&file)
+                    .unwrap()
+                    .contains("user_value=untouched\r\n")
+            );
+            cfg[jump] = 1;
+            cfg.save_to(&file).unwrap();
+            assert_eq!(Prefs::read_from(&file).unwrap().step(), 5.);
+        }
+        std::fs::remove_file(file).unwrap();
+    }
+    #[test]
+    fn bindings_are_unique_searchable_and_compatible() {
+        let cfg = Prefs::default();
+        for (i, &(name, k)) in KEYS.iter().enumerate() {
+            assert!(bindable(k) && !cfg.2[..i].contains(&k), "{name} {k}");
+            let parts = (
+                (k & 255) as usize,
+                k & CTRL != 0,
+                k & SHIFT != 0,
+                k & ALT != 0,
+            );
+            assert_eq!(cfg.resolve(parts.0, parts.1, parts.2, parts.3), parts);
+        }
+        let old = Prefs::parse("bindings=88,68,70,77,71,119,120,78,65,76,117,116\n");
+        assert_eq!(old.resolve(88, false, false, false).0, 32);
+        assert_eq!(old.2.iter().filter(|&&k| k == 0).count(), 1);
+        assert_eq!(Prefs::parse(&old.encode()), old);
+        let mut e = Editor::new(cfg, 8, 1.);
+        e.query = "小键盘前进".into();
+        assert_eq!(e.visible_keys(), [15]);
+        e.select(Hit::Bind(15));
+        e.shortcut(80, true, true);
+        assert_eq!(
+            e.draft.resolve(80, true, true, false),
+            (102, false, false, false)
+        );
+        assert_eq!(e.draft.resolve(102, false, false, false).0, 0);
+        e.query = "ctrl+shift+p".into();
+        assert_eq!(e.visible_keys(), [15]);
+        assert_eq!(Prefs::parse(&e.draft.encode()), e.draft);
+        e.select(Hit::Bind(15));
+        e.key(46);
+        assert_eq!(e.draft.2[15], 0);
+        e.select(Hit::Reset);
+        assert_eq!(e.draft.2, cfg.2);
+    }
+    #[test]
     fn binding_rows_are_reachable_in_both_directions() {
         let mut e = Editor::new(Prefs::default(), 8, 1.);
         e.h = MIN_HEIGHT;
@@ -2712,8 +3032,8 @@ mod tests {
         assert_eq!(e.binding, Some(0));
         e.key(32);
         e.key(68);
-        assert_eq!(e.draft.remap(68), 32);
-        assert_eq!(e.draft.remap(32), 68);
+        assert_eq!(e.draft.resolve(68, false, false, false).0, 32);
+        assert_eq!(e.draft.resolve(32, false, false, false).0, 68);
         assert_eq!(e.applied, Prefs::default());
     }
     #[test]

@@ -166,7 +166,42 @@ fn scalar_half(src: &[u8], dst: &mut [u8]) {
         *target = f16::from_le_bytes(*sample).to_f32().to_le_bytes();
     }
 }
-fn decode(file: &Path, pass: &Pass) -> io::Result<Vec<u8>> {
+// Interpolate invalid spans before resampling or converting to half floats.
+// One-row GPU neighbours cannot bridge multi-row gaps. Never treat zero as
+// missing, and keep the inspector's original f32 samples intact.
+fn repair_depth(data: &mut [u8], width: usize) {
+    let samples = data.as_chunks_mut::<4>().0;
+    for i in 0..samples.len() {
+        let value = f32::from_le_bytes(samples[i]);
+        if value.is_finite() {
+            continue;
+        }
+        // Positive infinity is a conventional far-plane / background value.
+        // Do not extend a foreground object's depth into that background.
+        if value == f32::INFINITY {
+            samples[i] = 65504f32.to_le_bytes();
+            continue;
+        }
+        let mut end = i + width;
+        while end < samples.len() && !f32::from_le_bytes(samples[end]).is_finite() {
+            if f32::from_le_bytes(samples[end]) == f32::INFINITY {
+                samples[end] = 65504f32.to_le_bytes();
+                break;
+            }
+            end += width;
+        }
+        let before = i.checked_sub(width).map(|j| f32::from_le_bytes(samples[j]));
+        let after = samples.get(end).copied().map(f32::from_le_bytes);
+        let a = before.or(after).unwrap_or(65504.) as f64;
+        let b = after.unwrap_or(a as f32) as f64;
+        for j in (i..end).step_by(width) {
+            let t = (j + width - i) as f64 / (end + width - i) as f64;
+            samples[j] = ((a + (b - a) * t) as f32).to_le_bytes();
+        }
+    }
+}
+
+fn decode(file: &Path, pass: &Pass, display: bool) -> io::Result<Vec<u8>> {
     let reader =
         exr::block::read(BufReader::new(File::open(file)?), false).map_err(io::Error::other)?;
     let h = reader
@@ -223,6 +258,9 @@ fn decode(file: &Path, pass: &Pass) -> io::Result<Vec<u8>> {
         })
         .map_err(io::Error::other)?;
     if pass.channels[0] == pass.channels[1] {
+        if display {
+            repair_depth(&mut result[..pixels * 4], pass.size.x());
+        }
         result.copy_within(..pixels * 4, pixels * 4);
         result.copy_within(..pixels * 4, pixels * 8);
         done += pixels * 2;
@@ -419,7 +457,7 @@ impl Frames {
         {
             Arc::new(bytes)
         } else {
-            let data = Arc::new(decode(&self.files[n], &self.pass).inspect_err(|e| {
+            let data = Arc::new(decode(&self.files[n], &self.pass, true).inspect_err(|e| {
                 *self.error.lock().unwrap() = Some(format!("EXR 第 {} 帧 · {e}", n + 1));
             })?);
             if let Some(s) = &self.spill {
@@ -504,7 +542,7 @@ impl FloatFrame {
         Some(Self {
             width: pass.size.x(),
             height: pass.size.y(),
-            data: decode(file, pass).ok()?,
+            data: decode(file, pass, false).ok()?,
         })
     }
     pub fn rgba(&self, x: usize, y: usize) -> [f32; 4] {
@@ -560,7 +598,11 @@ impl Layers {
             return Err("EXR 缺少图像头".into());
         };
         let color = crate::exr_color::Source::header(h);
+        let scalar_piz = h.compression == exr::prelude::Compression::PIZ
+            && h.channels.list.len() == 1
+            && h.channels.list[0].sample_type == SampleType::F32;
         if meta.headers.len() == 1
+            && !scalar_piz
             && !h.deep
             && !matches!(
                 h.compression,
@@ -709,6 +751,31 @@ mod tests {
             std::process::id(),
             std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
         ))
+    }
+    #[test]
+    fn depth_reconstruction_preserves_valid_values_and_column_boundaries() {
+        let nan = f32::NAN;
+        let source = [
+            nan, 0., nan, 1., nan, nan, nan, nan, nan, 3., 6., nan, nan, 65536., nan,
+        ];
+        let mut bytes = source
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect::<Vec<_>>();
+        repair_depth(&mut bytes, 3);
+        let restored = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(f32::from_le_bytes)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            restored,
+            [
+                1., 0., 65504., 1., 2., 65504., 2., 4., 65504., 3., 6., 65504., 3., 65536., 65504.
+            ]
+        );
     }
     #[test]
     fn color_pass_keeps_sibling_depth_and_ids_and_isolated_planes() {
@@ -895,7 +962,7 @@ mod tests {
             .unwrap();
         let list = passes(&MetaData::read_from_file(&path, false).unwrap().headers);
         assert_eq!(list[0].name, "Combined");
-        let data = decode(&path, &list[0]).unwrap();
+        let data = decode(&path, &list[0], false).unwrap();
         let raw = FloatFrame::read(&path, Some(&list[0])).unwrap();
         assert_eq!(raw.rgba(7, 9), [2.25, 0.25, -0.5, 0.5]);
         for (plane, sample) in [0.25f32, -0.5, 2.25, 0.5].iter().enumerate() {

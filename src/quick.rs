@@ -599,7 +599,15 @@ impl Quick {
             plan.range((at + f64::from(self.direction) * (40. / plan.fps).min(0.9)).max(0.));
         self.load_page(path, plan, dual, range);
     }
-    fn fill_keys(&mut self, path: &Path, plan: Plan, at: f64, paused: bool, ready: bool) {
+    fn fill_keys(
+        &mut self,
+        path: &Path,
+        plan: Plan,
+        at: f64,
+        step: f64,
+        paused: bool,
+        ready: bool,
+    ) {
         // Warm once at open and briefly anticipate adjacent taps after use.
         // Drop a stale in-progress page on a large jump, not on every tick.
         if let Some(b) = &self.buffer {
@@ -607,8 +615,8 @@ impl Quick {
             if self.worker.as_ref().is_some_and(|w| !w.is_finished()) {
                 if self.prime
                     && ready
-                    && ((at + 5.) * plan.fps < b.start as f64
-                        || (at - 5.) * plan.fps > (b.start + b.slots.len()) as f64)
+                    && ((at + step) * plan.fps < b.start as f64
+                        || (at - step) * plan.fps > (b.start + b.slots.len()) as f64)
                 {
                     b.stop.store(true, Ordering::Release);
                 }
@@ -628,7 +636,7 @@ impl Quick {
         if self.buffer.is_some()
             && !(paused && self.at(at).is_none()
                 || requested
-                    && [at - 5., at + 5.].into_iter().any(|t| {
+                    && [at - step, at + step].into_iter().any(|t| {
                         t >= 0. && t * plan.fps < plan.frames as f64 && self.at(t).is_none()
                     }))
         {
@@ -909,6 +917,7 @@ impl Session {
                 path,
                 plan,
                 focus,
+                c.step(),
                 st.pause,
                 (ready || jump.is_some()) && !hold && !dragging,
             );

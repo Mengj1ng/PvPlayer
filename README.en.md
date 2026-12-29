@@ -61,12 +61,12 @@
 [User guide (Chinese)](docs/guide.md) · [Build instructions (Chinese)](docs/DEV.md) · [AGPL-3.0-or-later](notices/Argus-AGPL-3.0.txt) · [Third-party notices](THIRD_PARTY.md)
 
 <details>
-<summary><strong>What's new in v2.1.5</strong></summary>
+<summary><strong>What's new in the v2.1.6 preview</strong></summary>
 
-- Tap an arrow key or numpad 4 / 6 to jump five seconds. Hold for 3× shuttle and release to return to your previous playback state.
-- On supported long 4K clips, previews scale with the window. Scrub through nearby keyframes and release on the requested frame.
-- Smoother transitions out of fast forward, between photos and into fullscreen.
+- Widescreen video stays centered in the visible area. Reopen the player at its previous window size.
+- Preview 32-bit PIZ depth passes without black bands from consecutive invalid samples.
+- Tap an arrow key or numpad 4 / 6 to jump one second. Hold for 3× shuttle. Search and remap 114 shortcuts.
 
-[Full release notes (Chinese)](docs/release-2.1.5.md) · [Changelog (Chinese)](CHANGELOG.md)
+[Changelog (Chinese)](CHANGELOG.md)
 
 </details>

@@ -454,48 +454,16 @@ impl App {
                 px(w).min(rect.right),
                 px(y + h).min(rect.bottom) - px(y),
             );
-            // A fixed video surface avoids a swapchain resize on every frame of the transition.
-            let overlay = self.v.panel == Panel::Queue
-                && self.compare.is_none()
-                && (self.panel_growth.is_none() || self.v.full || self.v.maximized);
-            let cover = self.v.deck > 0
-                && !self.v.still
-                && self.compare.is_none()
-                && !self.v.full
-                && !self.v.frameless
-                && (self.v.maximized || self.extension == 0);
+            // Centre on the visible video area. Only full-screen transient
+            // controls clip the stable swapchain, never a sidebar or waveform.
             let trims = if self.v.full {
                 (r.1, (rect.bottom - r.1 - r.3).max(0))
             } else {
                 (0, 0)
             };
-            let clip = if self.v.full {
-                (trims != (0, 0)).then_some((r.2, rect.bottom - trims.1, trims.0))
-            } else if overlay
-                || cover
-                || (self.v.frameless
-                    && self.compare.is_none()
-                    && self.v.panel == Panel::None
-                    && self.v.sample.is_none()
-                    && !self.v.hidden)
-            {
-                Some((r.2, r.3.max(1), 0))
-            } else {
-                None
-            };
+            let clip = (trims != (0, 0)).then_some((r.2, rect.bottom - trims.1, trims.0));
             let r = if self.v.full {
-                R(0, 0, if overlay { rect.right } else { r.2 }, rect.bottom)
-            } else if cover {
-                R(
-                    0,
-                    r.1,
-                    if overlay { rect.right } else { r.2 },
-                    r.3 + px(self.v.deck),
-                )
-            } else if overlay {
-                R(0, r.1, rect.right, r.3)
-            } else if clip.is_some() {
-                R(0, r.1, r.2, rect.bottom - r.1)
+                R(0, 0, r.2, rect.bottom)
             } else {
                 r
             };
@@ -1488,12 +1456,25 @@ impl App {
             let work = monitor(self.win).rcWork;
             let (dw, dh) = (work.right - work.left, work.bottom - work.top);
             let px = |n: i32| (n as f32 * self.v.scale).round() as i32;
-            let w = (self.session.st.w as i32 * percent / 100 + px(self.v.side()))
-                .max(px(640))
-                .min(dw);
-            let h = (self.session.st.h as i32 * percent / 100 + px(142))
-                .max(px(408))
-                .min(dh);
+            // Cap explicit source-pixel presets as a pair so a large master
+            // never opens an oversized or distorted floating window.
+            let side = px(self.v.side());
+            let chrome = (px(self.v.h) - px(self.v.viewport().3)).max(0);
+            let aspect = if self.session.st.aspect > 0. {
+                self.session.st.aspect
+            } else {
+                self.session.st.w as f64 / self.session.st.h.max(1) as f64
+            };
+            let (vw, vh) = if matches!(self.session.st.rotation, 90 | 270) {
+                (self.session.st.h as f64, self.session.st.h as f64 * aspect)
+            } else {
+                (self.session.st.h as f64 * aspect, self.session.st.h as f64)
+            };
+            let factor = (percent as f64 / 100.)
+                .min((dw * 9 / 10 - side).max(1) as f64 / vw)
+                .min((dh * 9 / 10 - chrome).max(1) as f64 / vh);
+            let w = ((vw * factor).round() as i32 + side).max(px(640)).min(dw);
+            let h = ((vh * factor).round() as i32 + chrome).max(px(408)).min(dh);
             SetWindowPos(
                 self.win,
                 null_mut(),
@@ -1505,7 +1486,13 @@ impl App {
             );
         }
     }
-    fn show_menu(&mut self, items: Vec<menu::Item>) {
+    fn show_menu(&mut self, mut items: Vec<menu::Item>) {
+        let changes = self.prefs.changed_keys();
+        if !changes.is_empty() {
+            for item in &mut items {
+                item.remap(&changes);
+            }
+        }
         self.hide_preview();
         self.popup = menu::Popup::open(self.win, items, self.v.motion);
         self.v.hover = None;
@@ -2333,11 +2320,7 @@ impl App {
     }
     fn shortcut(&mut self, key: usize, repeat: bool, ctrl: bool, shift: bool, alt: bool) {
         let physical = key;
-        let key = if !shift && !ctrl && !alt {
-            self.prefs.remap(key)
-        } else {
-            key
-        };
+        let (key, ctrl, shift, alt) = self.prefs.resolve(key, ctrl, shift, alt);
         if !ctrl
             && !shift
             && !alt
@@ -2971,10 +2954,27 @@ impl App {
                 }
                 WM_SYSKEYDOWN
                     if self.v.review.drag.is_none()
-                        && matches!(
+                        && (matches!(
                             w,
-                            49..=52 | 13 | 72 | 75 | 65 | 76 | 86 | 79 | 69 | 37 | 39 | 219 | 221
-                        ) =>
+                            49..=52
+                                | 13
+                                | 72
+                                | 75
+                                | 65
+                                | 76
+                                | 86
+                                | 79
+                                | 69
+                                | 37
+                                | 39
+                                | 121
+                                | 219
+                                | 221
+                        ) || self.prefs.custom_alt(
+                            w,
+                            GetKeyState(17) < 0,
+                            GetKeyState(16) < 0,
+                        )) =>
                 {
                     self.key(w, l & (1 << 30) != 0)
                 }
@@ -3474,7 +3474,7 @@ fn run(verify_startup: bool) -> Result<(), String> {
         a.v.launch();
         SetTimer(win, 1, 16, None);
         if background {
-            a.sleep_window();
+            a.start_resident();
         } else {
             a.restore_layout();
         }

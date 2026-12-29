@@ -1,6 +1,217 @@
 use super::*;
 
 #[test]
+#[ignore = "Win32, libmpv, 3840x1620 MP4 via PV_WIDE_TEST"]
+fn wide_window_layout() {
+    let Some(source) = std::env::var_os("PV_WIDE_TEST") else {
+        return;
+    };
+    hidden_control_probe(|app| unsafe {
+        app.apply_prefs(prefs::Prefs::default(), false);
+        app.session.pause_on_start = true;
+        app.session.open(vec![source.into()]);
+        wait_for(app, |a| {
+            a.session.ready && a.session.settled() && a.session.st.pause && a.session.st.aspect > 0.
+        });
+        assert_eq!((app.session.st.w, app.session.st.h), (3840, 1620));
+        let mut cases = 0;
+        for (w, h) in [(1100, 710), (971, 723), (1385, 603)] {
+            SetWindowPos(
+                app.win,
+                null_mut(),
+                22,
+                23,
+                w,
+                h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            for panel in [Panel::None, Panel::Queue, Panel::Notes] {
+                app.v.panel = panel;
+                for (full, frameless, deck) in [
+                    (false, false, 0),
+                    (false, false, 90),
+                    (false, true, 0),
+                    (true, false, 0),
+                ] {
+                    app.v.full = full;
+                    app.v.frameless = frameless;
+                    app.v.deck = deck;
+                    app.layout();
+                    let R(_, y, width, height) = app.v.picture();
+                    let px = |n: i32| (n as f32 * app.v.scale).round() as i32;
+                    let mut client = RECT::default();
+                    GetClientRect(app.win, &mut client);
+                    let (R(x0, y0, sw, sh), visible) = app.host.unwrap();
+                    assert!(visible);
+                    assert!((x0 * 2 + sw - px(width).min(client.right)).abs() <= 1);
+                    assert!((y0 * 2 + sh - px(y) - px(y + height).min(client.bottom)).abs() <= 1);
+                    assert!((sh * 3840 - sw * 1620).abs() <= 3840);
+                    cases += 1;
+                }
+            }
+        }
+        app.v.full = false;
+        app.v.frameless = false;
+        app.v.deck = 0;
+        app.v.panel = Panel::None;
+        app.layout();
+        let work = monitor(app.win).rcWork;
+        let (x, y) = (work.left + 10, work.top + 12);
+        let hwnd = app.win;
+        let rect = || {
+            let mut r = RECT::default();
+            GetWindowRect(hwnd, &mut r);
+            (r.left, r.top, r.right - r.left, r.bottom - r.top)
+        };
+        SetWindowPos(
+            app.win,
+            null_mut(),
+            x,
+            y,
+            820,
+            540,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        let normal = rect();
+        app.expand_panel(true);
+        let saved = app.layout_text().unwrap();
+        app.expand_panel(false);
+        app.fullscreen();
+        let full = app.layout_text().unwrap();
+        app.fullscreen();
+        for state in [saved, full] {
+            SetWindowPos(
+                app.win,
+                null_mut(),
+                x,
+                y,
+                721,
+                428,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            app.apply_saved_layout(&state);
+            assert_eq!(rect(), normal, "{state}");
+        }
+        app.apply_saved_layout("1 500000 600000 820 540\n");
+        let (left, top, w, h) = rect();
+        let area = monitor(app.win).rcWork;
+        assert!(
+            left >= area.left
+                && top >= area.top
+                && left + w <= area.right
+                && top + h <= area.bottom
+        );
+        app.resize_video(200);
+        let (_, _, w, h) = rect();
+        assert!(w < area.right - area.left && h < area.bottom - area.top);
+        eprintln!("3840x1620 {cases} layouts, restored {normal:?}, preset {w}x{h}");
+    });
+}
+
+#[test]
+#[ignore = "4K PIZ depth, libmpv and D3D11"]
+fn piz_depth_display() {
+    use exr::prelude::{
+        Compression, Encoding, Image, Layer, LayerAttributes, SpecificChannels, WritableImage,
+    };
+    let Some(root) = std::env::var_os("PV_PIZ_TEST") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    let w = 3840;
+    let sample = |x: usize, y: usize| -> f32 {
+        match (x / 480, y % 160) {
+            (1, 24..=31) => f32::INFINITY,
+            (2, 24..=31) => 1e30,
+            (3, 24..=31) => f32::NAN,
+            (4, 24..=31) => 0.,
+            (5, _) => 0.5,
+            (6, _) => 65536.,
+            (7, _) => f32::MAX,
+            _ => 0.18 + (y % 32) as f32 / 2048.,
+        }
+    };
+    hidden_control_probe(|app| {
+        app.apply_prefs(prefs::Prefs::default(), false);
+        let mut failures = vec![];
+        for (name, channel, tiled, h) in [
+            ("scan", "Y", false, 1620),
+            ("tile", "Y", true, 1620),
+            ("pass", "Depth.Z", false, 1620),
+            ("ztile", "Z", true, 1620),
+            ("uhd-scan", "Y", false, 2160),
+            ("uhd-tile", "Y", true, 2160),
+            ("uhd-pass", "Depth.Z", false, 2160),
+            ("uhd-ztile", "Z", true, 2160),
+        ] {
+            let file = root.join(format!("depth_{name}.exr"));
+            let mut encoding = if tiled {
+                Encoding::SMALL_FAST_LOSSLESS
+            } else {
+                Encoding::SMALL_LOSSLESS
+            };
+            encoding.compression = Compression::PIZ;
+            let plane = SpecificChannels::build()
+                .with_channel(channel)
+                .with_pixel_fn(|p| (sample(p.0, p.1),));
+            Image::from_layer(Layer::new(
+                (w, h),
+                LayerAttributes::default(),
+                encoding,
+                plane,
+            ))
+            .write()
+            .to_file(&file)
+            .unwrap();
+            let raw = layers::FloatFrame::read(&file, None).unwrap();
+            for y in 0..h {
+                for x in (0..w).step_by(23) {
+                    assert_eq!(
+                        raw.rgba(x, y)[0].to_bits(),
+                        sample(x, y).to_bits(),
+                        "{name} x={x} y={y}"
+                    );
+                }
+            }
+            drop(raw);
+            app.session.pause_on_start = true;
+            app.session.open(vec![file]);
+            wait_until(app, 12, |a| {
+                a.session.ready
+                    && a.session.st.pause
+                    && a.session.settled()
+                    && a.session.st.w == w as i64
+                    && a.session.st.h == h as i64
+            });
+            let start = Instant::now();
+            wait_for(app, |_| start.elapsed().as_millis() > 300);
+            let s = &mut app.session;
+            s.m.command(91, &["screenshot-raw", "window", "rgba"]);
+            let shot = inspect::Pixels::read(preview::wait(&mut s.m, true).unwrap()).unwrap();
+            let height = (shot.w * h / w).min(shot.h);
+            let top = (shot.h - height) / 2;
+            let dark: [usize; 8] = std::array::from_fn(|i| {
+                (top + 3..top + height - 3)
+                    .filter(|&y| shot.at((i * 2 + 1) * shot.w / 16, y)[0] < 48)
+                    .count()
+            });
+            eprintln!(
+                "PIZ {name} {} {}x{} dark rows {dark:?}",
+                s.st.pix, shot.w, shot.h
+            );
+            if dark
+                .iter()
+                .enumerate()
+                .any(|(i, &n)| if i == 4 { n == 0 } else { n > 0 })
+            {
+                failures.push(name);
+            }
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+    });
+}
+
+#[test]
 fn opening_animates_once_per_file_and_honors_reduced_motion() {
     let mut view = View {
         motion: true,
@@ -4421,7 +4632,9 @@ fn key_jump_latency() {
     let file =
         std::env::var_os("PV_KEY_FILE").unwrap_or_else(|| "samples/stress/scrub60.mp4".into());
     hidden_control_probe(|app| {
-        app.apply_prefs(prefs::Prefs::default(), false);
+        let mut cfg = prefs::Prefs::default();
+        cfg[prefs::jump] = 1;
+        app.apply_prefs(cfg, false);
         app.session.pause_on_start = true;
         app.session.m.set("mute", &Value::Flag(true));
         app.session.open(vec![file.into()]);
@@ -4603,7 +4816,9 @@ fn key_warm_preview_matches_exact_source() {
         return;
     };
     hidden_control_probe(|app| {
-        app.apply_prefs(prefs::Prefs::default(), false);
+        let mut cfg = prefs::Prefs::default();
+        cfg[prefs::jump] = 1;
+        app.apply_prefs(cfg, false);
         app.session.pause_on_start = true;
         app.session.m.set("mute", &Value::Flag(true));
         app.session.open(vec![file.into()]);
@@ -4703,7 +4918,9 @@ fn key_playing_five_seconds() {
     let file =
         std::env::var_os("PV_KEY_FILE").unwrap_or_else(|| "samples/stress/scrub60.mp4".into());
     hidden_control_probe(|app| {
-        app.apply_prefs(prefs::Prefs::default(), false);
+        let mut cfg = prefs::Prefs::default();
+        cfg[prefs::jump] = 1;
+        app.apply_prefs(cfg, false);
         app.session.m.set("mute", &Value::Flag(true));
         app.session.open(vec![file.into()]);
         wait_for(app, |a| {
@@ -4755,7 +4972,7 @@ fn key_transport() {
             app.event(WM_KEYUP, key, 0);
         }
         wait_for(app, |a| {
-            a.session.settled() && (a.session.st.pos - 5.).abs() < 0.03 && a.session.st.rate == 1.5
+            a.session.settled() && (a.session.st.pos - 1.).abs() < 0.03 && a.session.st.rate == 1.5
         });
         for (key, up) in [(102, 39), (37, 100)] {
             let t = app.session.st.pos;

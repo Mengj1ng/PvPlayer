@@ -61,12 +61,12 @@
 [使用手册](docs/guide.md) · [开发与构建](docs/DEV.md) · [AGPL-3.0-or-later](notices/Argus-AGPL-3.0.txt) · [第三方声明](THIRD_PARTY.md)
 
 <details>
-<summary><strong>v2.1.5 更新详情</strong></summary>
+<summary><strong>v2.1.6 预览版更新详情</strong></summary>
 
-- 左右键或小键盘 4 / 6，轻按跳 5 秒，按住 3 倍速查找。松开恢复之前的播放状态。
-- 部分 4K 长视频可按窗口大小预读清晰画面。快速来回拖动时先看附近的关键帧，松手定位到指定帧。
-- 改善快进松手的顿挫、翻图闪烁和全屏切换时的画面拉伸。
+- 宽画幅在可见区域居中，重新打开时恢复上次的普通窗口尺寸。
+- 预览 32 位 PIZ 深度通道时，修复连续无效值形成的黑条。
+- 左右键和小键盘 4 / 6 默认跳 1 秒，长按 3 倍速查找。114 项快捷键支持搜索与改键。
 
-[完整更新说明](docs/release-2.1.5.md) · [历次更新](CHANGELOG.md)
+[操作指南](docs/guide.md) · [历次更新](CHANGELOG.md)
 
 </details>
