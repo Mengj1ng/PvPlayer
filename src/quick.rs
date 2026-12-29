@@ -807,6 +807,7 @@ impl Session {
         let profile = c[prefs::workload];
         let file = self.queue.current().filter(|_| {
             enabled
+                && self.mov.is_none()
                 && profile != 2
                 && self.ready
                 && self.seq.is_none()

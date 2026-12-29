@@ -123,12 +123,31 @@ pub fn load_video(m: &Mpv, path: &Path, id: u64, software: bool) {
     load_with_readahead(m, path, id, software, None);
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct MovieBuffer {
+    pub packets_mib: u32,
+    pub frames: u32,
+    pub frames_mib: u32,
+    pub slices: bool,
+}
+
 pub fn load_with_readahead(
     m: &Mpv,
     path: &Path,
     id: u64,
     software: bool,
     disk_ahead: Option<(&str, bool)>,
+) {
+    load_buffered(m, path, id, software, disk_ahead, None)
+}
+
+pub fn load_buffered(
+    m: &Mpv,
+    path: &Path,
+    id: u64,
+    software: bool,
+    disk_ahead: Option<(&str, bool)>,
+    buffered: Option<MovieBuffer>,
 ) {
     // Explicit software decoding must retain program discovery and the
     // longer probe window. Keep all overrides local to this one file.
@@ -139,10 +158,36 @@ pub fn load_with_readahead(
         // another player, or the next file on a different volume.
         ahead = format!("demuxer-readahead-secs={seconds}");
         opts.push(ahead.as_str());
-        if hdd {
+        if hdd && buffered.is_none() {
             opts.extend([
                 "demuxer-hysteresis-secs=2",
                 "demuxer-hysteresis-bytes=33554432",
+            ]);
+        }
+    }
+    let (max, frame_count, frame_bytes);
+    if let Some(plan) = buffered {
+        // Refill continuously. Watermarks tuned for inter-frame clips can
+        // translate into less than one frame on a 4K alpha stream.
+        max = format!("demuxer-max-bytes={}MiB", plan.packets_mib);
+        opts.extend([max.as_str(), "stream-buffer-size=2MiB"]);
+        if plan.slices {
+            // Decode ProRes slices in parallel without first reading a
+            // whole thread pool's worth of compressed frames from disk.
+            opts.push("vd-lavc-o=thread_type=slice");
+        }
+        if plan.frames > 0 {
+            // Only CineForm. Keep the decoder queue bounded in both frames
+            // and bytes. Direct rendering can pin every queued frame on GPU.
+            frame_count = format!("vd-queue-max-samples={}", plan.frames);
+            frame_bytes = format!("vd-queue-max-bytes={}MiB", plan.frames_mib);
+            opts.extend([
+                "vd-lavc-threads=4",
+                "vd-lavc-dr=no",
+                "vd-queue-enable=yes",
+                frame_count.as_str(),
+                frame_bytes.as_str(),
+                "vd-queue-max-secs=0",
             ]);
         }
     }

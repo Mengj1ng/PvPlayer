@@ -1299,3 +1299,12 @@ Delete 清除 · Esc 取消	Delete to clear · Esc to cancel	Delete で解除・
 机械盘优化	HDD optimization	HDD 最適化	HDD 최적화
 下次打开素材时生效，识别不到可手动开启	Applies on next open. Enable for undetected drives.	次回から適用。未検出の場合は手動で有効化	다음 파일부터 적용. 감지 실패 시 직접 켜기
 自动按硬盘类型调整，受缓存上限约束	Auto follows the drive type and cache limit	自動時はドライブの種類とキャッシュ上限を使用	자동은 디스크 유형과 캐시 한도에 맞게 조절
+高码率 MOV	High-bitrate MOV	高ビットレート MOV	고비트레이트 MOV
+预载时点播放可跳过，下次打开生效	Press Play to skip. Applies on next open.	再生でスキップ。次回から適用	재생으로 건너뛰기. 다음 파일부터 적용
+优先连播	Smooth	連続再生	부드럽게
+即时播放	Instant	即時再生	즉시 재생
+自动通常为 160 MB，高码率 MOV 按可用内存调整	Auto uses 160 MB or more for high-bitrate MOV	自動で高ビットレート MOV に追加割り当て	고비트레이트 MOV는 자동으로 추가 할당
+预载中	Preloading	先読み中	미리 읽는 중
+点播放跳过	Play to skip	再生でスキップ	재생으로 건너뛰기
+原片预读	Source buffer	ソース先読み	원본 미리 읽기
+解码队列	Decode queue	デコードキュー	디코딩 대기열

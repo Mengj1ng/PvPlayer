@@ -22,6 +22,7 @@ pub(crate) use cold_seek::REST as SCRUB_REST;
 pub(crate) use video_rate::sparse;
 
 pub const RATES: [f64; 9] = [0.25, 0.5, 0.75, 1., 1.25, 1.5, 2., 3., 4.];
+const CACHE_END: u64 = 490;
 const OBS: &[(&str, i32)] = &[
     ("time-pos", MPV_FORMAT_DOUBLE),
     ("duration", MPV_FORMAT_DOUBLE),
@@ -117,6 +118,7 @@ pub struct Status {
     pub bytes: i64,
     pub measured: f64,
     pub buffer: Option<f64>,
+    pub cache_end: f64,
     pub vo: String,
     pub rotation: i64,
     pub aspect: f64,
@@ -226,6 +228,7 @@ impl Status {
         let n = v.double().filter(|v| v.is_finite()).unwrap_or_default();
         let s = || v.string().unwrap_or_default().to_owned();
         match id {
+            CACHE_END => self.cache_end = n,
             46 => self.editions = v.list().to_vec(),
             47 => self.edition = n as usize,
             48 => self.backward = s() == "backward",
@@ -375,6 +378,7 @@ pub struct Session {
     pub software: bool,
     pub seek_threads: bool,
     pub hdd: bool,
+    pub mov: Option<drive::Warmup>,
     reduced_read: bool,
     pub ready: bool,
     pub loading: bool,
@@ -452,6 +456,7 @@ impl Session {
             software: false,
             seek_threads: false,
             hdd: false,
+            mov: None,
             reduced_read: false,
             ready: false,
             loading: false,
@@ -544,7 +549,7 @@ impl Session {
     }
     pub fn warm_neighbors(&mut self, hidden: bool) {
         let mode = self.audio_cfg[crate::prefs::workload];
-        if hidden || mode >= 2 || crate::studio::pressure(Instant::now()).0 {
+        if hidden || mode >= 2 || self.mov_busy() || crate::studio::pressure(Instant::now()).0 {
             self.warm_frames.clear();
             return;
         }
@@ -576,6 +581,56 @@ impl Session {
             self.warm_frames.schedule(q, self.generation, mode == 1);
         }
     }
+    pub fn mov_busy(&self) -> bool {
+        self.mov
+            .as_ref()
+            .is_some_and(|m| m.waiting || (self.hdd && !self.st.pause && !self.st.eof))
+    }
+    pub fn preloading(&self) -> Option<u8> {
+        self.mov
+            .as_ref()
+            .filter(|m| m.waiting && self.ready)
+            .map(|m| m.percent)
+    }
+    fn cancel_preload(&mut self) -> bool {
+        self.mov
+            .as_mut()
+            .is_some_and(|m| std::mem::take(&mut m.waiting))
+    }
+    fn preload_tick(&mut self) -> bool {
+        if !self.ready || !self.settled() {
+            return false;
+        }
+        let Some(m) = self.mov.as_mut().filter(|m| m.waiting) else {
+            return false;
+        };
+        if !self.st.pause || self.st.eof || self.scrubbing {
+            m.waiting = false;
+            return true;
+        }
+        let now = Instant::now();
+        let elapsed = now
+            .duration_since(*m.since.get_or_insert(now))
+            .as_secs_f64();
+        // Query only during pre-roll. No additional observer on other clips.
+        if m.last_query
+            .is_none_or(|at| now.duration_since(at) >= Duration::from_millis(100))
+        {
+            m.last_query = Some(now);
+            self.m
+                .get(CACHE_END, "demuxer-cache-time", MPV_FORMAT_DOUBLE);
+        }
+        let prev = m.percent;
+        if self.st.dur > 0. && self.st.fps > 0. && m.progress(&self.st, elapsed) == 100
+            || elapsed >= 60.
+            || crate::studio::pressure(now).0
+        {
+            m.waiting = false;
+            self.m.set("pause", &Value::Flag(false));
+            return true;
+        }
+        prev != m.percent
+    }
     fn drag_readahead(&mut self, drag: bool) {
         if self.hdd && drag != self.reduced_read {
             self.reduced_read = drag;
@@ -587,6 +642,7 @@ impl Session {
     }
     pub fn begin_drag(&mut self) {
         if self.ready && self.st.dur > 0. {
+            let start_playing = self.cancel_preload();
             if !self.scrubbing {
                 self.drag_readahead(true);
             }
@@ -594,7 +650,7 @@ impl Session {
             self.cold.reset();
             self.scrubbing = true;
             self.drag_focus = None;
-            self.resume_after_drag = !self.st.pause && !self.st.eof;
+            self.resume_after_drag = start_playing || !self.st.pause && !self.st.eof;
             self.drag_job = None;
             self.last_jump = None;
             if self.resume_after_drag {
@@ -765,6 +821,7 @@ impl Session {
         }
     }
     pub fn step(&mut self, back: bool) {
+        self.cancel_preload();
         self.drag_job = None;
         if !self.ready {
             return;
@@ -825,6 +882,7 @@ impl Session {
         self.submit_seek(t, "absolute+exact");
     }
     fn submit_seek(&mut self, t: f64, precision: &str) {
+        self.cancel_preload();
         self.jump_target = None;
         self.drag_job = None;
         if self.ready {
@@ -1028,6 +1086,9 @@ impl Session {
         self.quick = Default::default();
         self.seek_threads = false;
         self.hdd = false;
+        self.mov = None;
+        self.st.cache_end = 0.;
+        self.st.buffer = None;
         self.reduced_read = false;
         self.drag_job = None;
         self.seek_id = request_id(SEEK_BASE, self.seek_id + 1);
@@ -1065,13 +1126,13 @@ impl Session {
             .into_owned();
         self.m.set("ab-loop-a", &Value::Str("no".into()));
         self.m.set("ab-loop-b", &Value::Str("no".into()));
-        self.m.set(
-            "pause",
-            &Value::Flag(self.photos.is_some() || self.pause_on_start),
-        );
         // A live hwdec switch discards the reference frames of a paused long GOP.
         // mpv restores the previous file-local option before the next load.
         if crate::sequence::image(path) {
+            self.m.set(
+                "pause",
+                &Value::Flag(self.photos.is_some() || self.pause_on_start),
+            );
             // Keep the embedded output alive across the stop/index/load gap,
             // including when the first file came from Explorer. The tray
             // lifecycle still releases the renderer after idle.
@@ -1102,16 +1163,31 @@ impl Session {
             && !crate::studio::pressure(Instant::now()).0
             && video_rate::threaded_seek(path);
         self.hdd = drive::enabled(path, &self.audio_cfg);
-        engine::load_with_readahead(
+        self.mov = drive::prepare(path, &self.audio_cfg, self.hdd);
+        if let Some(m) = &mut self.mov {
+            m.waiting = !self.pause_on_start;
+        }
+        self.m.set(
+            "pause",
+            &Value::Flag(self.pause_on_start || self.mov.is_some()),
+        );
+        let ahead = if self.mov.is_some() && self.audio_cfg[crate::prefs::prefetch] == 0 {
+            "12"
+        } else {
+            drive::ahead(&self.audio_cfg, self.hdd, false)
+        };
+        engine::load_buffered(
             &self.m,
             path,
             101,
             self.software || self.seek_threads,
-            Some((drive::ahead(&self.audio_cfg, self.hdd, false), self.hdd)),
+            Some((ahead, self.hdd)),
+            self.mov.as_ref().map(|m| m.plan),
         );
     }
     pub fn stop(&mut self) {
         self.hdd = false;
+        self.mov = None;
         self.reduced_read = false;
         self.warm_frames.clear();
         self.photos = None;
@@ -1147,6 +1223,10 @@ impl Session {
         self.st.seeking = false;
     }
     pub fn toggle(&mut self) {
+        if self.cancel_preload() {
+            self.m.set("pause", &Value::Flag(false));
+            return;
+        }
         if self.ready {
             if self.st.eof {
                 self.seek(0.);
@@ -1449,6 +1529,7 @@ impl Session {
             }
         }
         if self.ready {
+            changed |= self.preload_tick();
             changed |= self.health.sample(
                 &self.st,
                 !self.st.pause && self.settled() && !self.scrubbing,

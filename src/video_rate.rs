@@ -190,6 +190,71 @@ fn prefix<'a>(mut data: &'a [u8], tag: &[u8; 4]) -> Option<&'a [u8]> {
     None
 }
 
+// Read only the metadata prefix, never scan media packets looking for a
+// codec tag. Ignore ambiguous descriptions, remote paths and tiny clips.
+pub(super) fn production_mov(path: &Path) -> Option<super::drive::Movie> {
+    if !path.extension()?.eq_ignore_ascii_case("mov") || !local_disk(path) {
+        return None;
+    }
+    let mut file = File::open(path).ok()?;
+    let bytes = file.metadata().ok()?.len();
+    if bytes < 96 << 20 {
+        return None;
+    }
+    let mut data = [0; 16384];
+    let n = moov(&mut file, bytes, 12)?.min(data.len());
+    file.read_exact(&mut data[..n]).ok()?;
+    movie_header(&data[..n], bytes)
+}
+
+fn movie_header(mut data: &[u8], bytes: u64) -> Option<super::drive::Movie> {
+    // Audio / timecode tracks can precede the video.
+    while !data.is_empty() {
+        let (size, skip) = header(data, u64::MAX)?;
+        let end = usize::try_from(size).ok()?;
+        if data.get(4..8)? == b"trak" {
+            let track = data.get(skip as usize..end.min(data.len()))?;
+            let mdia = prefix(track, b"mdia")?;
+            if child(mdia, b"hdlr")?.get(8..12)? == b"vide" {
+                let mdhd = child(mdia, b"mdhd")?;
+                let (scale, ticks) = match mdhd.first()? {
+                    0 => (u32_at(mdhd, 12)?, u32_at(mdhd, 16)? as u64),
+                    1 => (
+                        u32_at(mdhd, 20)?,
+                        u64::from_be_bytes(mdhd.get(24..32)?.try_into().ok()?),
+                    ),
+                    _ => return None,
+                };
+                let seconds = ticks as f64 / scale as f64;
+                let table = prefix(prefix(mdia, b"minf")?, b"stbl")?;
+                let desc = child(table, b"stsd")?;
+                if u32_at(desc, 4)? != 1 || !(1.0..=86400.).contains(&seconds) {
+                    return None;
+                }
+                let (codec, entry) = children(desc.get(8..)?).next()?;
+                let size = u32_at(entry, 24)?;
+                let pixels = (size >> 16) as u64 * (size & 65535) as u64;
+                let cine = match codec {
+                    b"CFHD" | b"cfhd" => true,
+                    b"ap4h" | b"ap4x" | b"apch" | b"apcn" | b"apcs" | b"apco" | b"AVdn"
+                    | b"AVdh" | b"rle " => false,
+                    _ => return None,
+                };
+                let rate = bytes as f64 / seconds / 1048576.;
+                return (pixels >= 2560 * 1440 && rate >= 48.).then_some(super::drive::Movie {
+                    cine,
+                    prores: codec.starts_with(b"ap"),
+                    pixels,
+                    seconds,
+                    rate,
+                });
+            }
+        }
+        data = data.get(end..)?;
+    }
+    None
+}
+
 fn baseline_gop(data: &[u8]) -> Option<bool> {
     let mdia = prefix(prefix(data, b"trak")?, b"mdia")?;
     let mdhd = child(mdia, b"mdhd")?;
@@ -233,14 +298,7 @@ pub(super) fn threaded_seek(path: &Path) -> bool {
     {
         return false;
     }
-    let Some(std::path::Component::Prefix(p)) = path.components().next() else {
-        return false;
-    };
-    let std::path::Prefix::Disk(letter) = p.kind() else {
-        return false;
-    };
-    let root = [letter as u16, 58, 92, 0];
-    if unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) } != 3 {
+    if !local_disk(path) {
         return false;
     }
     let probe = || {
@@ -255,6 +313,18 @@ pub(super) fn threaded_seek(path: &Path) -> bool {
         baseline_gop(&head[..n])
     };
     probe() == Some(true)
+}
+
+fn local_disk(path: &Path) -> bool {
+    let Some(std::path::Component::Prefix(p)) = path.components().next() else {
+        return false;
+    };
+    let (std::path::Prefix::Disk(letter) | std::path::Prefix::VerbatimDisk(letter)) = p.kind()
+    else {
+        return false;
+    };
+    let root = [letter as u16, 58, 92, 0];
+    unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) == 3 }
 }
 
 // Skip mdat even for multi-GB ProRes files. Bound allocations and parsing
@@ -453,11 +523,38 @@ fn parse(moov: &[u8], stream: usize) -> Option<Index> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn atom(name: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        [&((body.len() + 8) as u32).to_be_bytes()[..], name, body].concat()
+    }
+    #[test]
+    fn only_complete_high_rate_video_descriptions_get_mov_policy() {
+        let sample = |codec: &[u8; 4]| {
+            let mut entry = vec![0; 78];
+            entry[24..28].copy_from_slice(&[15, 0, 8, 112]);
+            let mut desc = vec![0; 8];
+            desc[7] = 1;
+            desc.extend(atom(codec, &entry));
+            let mut media = atom(
+                b"mdhd",
+                &[0u32, 0, 0, 30, 240].map(u32::to_be_bytes).concat(),
+            );
+            media.extend(atom(b"hdlr", b"12345678vide"));
+            media.extend(atom(b"minf", &atom(b"stbl", &atom(b"stsd", &desc))));
+            atom(b"trak", &atom(b"mdia", &media))
+        };
+        let data = sample(b"ap4h");
+        let bytes = 3u64 << 30;
+        for n in 0..data.len() {
+            assert!(movie_header(&data[..n], bytes).is_none());
+        }
+        let m = movie_header(&data, bytes).unwrap();
+        assert!(m.prores && !m.cine && m.seconds == 8. && m.rate == 384.);
+        assert!(movie_header(&sample(b"CFHD"), bytes).unwrap().cine);
+        assert!(movie_header(&sample(b"avc1"), bytes).is_none());
+        assert!(movie_header(&data, 100 << 20).is_none());
+    }
     #[test]
     fn decode_hint_requires_complete_baseline_timing_and_sync_entries() {
-        fn atom(name: &[u8; 4], body: &[u8]) -> Vec<u8> {
-            [&((body.len() + 8) as u32).to_be_bytes()[..], name, body].concat()
-        }
         let sample = |profile, key: u32, width: u16| {
             let mut avc = vec![0; 78];
             avc[24..26].copy_from_slice(&width.to_be_bytes());

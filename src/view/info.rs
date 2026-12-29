@@ -158,6 +158,12 @@ fn rows(s: &Session, ext: &str) -> Vec<Row> {
             if s.hdd {
                 rows.push(Field("磁盘读取", "机械盘优化".into()));
             }
+            if let Some(m) = &s.mov {
+                rows.push(Field("原片预读", format!("≤ {} MiB", m.plan.packets_mib)));
+                if m.plan.frames > 0 {
+                    rows.push(Field("解码队列", format!("≤ {} MiB", m.plan.frames_mib)));
+                }
+            }
             rows.push(Field("近 10 秒", s.health.summary()));
             rows.push(Field(
                 "丢帧",

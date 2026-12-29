@@ -1373,7 +1373,10 @@ impl View {
         let tx = if wide { 268 } else { 160 };
         let vx = w - if wide { 254 } else { 220 };
         let space = (vx - tx - XL).max(0);
-        let tag = if show_tc {
+        let preload = s.preloading();
+        let tag = if preload.is_some() {
+            "预载中"
+        } else if show_tc {
             if self.tc_mode == 1 && t.timeline().is_some_and(|tc| tc.sourced) {
                 "源时码"
             } else {
@@ -1382,7 +1385,9 @@ impl View {
         } else {
             "进度"
         };
-        let label = if show_tc {
+        let label = if let Some(percent) = preload {
+            format!("{percent}%")
+        } else if show_tc {
             t.label(
                 if self.drag == Seek && self.tc_mode == 0 {
                     2
@@ -1400,12 +1405,17 @@ impl View {
         let tag_w = c.text_width(&tag, MONO, false) + XXS;
         let main_w = c.text_width(&label, MONO, true) + XXS;
         let mut fields = vec![(label, main_w, if show_tc { c.p.accent } else { c.p.ink })];
-        if show_tc && let Some(tc) = t.timeline() {
+        if preload.is_none()
+            && show_tc
+            && let Some(tc) = t.timeline()
+        {
             let max = tc.frame(t.dur).max(tc.frame(t.clamp(time)));
             let width = c.text_width(&format!("#{max}"), MONO, true) + XXS;
             fields.push((format!("#{}", tc.frame(t.clamp(time))), width, c.p.dim));
         }
-        let elapsed = if show_tc {
+        let elapsed = if preload.is_some() {
+            crate::locale::tr("点播放跳过").into_owned()
+        } else if show_tc {
             format!("{} / {}", elapsed_clock(time, t.dur), clock(t.dur))
         } else {
             format!("/ {}", clock(t.dur))

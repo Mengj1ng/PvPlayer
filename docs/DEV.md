@@ -4,6 +4,14 @@
 
 在包含 Cargo.toml 的源码根目录执行命令。Windows x64 使用 PowerShell 7。工作区中唯一的开发仓库是 outputs/Mplayer，安装包内的 source 是快照。
 
+## 2.1.8 透明 MOV 回归
+
+- 生成独立的 3840 × 2160、30 fps 透明 MOV，包含快速运动、噪点、硬切、渐变遮罩及带时间戳的 PCM 音轨。建议覆盖至少 8 秒 ProRes 4444、4 秒 4444 XQ 和 12 秒 CineForm。用 ffprobe 确认像素格式带 Alpha。生成命令见 [样片说明](alpha-mov.md)。
+- 在设备测试前设置 `PV_MV`，用英文分号分隔样片绝对路径。将 `PV_MV_CONTROL` 指向 CineForm 样片。机械盘前后对照使用同样内容、不同新目录的无缓冲副本。避免在播放器打开前预读副本。记录是否有系统缓存，不主动清空系统缓存。
+- 运行 `cargo test --release --locked --offline --bin pvplayer -- high_rate_alpha_playback mov_preload_controls qc_patches_and_edges --ignored --test-threads=1 --nocapture`。需提供运行库及 samples/qc。设置 `PV_MV_STRICT=1` 时，要求显示丢帧、解码丢帧和超过 90 ms 的播放位置更新间隔均为零。
+- 记录从打开到首帧就绪、开始连播、片尾的三个耗时。按约 10 ms 轮询隐藏窗口内的播放器，统计开播后的播放位置变化，不把预载算进连播停顿，也不把播放位置当成显示器逐帧测量。另验跳过、手动暂停、切换 MP4、开始拖动、停止及即时播放。
+- 文件识别读取 MOV 的 moov 前 16 KiB，限本地固定盘、文件大小 ≥ 96 MiB、时长 1 秒到 24 小时、至少 2560 × 1440 等量像素、文件平均速率 ≥ 48 MiB/s。信息不全时走普通路径。预载进度根据媒体缓存终点与估计解码时间计算，解码队列的精确占用不可见。
+
 ## 2.1.7 机械盘与快捷键回归
 
 - 使用发行构建和配套 libmpv、FFmpeg。将环境变量 `PV_HDD` 指向机械盘上的长 GOP、固定帧率、含同步样本表的 4K AVC Baseline MP4，建议时长超过 5 分钟。将 `PV_SSD` 指向固态盘上的短视频（小于 90 秒）。缺少测试素材的跳过结果不作为性能证据。

@@ -824,6 +824,19 @@ impl App {
                     .hint()
                     .map(|(r, label)| (r, locale::tr(label).into_owned(), false))
                     .or_else(|| {
+                        self.session.preloading().map(|n| {
+                            (
+                                center,
+                                format!(
+                                    "{} {n}%   ·   {}",
+                                    locale::tr("预载中"),
+                                    locale::tr("点播放跳过")
+                                ),
+                                true,
+                            )
+                        })
+                    })
+                    .or_else(|| {
                         let (text, _) = self.v.toast.as_ref()?;
                         (!self.v.still && !matches!(self.v.hit(), Seek | Lane))
                             .then(|| (center, locale::tr(text).into_owned(), true))
@@ -1000,7 +1013,7 @@ impl App {
                 .filter(|_| s.ready && s.seq.is_none() && !minimized),
             &s.st,
             dragging,
-            s.fast_drag(),
+            s.fast_drag() && s.mov.is_none(),
         );
         self.session
             .warm_neighbors(minimized || self.compare.is_some());
@@ -1078,6 +1091,7 @@ impl App {
             || s.single_image()
             || s.seq.as_ref().is_some_and(|q| q.layers.is_some())
             || !s.strip_enabled
+            || s.mov_busy()
             || self.prefs[prefs::workload] == 3
             || s.st.w == 0
             || s.scrubbing
@@ -1273,7 +1287,10 @@ impl App {
             || self.v.review.only && playing
         {
             16
-        } else if self.v.search_active || self.v.edit_note.is_some() {
+        } else if self.v.search_active
+            || self.v.edit_note.is_some()
+            || self.session.preloading().is_some()
+        {
             48
         } else if self.displays.scopes.open {
             if self.session.st.pause { 48 } else { 16 }

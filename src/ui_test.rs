@@ -1,6 +1,156 @@
 use super::*;
 
 #[test]
+#[ignore = "PV_MV paths to 4K alpha MOV fixtures, needs Windows and libmpv"]
+fn high_rate_alpha_playback() {
+    let sources = std::env::var_os("PV_MV").expect("Set PV_MV to the MOV paths");
+    for path in std::env::split_paths(&sources) {
+        hidden_control_probe(|app| {
+            let mut cfg = prefs::Prefs::default();
+            cfg[prefs::grouping] = 0;
+            cfg[prefs::strip] = usize::from(std::env::var_os("PV_MV_STRIP").is_some());
+            app.apply_prefs(cfg, false);
+            app.session.m.set("mute", &Value::Flag(true));
+            let start = Instant::now();
+            app.session.open(vec![path.clone()]);
+            wait_until(app, 20, |a| {
+                a.session.ready
+                    && a.session.settled()
+                    && a.session.st.fps > 0.
+                    && a.session.st.dur > 1.
+                    && a.session.st.has_alpha()
+            });
+            let s = &app.session;
+            let t = &s.st;
+            assert_eq!((t.w, t.h), (3840, 2160));
+            eprintln!(
+                "MOV {:?} hdd={} {} {} {:.0}MB/s fps={:.2} start_ms={}",
+                path.file_name(),
+                s.hdd,
+                t.codec,
+                t.pix,
+                t.bytes as f64 / t.dur / 1e6,
+                t.fps,
+                start.elapsed().as_millis()
+            );
+            if let Some(m) = &s.mov {
+                eprintln!("PLAN {:?} waiting={}", m.plan, m.waiting);
+            }
+            let mut stamp = 0;
+            wait_until(app, 70, |a| {
+                let st = &a.session.st;
+                if start.elapsed().as_secs() >= stamp {
+                    eprintln!(
+                        "WARM {}s {:?} end={:.2} buffer={:?}",
+                        stamp,
+                        a.session.preloading(),
+                        st.cache_end,
+                        st.buffer
+                    );
+                    stamp += 2;
+                }
+                !st.pause && a.session.preloading().is_none()
+            });
+            eprintln!("RUN start={}ms", start.elapsed().as_millis());
+            let mut before = Instant::now();
+            let mut last = app.session.st.pos;
+            let mut gaps = 0;
+            let mut worst = Duration::ZERO;
+            let mut max_buf = 0.0f64;
+            let mut samples = vec![];
+            let mut at = 0.;
+            wait_until(app, 120, |a| {
+                let t = &a.session.st;
+                if t.pos > last {
+                    let dt = before.elapsed();
+                    worst = worst.max(dt);
+                    if dt.as_millis() > 90 {
+                        gaps += 1;
+                    }
+                    before = Instant::now();
+                    last = t.pos;
+                }
+                max_buf = max_buf.max(t.buffer.unwrap_or_default());
+                if t.pos >= at {
+                    samples.push((
+                        at as i32,
+                        (t.buffer.unwrap_or_default() * 1000.) as i32,
+                        t.drops,
+                        t.decoder_drops,
+                    ));
+                    at += 1.;
+                }
+                t.eof || t.pos >= t.dur - 1.1 / t.fps
+            });
+            let t = &app.session.st;
+            eprintln!(
+                "PLAY elapsed_ms={} dur={:.3} max_buf={max_buf:.2} drops={}/{} gaps={gaps} worst_ms={} err={} {samples:?}",
+                start.elapsed().as_millis(),
+                t.dur,
+                t.drops,
+                t.decoder_drops,
+                worst.as_millis(),
+                app.session.m.setting_errors()
+            );
+            assert!(t.has_alpha());
+            assert_eq!(app.session.m.setting_errors(), 0);
+            assert!(t.eof || (t.dur - t.pos) * t.fps <= 1.1);
+            if std::env::var_os("PV_MV_STRICT").is_some() {
+                assert_eq!((t.drops, t.decoder_drops, gaps), (0, 0, 0));
+            }
+        });
+    }
+}
+
+#[test]
+#[ignore = "Windows, libmpv and a local 4K CineForm Alpha MOV"]
+fn mov_preload_controls() {
+    let source = PathBuf::from(std::env::var_os("PV_MV_CONTROL").expect("Set PV_MV_CONTROL"));
+    hidden_control_probe(|app| {
+        let mut cfg = prefs::Prefs::default();
+        cfg[prefs::grouping] = 0;
+        cfg[prefs::strip] = 0;
+        app.apply_prefs(cfg, false);
+        app.session.m.set("mute", &Value::Flag(true));
+        let ready = |a: &App| a.session.ready && a.session.settled() && a.session.st.has_alpha();
+        app.session.open(vec![source.clone()]);
+        wait_until(app, 12, |a| ready(a) && a.session.preloading().is_some());
+        render(app, "mov-preload");
+        app.session.toggle();
+        wait_for(app, |a| !a.session.st.pause && a.session.st.pos > 0.15);
+        assert_eq!(app.session.preloading(), None);
+        app.session.open(vec![
+            PathBuf::from("samples/h264-aac.mp4")
+                .canonicalize()
+                .unwrap(),
+        ]);
+        wait_for(app, |a| {
+            a.session.ready && a.session.settled() && a.session.st.pos > 0.1
+        });
+        assert!(app.session.mov.is_none());
+        assert!(!app.session.st.has_alpha());
+        app.session.pause_on_start = true;
+        app.session.open(vec![source.clone()]);
+        wait_until(app, 12, ready);
+        assert!(app.session.st.pause);
+        assert_eq!(app.session.preloading(), None);
+        app.session.pause_on_start = false;
+        app.session.open(vec![source.clone()]);
+        wait_until(app, 12, |a| ready(a) && a.session.preloading().is_some());
+        app.session.begin_drag();
+        assert_eq!(app.session.preloading(), None);
+        app.session.stop();
+        assert!(app.session.mov.is_none());
+        cfg[prefs::mov_buffer] = 2;
+        app.apply_prefs(cfg, false);
+        app.session.open(vec![source]);
+        wait_until(app, 12, |a| ready(a) && a.session.st.pos > 0.1);
+        assert!(app.session.mov.is_none());
+        assert_eq!(app.session.m.setting_errors(), 0);
+    });
+}
+
+#[test]
 #[ignore = "Windows, libmpv and PV_HDD pointing to a long local clip"]
 fn storage_playback_and_drag() {
     let Some(source) = std::env::var_os("PV_HDD") else {
@@ -383,7 +533,7 @@ fn opening_animates_once_per_file_and_honors_reduced_motion() {
 fn wait_for(app: &mut App, done: impl Fn(&App) -> bool) {
     wait_until(app, 6, done)
 }
-fn wait_until(app: &mut App, seconds: u64, done: impl Fn(&App) -> bool) {
+fn wait_until(app: &mut App, seconds: u64, mut done: impl FnMut(&App) -> bool) {
     let start = Instant::now();
     let interval = if std::env::var_os("PV_MOTION_BENCH").is_some() {
         1

@@ -61,7 +61,9 @@
 [User guide (Chinese)](docs/guide.md) · [Build instructions (Chinese)](docs/DEV.md) · [AGPL-3.0-or-later](notices/Argus-AGPL-3.0.txt) · [Third-party notices](THIRD_PARTY.md)
 
 <details>
-<summary><strong>What's new in the v2.1.7 preview</strong></summary>
+<summary><strong>What's new in the v2.1.8 preview</strong></summary>
+
+- Smoother playback for high-bitrate MOV clips with alpha. PvPlayer reads ahead on hard drives and queues decoded CineForm frames. Press Play to skip preloading.
 
 - On hard drives, the player reads further ahead during playback and reduces background reads while you scrub.
 - Browse 114 shortcuts in 10 groups. Press Ctrl+F in Shortcuts to search by action, category or key combination.
